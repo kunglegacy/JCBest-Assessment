@@ -1,0 +1,30 @@
+name: jc_appraisal_app
+description: >-
+  JC-BEST Schools International teacher appraisal automation app for
+  Directorate Officers and the Head of Assessment across Nursery/Primary,
+  Secondary, Night School, and Saturday School.
+publish_to: "none"
+version: 2.0.0+2
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  supabase_flutter: ^2.8.0
+  excel: ^4.0.6
+  connectivity_plus: ^6.1.0
+  path_provider: ^2.1.5
+  file_picker: ^8.1.4
+  shared_preferences: ^2.3.3
+  uuid: ^4.5.1
+  web: ^1.1.0
+  local_auth: ^2.3.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
