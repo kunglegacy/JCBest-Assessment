@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import '../state/appraisal_store.dart';
 import '../theme/glass_theme.dart';
+import '../widgets/auth_security_widgets.dart';
 import '../widgets/glass_widgets.dart';
+import '../widgets/web_frontend_download_banner.dart';
 
 /// Sign-In Only screen (zero public sign-up or registration routes).
 /// Only the Head of Assessment (Admin) can provision new accounts.
@@ -61,30 +63,30 @@ class _SignInScreenState extends State<SignInScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                const WebFrontendDownloadBanner(),
                 Center(
-                  child: Container(
-                    width: 64,
-                    height: 64,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      gradient: const LinearGradient(
-                        colors: [GlassPalette.cyan, GlassPalette.violet],
-                      ),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.35),
-                        width: 1.5,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: GlassPalette.cyan.withValues(alpha: 0.35),
-                          blurRadius: 20,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(20),
+                    child: Image.asset(
+                      'web/icons/logo.webp',
+                      width: 72,
+                      height: 72,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, __, ___) => Container(
+                        width: 64,
+                        height: 64,
+                        decoration: const BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: LinearGradient(
+                            colors: [GlassPalette.cyan, GlassPalette.violet],
+                          ),
                         ),
-                      ],
-                    ),
-                    child: const Icon(
-                      Icons.verified_user_rounded,
-                      color: Colors.white,
-                      size: 30,
+                        child: const Icon(
+                          Icons.verified_user_rounded,
+                          color: Colors.white,
+                          size: 30,
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -261,6 +263,31 @@ class _SignInScreenState extends State<SignInScreen> {
                     style: const TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Center(
+                  child: TextButton.icon(
+                    onPressed: store.isLoading
+                        ? null
+                        : () => showForgotPasswordSecretDialog(
+                              context,
+                              store,
+                              initialEmail: _emailCtrl.text,
+                            ),
+                    icon: const Icon(
+                      Icons.lock_reset_rounded,
+                      size: 17,
+                      color: GlassPalette.cyan,
+                    ),
+                    label: const Text(
+                      'Forgot Password?',
+                      style: TextStyle(
+                        color: GlassPalette.cyan,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                      ),
                     ),
                   ),
                 ),

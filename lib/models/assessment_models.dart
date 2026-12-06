@@ -313,6 +313,9 @@ class TeacherProfile {
     required this.department,
     this.subjectHint = '',
     this.code = '',
+    this.leadershipRole = '',
+    this.isHod = false,
+    this.isHeadStaff = false,
   });
 
   final String id;
@@ -321,9 +324,48 @@ class TeacherProfile {
   final String department;
   final String subjectHint;
 
-  /// Optional teacher allocation code (e.g. `PRI 12`, `SEC 44`, `1B`)
-  /// reserved for Phase 2 Allocations automation.
+  /// Teacher allocation code (e.g. `PRI 12`, `SEC 44`, `1B`).
   final String code;
+
+  /// Leadership role code (e.g. `HOD`, `VICE_PRINCIPAL_JUNIOR_SECONDARY`,
+  /// `VICE_PRINCIPAL_SENIOR_SECONDARY`, `HEAD_TEACHER_JUNIOR_PRIMARY`,
+  /// `HEAD_TEACHER_SENIOR_PRIMARY`).
+  final String leadershipRole;
+  final bool isHod;
+
+  /// HODs and Principals/Head Teachers are automatically Head Staff.
+  final bool isHeadStaff;
+
+  bool get isPrincipalOrHeadTeacher =>
+      leadershipRole.contains('VICE_PRINCIPAL') ||
+      leadershipRole.contains('HEAD_TEACHER');
+
+  TeacherProfile copyWith({
+    String? id,
+    String? name,
+    AssessmentCategory? category,
+    String? department,
+    String? subjectHint,
+    String? code,
+    String? leadershipRole,
+    bool? isHod,
+    bool? isHeadStaff,
+  }) {
+    final nextLead = leadershipRole ?? this.leadershipRole;
+    final nextHod = isHod ?? (nextLead == 'HOD' || this.isHod);
+    final nextHead = isHeadStaff ?? (nextHod || nextLead.isNotEmpty || this.isHeadStaff);
+    return TeacherProfile(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      category: category ?? this.category,
+      department: department ?? this.department,
+      subjectHint: subjectHint ?? this.subjectHint,
+      code: code ?? this.code,
+      leadershipRole: nextLead,
+      isHod: nextHod,
+      isHeadStaff: nextHead,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -332,9 +374,15 @@ class TeacherProfile {
         'department': department,
         'subjectHint': subjectHint,
         'code': code,
+        'leadershipRole': leadershipRole,
+        'isHod': isHod,
+        'isHeadStaff': isHeadStaff,
       };
 
   factory TeacherProfile.fromJson(Map<String, dynamic> json) {
+    final lead = (json['leadershipRole'] as String?) ?? '';
+    final hod = (json['isHod'] as bool?) ?? (lead == 'HOD');
+    final head = (json['isHeadStaff'] as bool?) ?? (hod || lead.isNotEmpty);
     return TeacherProfile(
       id: json['id'] as String,
       name: json['name'] as String,
@@ -345,6 +393,9 @@ class TeacherProfile {
       department: json['department'] as String,
       subjectHint: (json['subjectHint'] as String?) ?? '',
       code: (json['code'] as String?) ?? '',
+      leadershipRole: lead,
+      isHod: hod,
+      isHeadStaff: head,
     );
   }
 }
@@ -404,6 +455,9 @@ class AssessmentSubmission {
     this.completedAt,
     this.durationSeconds = 0,
     this.isQueuedOffline = false,
+    this.assessmentContext = 'class_assessment',
+    this.submissionMethod = 'app',
+    this.photoAttachments = const [],
   }) : subScores = {
           for (final entry in subScores.entries)
             entry.key: List<double>.unmodifiable(entry.value),
@@ -447,6 +501,23 @@ class AssessmentSubmission {
   /// Officer tapped Save Draft -> editable via Continue Session, timer continues.
   final bool isQueuedOffline;
 
+  /// Identifies whether this assessment took place in `'control_room'` (no timing limits)
+  /// or `'class_assessment'` (15-30m target compliance).
+  final String assessmentContext;
+
+  /// Records how this assessment was submitted: `'app'` (in-app form) or
+  /// `'excel_upload'` (uploaded via Daily Assessment Excel sheet).
+  final String submissionMethod;
+
+  /// Optional camera/gallery observation photos encoded as JPEG base64 strings.
+  final List<String> photoAttachments;
+
+  bool get isControlRoom => assessmentContext == 'control_room';
+  bool get isExcelUpload =>
+      submissionMethod == 'excel_upload' ||
+      assessmentContext == 'excel_upload';
+  String get methodBadgeLabel => isExcelUpload ? 'Excel Upload' : 'In-App';
+
   static const int minCompliantSeconds = 15 * 60;
   static const int maxCompliantSeconds = 30 * 60;
 
@@ -472,6 +543,7 @@ class AssessmentSubmission {
   DurationCompliance get durationCompliance {
     final secs = effectiveDurationSeconds;
     if (secs <= 0 && startedAt == null) return DurationCompliance.unrecorded;
+    if (isControlRoom) return DurationCompliance.onTarget;
     if (secs < minCompliantSeconds) return DurationCompliance.underMin;
     if (secs > maxCompliantSeconds) return DurationCompliance.overMax;
     return DurationCompliance.onTarget;
@@ -603,6 +675,9 @@ class AssessmentSubmission {
         'completedAt': completedAt?.toIso8601String(),
         'durationSeconds': durationSeconds,
         'isQueuedOffline': isQueuedOffline,
+        'assessmentContext': assessmentContext,
+        'submissionMethod': submissionMethod,
+        'photoAttachments': photoAttachments,
       };
 
   factory AssessmentSubmission.fromJson(Map<String, dynamic> json) {
@@ -651,6 +726,15 @@ class AssessmentSubmission {
           : null,
       durationSeconds: (json['durationSeconds'] as num?)?.toInt() ?? 0,
       isQueuedOffline: (json['isQueuedOffline'] as bool?) ?? false,
+      assessmentContext:
+          (json['assessmentContext'] as String?) ?? 'class_assessment',
+      submissionMethod: (json['submissionMethod'] as String?) ??
+          (((json['assessmentContext'] as String?) == 'excel_upload')
+              ? 'excel_upload'
+              : 'app'),
+      photoAttachments: ((json['photoAttachments'] as List<dynamic>?) ?? const [])
+          .map((e) => e.toString())
+          .toList(),
     );
   }
 }
@@ -811,4 +895,24 @@ class DepartmentAppraisalReport {
   final double departmentTotalAverage;
   final double departmentOverallAverage;
   final int assessedTeacherCount;
+}
+
+class HodAppraisalSummary {
+  const HodAppraisalSummary({
+    required this.teacher,
+    required this.departmentName,
+    required this.hodPersonalAverage,
+    required this.departmentAverage,
+    required this.total,
+    required this.average,
+    required this.hasScores,
+  });
+
+  final TeacherProfile teacher;
+  final String departmentName;
+  final double hodPersonalAverage;
+  final double departmentAverage;
+  final double total;
+  final double average;
+  final bool hasScores;
 }

@@ -277,8 +277,65 @@ class ScoringEngine {
     return reports;
   }
 
-  /// Generates an Excel-ready CSV export matching
-  /// `FIRST TERM 2627 TEACHER'S APPRAISAL (2).xlsx` columns.
+  /// Computes HOD executive appraisal rows matching the `HEADS OF DEPARTMENT`
+  /// table in `JCBest_Secondary_Assessment_Template.xlsx` and
+  /// `JCBest_Teachers_Appraisal_Template.xlsx`:
+  /// `TOTAL = SUM(HOD personal avg, DEPT avg)`, `AVERAGE = AVERAGE(HOD, DEPT)`.
+  static List<HodAppraisalSummary> computeHodSummaries({
+    required AssessmentCategory category,
+    required List<TeacherProfile> teachers,
+    required List<AssessmentSubmission> submissions,
+    required AppraisalConfig config,
+  }) {
+    final deptReports = computeDepartmentReports(
+      category: category,
+      teachers: teachers,
+      submissions: submissions,
+      config: config,
+    );
+    final deptAvgByName = <String, double>{
+      for (final r in deptReports)
+        r.departmentName.trim().toUpperCase(): r.departmentOverallAverage,
+    };
+
+    final hodTeachers = teachers
+        .where((t) => t.category == category && t.isHod)
+        .toList();
+
+    final summaries = <HodAppraisalSummary>[];
+    for (final hod in hodTeachers) {
+      final personal = computeTeacherAppraisal(
+        teacher: hod,
+        allSubmissions: submissions,
+        config: config,
+      );
+      final deptKey = hod.department.trim().toUpperCase();
+      final deptAvg = deptAvgByName[deptKey] ?? 0.0;
+      final hodAvg = personal.finalAverage;
+      final total = hodAvg + deptAvg;
+      final avg = total / 2.0;
+      summaries.add(
+        HodAppraisalSummary(
+          teacher: hod,
+          departmentName: hod.department,
+          hodPersonalAverage: hodAvg,
+          departmentAverage: deptAvg,
+          total: total,
+          average: avg,
+          hasScores: personal.hasScores,
+        ),
+      );
+    }
+
+    summaries.sort((a, b) {
+      final cmp = b.average.compareTo(a.average);
+      if (cmp != 0) return cmp;
+      return a.teacher.name.compareTo(b.teacher.name);
+    });
+    return summaries;
+  }
+
+  /// Legacy CSV formatter kept only for diagnostic/test utility.
   static String exportDepartmentReportCsv({
     required DepartmentAppraisalReport report,
     required AppraisalConfig config,

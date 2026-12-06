@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../models/assessment_models.dart';
+import '../models/compliance_models.dart';
 import '../models/phase2_models.dart';
 import '../services/date_guardrail.dart';
 import '../services/scoring_engine.dart';
 import '../state/appraisal_store.dart';
 import '../theme/glass_theme.dart';
+import '../widgets/exception_report_sheet.dart';
 import '../widgets/glass_widgets.dart';
 
 /// Today-First Assessment Screen:
@@ -41,7 +43,8 @@ class AssessScreen extends StatefulWidget {
   State<AssessScreen> createState() => _AssessScreenState();
 }
 
-class _AssessScreenState extends State<AssessScreen> {
+class _AssessScreenState extends State<AssessScreen>
+    with WidgetsBindingObserver {
   bool _sessionStarted = false;
   AllocationSlot? _activeSlot;
   String? _resumedDraftId;
@@ -67,13 +70,35 @@ class _AssessScreenState extends State<AssessScreen> {
   final Map<String, TextEditingController> _markControllers = {};
   final Map<String, String?> _markErrors = {};
   Timer? _ticker;
+  List<String> _photoAttachments = [];
+  List<ComplianceReport> _stagedExceptions = [];
+  bool _onlyToday = false;
+  int? _stageWeekFilter;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _onlyToday = widget.store.myTodayAllocations.isNotEmpty;
+    _stageWeekFilter = null;
     _initFromProps();
     if (!_sessionStarted) {
       _restoreActiveSessionIfAny();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      if (_sessionStarted && _startedAt != null && !_saving) {
+        _persistActiveSnapshot();
+        final draft = _buildSubmission(finalizing: false);
+        _resumedDraftId = draft.id;
+        unawaited(widget.store.saveOfflineDraft(draft));
+      }
     }
   }
 
@@ -83,9 +108,8 @@ class _AssessScreenState extends State<AssessScreen> {
     final startedStr = snap['startedAt'] as String?;
     final started = startedStr != null ? DateTime.tryParse(startedStr) : null;
     if (started == null) return;
-    final today = DateGuardrail.dateOnly(DateTime.now());
     final snapDate = DateTime.tryParse((snap['date'] as String?) ?? '');
-    if (snapDate == null || DateGuardrail.dateOnly(snapDate) != today) {
+    if (snapDate == null || DateGuardrail.isFutureDate(snapDate)) {
       await widget.store.saveActiveAssessmentSession(null);
       return;
     }
@@ -97,6 +121,13 @@ class _AssessScreenState extends State<AssessScreen> {
       _staffCodeCtrl.text = (snap['staffCode'] as String?) ?? '';
       _notesCtrl.text = (snap['notes'] as String?) ?? '';
       _isAbsent = (snap['isAbsent'] as bool?) ?? false;
+      _photoAttachments = ((snap['photoAttachments'] as List<dynamic>?) ?? const [])
+          .map((e) => e.toString())
+          .toList();
+      _stagedExceptions = ((snap['stagedExceptions'] as List<dynamic>?) ?? const [])
+          .whereType<Map>()
+          .map((m) => ComplianceReport.fromJson(Map<String, dynamic>.from(m)))
+          .toList();
       final slotId = snap['allocationId'] as String?;
       if (slotId != null) {
         _activeSlot = widget.store.allocations.cast<AllocationSlot?>().firstWhere(
@@ -147,6 +178,7 @@ class _AssessScreenState extends State<AssessScreen> {
       _assessmentDate = draft.date;
       _startedAt = draft.startedAt ?? DateTime.now().toUtc();
       _isAbsent = draft.isAbsent;
+      _photoAttachments = List<String>.from(draft.photoAttachments);
       _staffCodeCtrl.text = draft.teacherCode.trim().toUpperCase();
       _notesCtrl.text = draft.notes;
       _selectedStaff = _matchStaff(
@@ -193,6 +225,7 @@ class _AssessScreenState extends State<AssessScreen> {
       _selectedSubject = null;
       _isAbsent = false;
       _notesCtrl.clear();
+      _photoAttachments = [];
       _resetScores();
       _startedAt = DateTime.now().toUtc();
       _sessionStarted = true;
@@ -295,6 +328,9 @@ class _AssessScreenState extends State<AssessScreen> {
       'date': _assessmentDate.toIso8601String(),
       'isAbsent': _isAbsent,
       'notes': _notesCtrl.text,
+      'photoAttachments': _photoAttachments,
+      'stagedExceptions':
+          _stagedExceptions.map((e) => e.toLocalJson()).toList(),
       'subScores': {
         for (final e in _scores.entries) e.key.toString(): e.value,
       },
@@ -362,6 +398,7 @@ class _AssessScreenState extends State<AssessScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _ticker?.cancel();
     _staffCodeCtrl.dispose();
     _notesCtrl.dispose();
@@ -398,6 +435,9 @@ class _AssessScreenState extends State<AssessScreen> {
         ? 'staff_${staff.id}'
         : (teacherName.isNotEmpty ? teacherName : 'unassigned');
 
+    final isCtrlRoom = _activeSlot?.dutyMode == DutyMode.controlRoom ||
+        (_activeSlot?.positionLabel.toUpperCase().contains('CONTROL') ?? false);
+
     return AssessmentSubmission(
       id: _resumedDraftId ?? 'sub_${DateTime.now().microsecondsSinceEpoch}',
       teacherId: canonicalKey,
@@ -427,6 +467,8 @@ class _AssessScreenState extends State<AssessScreen> {
       startedAt: started,
       completedAt: completed,
       durationSeconds: durSecs,
+      assessmentContext: isCtrlRoom ? 'control_room' : 'class_assessment',
+      photoAttachments: List<String>.from(_photoAttachments),
     );
   }
 
@@ -439,14 +481,34 @@ class _AssessScreenState extends State<AssessScreen> {
   }
 
   // ---------------------------------------------------------------------------
-  // STAGE 1: TODAY'S ALLOCATIONS ONLY (Tap teacher -> Start Assessment prompt)
+  // STAGE 1: ADMIN-ASSIGNED ALLOCATIONS ONLY (All Weeks + Today filter)
   // ---------------------------------------------------------------------------
   Widget _buildTodayAllocationsStage(BuildContext context) {
     final store = widget.store;
     final today = DateGuardrail.dateOnly(DateTime.now());
     final todayStr = today.toIso8601String().split('T').first;
     final dayName = _weekdayName(today.weekday);
-    final slots = store.myTodayAllocations;
+    final allMySlots = store.myAllocations;
+    final todaySlots = store.myTodayAllocations;
+
+    // Standard weeks 1..9 plus any extra week (e.g. 10 or 11) assigned to this officer
+    final availableWeeks = <int>{1, 2, 3, 4, 5, 6, 7, 8, 9};
+    for (final s in allMySlots) {
+      if (s.weekNumber >= 1) availableWeeks.add(s.weekNumber);
+    }
+    final weekOptions = availableWeeks.toList()..sort();
+
+    final slots = (_onlyToday
+            ? todaySlots
+            : allMySlots.where(
+                (s) => _stageWeekFilter == null || s.weekNumber == _stageWeekFilter,
+              ))
+        .toList()
+      ..sort((a, b) {
+        final wk = a.weekNumber.compareTo(b.weekNumber);
+        if (wk != 0) return wk;
+        return a.scheduledDate.compareTo(b.scheduledDate);
+      });
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
@@ -455,40 +517,96 @@ class _AssessScreenState extends State<AssessScreen> {
           tintColor: GlassPalette.cyan,
           tintAlpha: 0.11,
           borderColor: GlassPalette.cyan.withValues(alpha: 0.30),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Icon(Icons.today_rounded, color: GlassPalette.cyan, size: 22),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              Row(
+                children: [
+                  const Icon(Icons.assignment_ind_rounded,
+                      color: GlassPalette.cyan, size: 22),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '$dayName • $todayStr',
+                          style: const TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                          ),
+                        ),
+                        Text(
+                          'Active Week ${store.effectiveCurrentWeek} • ${allMySlots.length} Assigned Assessments',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: GlassPalette.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  GlassPill(
+                    label: store.isOnline ? 'Online' : 'Offline',
+                    icon: store.isOnline
+                        ? Icons.cloud_done_rounded
+                        : Icons.cloud_off_rounded,
+                    color:
+                        store.isOnline ? GlassPalette.emerald : GlassPalette.amber,
+                    selected: true,
+                    fontSize: 11,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
                   children: [
-                    Text(
-                      '$dayName • $todayStr',
-                      style: const TextStyle(
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w800,
-                        color: Colors.white,
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: GlassPill(
+                        label: 'Today (${todaySlots.length})',
+                        color: GlassPalette.emerald,
+                        selected: _onlyToday,
+                        fontSize: 11,
+                        onTap: () => setState(() {
+                          _onlyToday = true;
+                          _stageWeekFilter = null;
+                        }),
                       ),
                     ),
-                    Text(
-                      'Week ${store.effectiveCurrentWeek} • Today\'s Allocations',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: GlassPalette.textSecondary,
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: GlassPill(
+                        label: 'All Weeks (${allMySlots.length})',
+                        color: GlassPalette.cyan,
+                        selected: !_onlyToday && _stageWeekFilter == null,
+                        fontSize: 11,
+                        onTap: () => setState(() {
+                          _onlyToday = false;
+                          _stageWeekFilter = null;
+                        }),
                       ),
                     ),
+                    ...weekOptions.map((wk) {
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: GlassPill(
+                          label: 'Wk $wk',
+                          color: GlassPalette.violet,
+                          selected: !_onlyToday && _stageWeekFilter == wk,
+                          fontSize: 11,
+                          onTap: () => setState(() {
+                            _onlyToday = false;
+                            _stageWeekFilter = wk;
+                          }),
+                        ),
+                      );
+                    }),
                   ],
                 ),
-              ),
-              GlassPill(
-                label: store.isOnline ? 'Online' : 'Offline',
-                icon: store.isOnline
-                    ? Icons.cloud_done_rounded
-                    : Icons.cloud_off_rounded,
-                color: store.isOnline ? GlassPalette.emerald : GlassPalette.amber,
-                selected: true,
-                fontSize: 11,
               ),
             ],
           ),
@@ -497,10 +615,10 @@ class _AssessScreenState extends State<AssessScreen> {
 
         if (slots.isEmpty)
           GlassCard(
-            child: const Column(
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
+                const Row(
                   children: [
                     Icon(
                       Icons.event_busy_rounded,
@@ -509,7 +627,7 @@ class _AssessScreenState extends State<AssessScreen> {
                     ),
                     SizedBox(width: 10),
                     Text(
-                      'No Allocations For Today',
+                      'No Allocations For Filter',
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w700,
@@ -518,10 +636,12 @@ class _AssessScreenState extends State<AssessScreen> {
                     ),
                   ],
                 ),
-                SizedBox(height: 6),
+                const SizedBox(height: 6),
                 Text(
-                  'Assessments are strictly locked to your assigned schedule for today.',
-                  style: TextStyle(
+                  allMySlots.isEmpty
+                      ? 'Assessments are strictly enabled only for allocations assigned by Admin.'
+                      : 'Switch to "All Weeks" to view your assigned allocations across all weeks.',
+                  style: const TextStyle(
                     fontSize: 12,
                     color: GlassPalette.textMuted,
                   ),
@@ -532,6 +652,8 @@ class _AssessScreenState extends State<AssessScreen> {
         else
           ...slots.map((slot) {
             final accent = GlassPalette.accentForCategory(slot.category);
+            final slotDateStr =
+                slot.scheduledDate.toIso8601String().split('T').first;
             return GlassCard(
               margin: const EdgeInsets.only(bottom: 12),
               tintColor: accent,
@@ -543,23 +665,40 @@ class _AssessScreenState extends State<AssessScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Row(
-                        children: [
-                          Icon(
-                            GlassPalette.iconForCategory(slot.category),
-                            size: 18,
-                            color: accent,
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            '${slot.category.shortLabel} • ${slot.department}',
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w800,
-                              color: Colors.white,
+                      Expanded(
+                        child: Row(
+                          children: [
+                            Icon(
+                              GlassPalette.iconForCategory(slot.category),
+                              size: 18,
+                              color: accent,
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Wk ${slot.weekNumber} • ${slot.dayOfWeek} ($slotDateStr)',
+                                    style: const TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${slot.category.shortLabel} • ${slot.positionLabel} • ${slot.department}',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: accent,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                       GlassPill(
                         label: '${slot.staffCodes.length} Assigned',
@@ -587,14 +726,17 @@ class _AssessScreenState extends State<AssessScreen> {
                         stLabel = existingManualDraft != null
                             ? 'Continue Draft'
                             : 'Queued';
-                      case CodeAssessmentStatus.pending:
                       case CodeAssessmentStatus.lockedFuture:
+                        stColor = GlassPalette.textMuted;
+                        stLabel = 'Future';
+                      case CodeAssessmentStatus.pending:
                         stColor = accent;
                         stLabel = 'Start';
                     }
 
                     final disabled =
                         status == CodeAssessmentStatus.completed ||
+                            status == CodeAssessmentStatus.lockedFuture ||
                             (status == CodeAssessmentStatus.draftOffline &&
                                 existingManualDraft == null);
 
@@ -645,12 +787,12 @@ class _AssessScreenState extends State<AssessScreen> {
                           ),
                         ),
                         subtitle: staff != null &&
-                                (staff.assignedLocation.isNotEmpty ||
+                                (staff.effectiveDepartment().isNotEmpty ||
                                     staff.subjects.isNotEmpty)
                             ? Text(
                                 [
-                                  if (staff.assignedLocation.isNotEmpty)
-                                    staff.assignedLocation,
+                                  if (staff.effectiveDepartment().isNotEmpty)
+                                    staff.effectiveDepartment(),
                                   if (staff.subjects.isNotEmpty) staff.subjects,
                                 ].join(' • '),
                                 maxLines: 1,
@@ -702,6 +844,7 @@ class _AssessScreenState extends State<AssessScreen> {
       _assessmentDate = draft.date;
       _startedAt = draft.startedAt ?? DateTime.now().toUtc();
       _isAbsent = draft.isAbsent;
+      _photoAttachments = List<String>.from(draft.photoAttachments);
       _staffCodeCtrl.text = draft.teacherCode.trim().toUpperCase();
       _notesCtrl.text = draft.notes;
       _selectedStaff = _matchStaff(
@@ -741,6 +884,8 @@ class _AssessScreenState extends State<AssessScreen> {
     StaffMember? staff,
   ) async {
     final teacherLabel = staff != null ? '${staff.name} ($code)' : 'Code $code';
+    final isCtrl = slot.dutyMode == DutyMode.controlRoom ||
+        slot.positionLabel.toUpperCase().contains('CONTROL');
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -751,8 +896,9 @@ class _AssessScreenState extends State<AssessScreen> {
         ),
         content: Text(
           'Teacher: $teacherLabel\n'
+          'Mode: ${isCtrl ? 'Control Room (No Time Limit)' : 'Class Assessment (15–30 min)'}\n'
           'Department: ${slot.department}\n\n'
-          'Recording starts immediately upon confirmation (Standard: 15–30 min).',
+          'Timer starts immediately upon confirmation.',
           style: const TextStyle(color: GlassPalette.textSecondary, height: 1.4),
         ),
         actions: [
@@ -787,6 +933,7 @@ class _AssessScreenState extends State<AssessScreen> {
       _selectedClass = null;
       _selectedSubject = null;
       _notesCtrl.clear();
+      _photoAttachments = [];
       _isAbsent = false;
       _resetScores();
       _startedAt = DateTime.now().toUtc();
@@ -851,9 +998,15 @@ class _AssessScreenState extends State<AssessScreen> {
                               color: Colors.white,
                             ),
                           ),
-                          const Text(
-                            'Standard: 15m min – 30m max • Stops on Submit',
-                            style: TextStyle(
+                          Text(
+                            (_activeSlot?.dutyMode == DutyMode.controlRoom ||
+                                    (_activeSlot?.positionLabel
+                                            .toUpperCase()
+                                            .contains('CONTROL') ??
+                                        false))
+                                ? 'Control Room: No Time Limit • Stops on Submit'
+                                : 'Class Standard: 15m min – 30m max • Stops on Submit',
+                            style: const TextStyle(
                               fontSize: 11,
                               color: GlassPalette.textSecondary,
                             ),
@@ -908,24 +1061,58 @@ class _AssessScreenState extends State<AssessScreen> {
                     ),
                     const SizedBox(height: 12),
 
-                    _DbPickerTile(
-                      icon: Icons.person_outline_rounded,
-                      accent: accent,
-                      label: 'Teacher (Staff Table)',
-                      value: _selectedStaff == null
-                          ? null
-                          : '${_selectedStaff!.name} (${_selectedStaff!.staffCode})',
-                      subtitle: _selectedStaff == null
-                          ? (store.staffRegistry.isEmpty
-                              ? 'Sync online once to load school staff'
-                              : 'Tap to select from ${store.staffRegistry.length} active teachers')
-                          : [
-                              if (_selectedStaff!.staffGroup.isNotEmpty)
-                                _selectedStaff!.staffGroup,
-                              if (_selectedStaff!.assignedLocation.isNotEmpty)
-                                _selectedStaff!.assignedLocation,
-                            ].join(' • '),
-                      onTap: () => _pickStaffMember(context),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(14),
+                        color: Colors.white.withValues(alpha: 0.06),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.14),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.person_outline_rounded,
+                            color: accent,
+                            size: 19,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _selectedStaff != null
+                                      ? '${_selectedStaff!.name} (${_selectedStaff!.staffCode})'
+                                      : (_staffCodeCtrl.text.trim().isNotEmpty
+                                          ? 'Teacher Code ${_staffCodeCtrl.text.trim()}'
+                                          : 'Allocated Teacher'),
+                                  style: const TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                                if (_selectedStaff != null) ...[
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    _selectedStaff!.effectiveDepartment(),
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: GlassPalette.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                     const SizedBox(height: 8),
                     _DbPickerTile(
@@ -945,14 +1132,12 @@ class _AssessScreenState extends State<AssessScreen> {
                       icon: Icons.menu_book_rounded,
                       accent: accent,
                       label: 'Subject (Subjects Table)',
-                      value: _selectedSubject == null
-                          ? null
-                          : '${_selectedSubject!.name} (${_selectedSubject!.code})',
+                      value: _selectedSubject?.name,
                       subtitle: _selectedSubject == null
-                          ? (store.subjects.isEmpty
+                          ? (_subjectsForSelectedTeacher().isEmpty
                               ? 'Sync online once to load school subjects'
-                              : 'Tap to select from ${store.subjects.length} official subjects')
-                          : '${_selectedSubject!.department} • ${_selectedSubject!.disciplineGroup}',
+                              : 'Tap to select from ${_subjectsForSelectedTeacher().length} subjects')
+                          : _selectedSubject!.disciplineGroup,
                       onTap: () => _pickSubject(context),
                     ),
                     const SizedBox(height: 10),
@@ -1011,7 +1196,7 @@ class _AssessScreenState extends State<AssessScreen> {
                       const SizedBox(height: 10),
                       GlassTextField(
                         controller: _notesCtrl,
-                        hint: 'Optional absence remark...',
+                        hint: 'Absence Remark',
                         maxLines: 2,
                       ),
                     ],
@@ -1321,11 +1506,85 @@ class _AssessScreenState extends State<AssessScreen> {
                     ),
                   );
                 }),
-                const SizedBox(height: 8),
-                GlassTextField(
-                  controller: _notesCtrl,
-                  hint: 'Optional observation notes...',
-                  maxLines: 2,
+                const SizedBox(height: 12),
+                GlassCard(
+                  tintColor: GlassPalette.rose,
+                  tintAlpha: 0.10,
+                  borderColor: GlassPalette.rose.withValues(alpha: 0.38),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  onTap: () async {
+                    final staged = await ExceptionReportSheet.open(
+                      context,
+                      store: store,
+                      weekNumber: _weekNumber,
+                      incidentDate: _assessmentDate,
+                      staff: _selectedStaff,
+                      staffCode: _staffCodeCtrl.text.trim(),
+                      selectedClass: _selectedClass,
+                      selectedSubject: _selectedSubject,
+                      category: _category,
+                    );
+                    if (staged == null || !mounted) return;
+                    setState(() => _stagedExceptions.add(staged));
+                    _persistActiveSnapshot();
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        backgroundColor: GlassPalette.bgIndigo,
+                        content: Text(
+                          'Saved on device: ${staged.reportNumber}. It will send automatically when you submit this assessment.',
+                          style: const TextStyle(color: Colors.white),
+                        ),
+                      ),
+                    );
+                  },
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: GlassPalette.rose.withValues(alpha: 0.18),
+                        ),
+                        child: const Icon(
+                          Icons.camera_enhance_rounded,
+                          color: GlassPalette.rose,
+                          size: 20,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _stagedExceptions.isEmpty
+                                  ? 'Report Compliance Exception & Evidence'
+                                  : 'Compliance Exceptions (${_stagedExceptions.length} Staged on Device)',
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white,
+                              ),
+                            ),
+                            Text(
+                              _stagedExceptions.isEmpty
+                                  ? 'Built-in photo/video camera • Sends when assessment is submitted'
+                                  : 'Tap to add another • Will upload to Backblaze & Compliance on Submit',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: GlassPalette.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Icon(
+                        Icons.chevron_right_rounded,
+                        color: GlassPalette.rose,
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ],
@@ -1334,7 +1593,12 @@ class _AssessScreenState extends State<AssessScreen> {
 
         // Bottom Summary + Save Draft / Submit Bar
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 94),
+          padding: EdgeInsets.fromLTRB(
+            16,
+            4,
+            16,
+            MediaQuery.sizeOf(context).width >= 900 ? 12 : 94,
+          ),
           child: GlassCard(
             tintColor: accent,
             tintAlpha: 0.16,
@@ -1347,26 +1611,32 @@ class _AssessScreenState extends State<AssessScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
-                        _isAbsent
-                            ? 'ABSENT RECORD'
-                            : 'Raw ${rawTotal.toStringAsFixed(1)} / 196',
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          color: GlassPalette.textSecondary,
-                          fontWeight: FontWeight.w600,
+                      if (!_isAbsent) ...[
+                        Text(
+                          'Raw ${rawTotal.toStringAsFixed(1)} / 196',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            color: GlassPalette.textSecondary,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
-                      ),
-                      Text(
-                        _isAbsent
-                            ? 'Excluded from avg'
-                            : '${_category.isWeighted ? 'Weighted' : 'Direct'}: ${projectedTotal.toStringAsFixed(2)}',
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w800,
-                          color: Colors.white,
+                        Text(
+                          '${_category.isWeighted ? 'Weighted' : 'Direct'}: ${projectedTotal.toStringAsFixed(2)}',
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                          ),
                         ),
-                      ),
+                      ] else
+                        const Text(
+                          'ABSENT RECORD',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w800,
+                            color: GlassPalette.rose,
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -1442,135 +1712,6 @@ class _AssessScreenState extends State<AssessScreen> {
       setState(_resetScores);
       _persistActiveSnapshot();
     }
-  }
-
-  Future<void> _pickStaffMember(BuildContext context) async {
-    if (widget.store.staffRegistry.isEmpty && widget.store.isOnline) {
-      await widget.store.refreshFromCloud();
-    }
-    if (!context.mounted) return;
-    final activeStaff = widget.store.staffRegistry;
-    if (activeStaff.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('No staff loaded yet. Sync online once to cache teachers.'),
-        ),
-      );
-      return;
-    }
-    final searchCtrl = TextEditingController();
-
-    await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) {
-          final q = searchCtrl.text.trim().toLowerCase();
-          final filtered = q.isEmpty
-              ? activeStaff
-              : activeStaff
-                  .where(
-                    (s) =>
-                        s.name.toLowerCase().contains(q) ||
-                        s.staffCode.toLowerCase().contains(q) ||
-                        s.staffGroup.toLowerCase().contains(q) ||
-                        s.subjects.toLowerCase().contains(q) ||
-                        s.assignedLocation.toLowerCase().contains(q),
-                  )
-                  .toList();
-
-          return DraggableScrollableSheet(
-            initialChildSize: 0.75,
-            maxChildSize: 0.92,
-            minChildSize: 0.45,
-            builder: (_, scrollCtrl) => GlassCard(
-              borderRadius: 28,
-              tintColor: GlassPalette.bgMid,
-              tintAlpha: 0.92,
-              child: Column(
-                children: [
-                  const Text(
-                    'Select Teacher (Staff Table)',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      color: Colors.white,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  GlassTextField(
-                    controller: searchCtrl,
-                    hint: 'Search name, code, class, or subject...',
-                    prefixIcon: Icons.search_rounded,
-                    onChanged: (_) => setModalState(() {}),
-                  ),
-                  const SizedBox(height: 10),
-                  Expanded(
-                    child: ListView.builder(
-                      controller: scrollCtrl,
-                      itemCount: filtered.length,
-                      itemBuilder: (_, idx) {
-                        final staff = filtered[idx];
-                        return ListTile(
-                          leading: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(8),
-                              color: GlassPalette.cyan.withValues(alpha: 0.16),
-                            ),
-                            child: Text(
-                              staff.staffCode,
-                              style: const TextStyle(
-                                color: GlassPalette.cyan,
-                                fontWeight: FontWeight.w800,
-                                fontSize: 11,
-                              ),
-                            ),
-                          ),
-                          title: Text(
-                            staff.name,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          subtitle: Text(
-                            [
-                              if (staff.staffGroup.isNotEmpty) staff.staffGroup,
-                              if (staff.assignedLocation.isNotEmpty)
-                                staff.assignedLocation,
-                              if (staff.subjects.isNotEmpty) staff.subjects,
-                            ].join(' • '),
-                            style: const TextStyle(
-                              color: GlassPalette.textMuted,
-                              fontSize: 11.5,
-                            ),
-                          ),
-                          onTap: () {
-                            setState(() {
-                              _selectedStaff = staff;
-                              if (_staffCodeCtrl.text.trim().isEmpty) {
-                                _staffCodeCtrl.text = staff.staffCode;
-                              }
-                            });
-                            _persistActiveSnapshot();
-                            Navigator.of(ctx).pop();
-                          },
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
   }
 
   Future<void> _pickClass(BuildContext context) async {
@@ -1656,8 +1797,28 @@ class _AssessScreenState extends State<AssessScreen> {
     );
   }
 
+  List<SchoolSubject> _subjectsForSelectedTeacher() {
+    final all = widget.store.subjects;
+    final staff = _selectedStaff;
+    if (staff == null) return all;
+    final dept = staff.effectiveDepartment().trim().toLowerCase();
+    final grp = staff.staffGroup.trim().toLowerCase();
+    final filtered = all.where((s) {
+      final sg = s.disciplineGroup.trim().toLowerCase();
+      final sd = s.department.trim().toLowerCase();
+      return (grp.isNotEmpty &&
+              (sg == grp || sg.contains(grp) || grp.contains(sg))) ||
+          (dept.isNotEmpty &&
+              (sg == dept ||
+                  sd == dept ||
+                  sg.contains(dept) ||
+                  dept.contains(sg)));
+    }).toList();
+    return filtered.isNotEmpty ? filtered : all;
+  }
+
   Future<void> _pickSubject(BuildContext context) async {
-    final subjects = widget.store.subjects;
+    final subjects = _subjectsForSelectedTeacher();
     if (subjects.isEmpty) return;
     final searchCtrl = TextEditingController();
 
@@ -1674,7 +1835,6 @@ class _AssessScreenState extends State<AssessScreen> {
                   .where(
                     (s) =>
                         s.name.toLowerCase().contains(q) ||
-                        s.code.toLowerCase().contains(q) ||
                         s.disciplineGroup.toLowerCase().contains(q),
                   )
                   .toList();
@@ -1700,7 +1860,7 @@ class _AssessScreenState extends State<AssessScreen> {
                   const SizedBox(height: 10),
                   GlassTextField(
                     controller: searchCtrl,
-                    hint: 'Search subject, code, or discipline...',
+                    hint: 'Search subject...',
                     prefixIcon: Icons.search_rounded,
                     onChanged: (_) => setModalState(() {}),
                   ),
@@ -1712,14 +1872,6 @@ class _AssessScreenState extends State<AssessScreen> {
                       itemBuilder: (_, idx) {
                         final subj = filtered[idx];
                         return ListTile(
-                          leading: Text(
-                            subj.code,
-                            style: const TextStyle(
-                              color: GlassPalette.cyan,
-                              fontWeight: FontWeight.w800,
-                              fontSize: 12,
-                            ),
-                          ),
                           title: Text(
                             subj.name,
                             style: const TextStyle(
@@ -1765,7 +1917,7 @@ class _AssessScreenState extends State<AssessScreen> {
           SnackBar(
             backgroundColor: GlassPalette.bgIndigo,
             content: Text(
-              'Draft saved for ${draft.matchedTeacherName}. Timer continues — resume from History.',
+              'Successful: Draft saved for ${draft.matchedTeacherName}. Timer continues.',
               style: const TextStyle(color: Colors.white),
             ),
           ),
@@ -1785,7 +1937,7 @@ class _AssessScreenState extends State<AssessScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+          SnackBar(content: Text('Failed: ${e.toString().replaceFirst('Exception: ', '')}')),
         );
       }
     } finally {
@@ -1799,7 +1951,11 @@ class _AssessScreenState extends State<AssessScreen> {
     setState(() => _saving = true);
     try {
       final sub = _buildSubmission(finalizing: true);
-      final syncedLive = await widget.store.submitAssessment(sub);
+      final staged = List<ComplianceReport>.from(_stagedExceptions);
+      final syncedLive = await widget.store.submitAssessment(
+        sub,
+        stagedExceptions: staged,
+      );
       if (mounted) {
         _ticker?.cancel();
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1807,8 +1963,8 @@ class _AssessScreenState extends State<AssessScreen> {
             backgroundColor: GlassPalette.bgIndigo,
             content: Text(
               syncedLive
-                  ? 'Submitted ${sub.matchedTeacherName} (${sub.formattedDuration})'
-                  : 'Offline: queued ${sub.matchedTeacherName} (${sub.formattedDuration}). Will auto-upload when online.',
+                  ? 'Successful: Submitted ${sub.matchedTeacherName} (${sub.formattedDuration})'
+                  : 'Successful: Queued ${sub.matchedTeacherName} offline (${sub.formattedDuration}). Auto-uploads when online.',
               style: const TextStyle(color: Colors.white),
             ),
           ),
@@ -1823,6 +1979,8 @@ class _AssessScreenState extends State<AssessScreen> {
           _selectedSubject = null;
           _staffCodeCtrl.clear();
           _notesCtrl.clear();
+          _photoAttachments = [];
+          _stagedExceptions = [];
           _isAbsent = false;
           _expandedParam = 0;
         });
@@ -1831,7 +1989,7 @@ class _AssessScreenState extends State<AssessScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))),
+          SnackBar(content: Text('Failed: ${e.toString().replaceFirst('Exception: ', '')}')),
         );
       }
     } finally {

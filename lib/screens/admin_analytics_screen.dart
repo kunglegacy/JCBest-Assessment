@@ -9,6 +9,10 @@ import '../widgets/glass_widgets.dart';
 
 enum _AnalyticsPeriodMode { allTerm, today, specificDay, week, setPeriod }
 
+enum _DirectorateTimingFilter { allTerm, today, thisWeek, twoWeeks, thisMonth, custom }
+
+enum _DirectorateCompletionFilter { all, completed, notCompleted }
+
 /// Admin Front-Facing Executive Analytics Dashboard.
 /// Strictly focused on appraisal insights (Top 10 Overall, Top 5 by Department,
 /// Directorate Assessments Done, 10-Parameter Strengths/Gaps, Recent Assessments).
@@ -35,6 +39,14 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
       DateGuardrail.dateOnly(DateTime.now().subtract(const Duration(days: 7)));
   DateTime _endDate = DateGuardrail.dateOnly(DateTime.now());
   String? _selectedDept;
+
+  // Built-in timing & completion filters for Directorate Assessments Done
+  _DirectorateTimingFilter _dirTiming = _DirectorateTimingFilter.allTerm;
+  _DirectorateCompletionFilter _dirCompletion =
+      _DirectorateCompletionFilter.all;
+  DateTime _dirCustomStart =
+      DateGuardrail.dateOnly(DateTime.now().subtract(const Duration(days: 7)));
+  DateTime _dirCustomEnd = DateGuardrail.dateOnly(DateTime.now());
 
   @override
   Widget build(BuildContext context) {
@@ -101,7 +113,7 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: Row(
-                    children: List.generate(9, (i) {
+                    children: List.generate(11, (i) {
                       final wk = i + 1;
                       return Padding(
                         padding: const EdgeInsets.only(right: 6),
@@ -234,7 +246,19 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
         ),
         const SizedBox(height: 14),
 
-        // Desktop 2-column split: Top 10 Highest | Lowest Scoring Teachers
+        // 1. Class & Control Room Timing Assessment FIRST (before Highest & Lowest)
+        _buildTimingComplianceCard(context, store, analytics),
+        const SizedBox(height: 14),
+
+        // 2. Directorate Assessments Done (with timing & Completed/Not Completed filters)
+        _buildOfficerActivityCard(store),
+        const SizedBox(height: 14),
+
+        // 3. Appraisal Overview (formerly Program Appraisal Overview)
+        _buildProgramSummaryCard(store),
+        const SizedBox(height: 14),
+
+        // 4. Highest & Lowest Rankings (strictly zero overlap)
         if (isWide)
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -251,35 +275,30 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
         ],
         const SizedBox(height: 14),
 
-        // Top 5 by Department + Timing Compliance
-        _buildTop5ByDepartmentCard(analytics, deptNames, activeDept),
-        const SizedBox(height: 14),
-
-        _buildTimingComplianceCard(analytics),
-        const SizedBox(height: 14),
-
-        // Desktop 2-column split: Directorate Assessments Done | 10-Parameter Strengths
+        // 5. Top 5 by Department & 10-Parameter School Strengths
         if (isWide)
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(child: _buildOfficerActivityCard(analytics)),
+              Expanded(
+                child: _buildTop5ByDepartmentCard(
+                  analytics,
+                  deptNames,
+                  activeDept,
+                ),
+              ),
               const SizedBox(width: 14),
               Expanded(child: _buildParameterBreakdownCard(analytics)),
             ],
           )
         else ...[
-          _buildOfficerActivityCard(analytics),
+          _buildTop5ByDepartmentCard(analytics, deptNames, activeDept),
           const SizedBox(height: 12),
           _buildParameterBreakdownCard(analytics),
         ],
         const SizedBox(height: 14),
 
-        // Program Summary Strip
-        _buildProgramSummaryCard(store),
-        const SizedBox(height: 14),
-
-        // Recent Assessments (Renamed from Recent Submissions)
+        // 6. Recent Assessments
         _buildRecentAssessmentsCard(store, analytics.recentAssessments),
       ],
     );
@@ -526,58 +545,306 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
     );
   }
 
-  Widget _buildTimingComplianceCard(PeriodAnalyticsReport analytics) {
-    final avg = analytics.averageDurationSeconds;
-    final avgLabel =
-        avg == 0 ? '—' : '${avg ~/ 60}m ${(avg % 60).toString().padLeft(2, '0')}s';
-    return GlassCard(
-      tintColor: GlassPalette.cyan,
-      tintAlpha: 0.08,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Row(
+  Widget _buildTimingComplianceCard(
+    BuildContext context,
+    AppraisalStore store,
+    PeriodAnalyticsReport analytics,
+  ) {
+    String fmtAvg(int secs) =>
+        secs == 0 ? '—' : '${secs ~/ 60}m ${(secs % 60).toString().padLeft(2, '0')}s';
+
+    final classAvgLabel = fmtAvg(analytics.classAverageDurationSeconds);
+    final ctrlAvgLabel = fmtAvg(analytics.controlRoomAverageDurationSeconds);
+
+    return Column(
+      children: [
+        // 1. Class Assessment Timing Compliance (15-30m target)
+        GlassCard(
+          tintColor: GlassPalette.cyan,
+          tintAlpha: 0.08,
+          onTap: () => _openTimingComplianceSheet(context, store, initialTab: 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(Icons.timer_rounded, color: GlassPalette.cyan, size: 20),
-              SizedBox(width: 8),
-              Text(
-                'Assessment Timing Compliance (15–30m)',
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w800,
-                  color: Colors.white,
-                ),
+              const Row(
+                children: [
+                  Icon(Icons.class_rounded, color: GlassPalette.cyan, size: 20),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Class Assessment Timing (15–30m Target)',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    color: GlassPalette.textSecondary,
+                    size: 20,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  GlassPill(
+                    label: 'Count: ${analytics.classAssessmentsCount}',
+                    color: GlassPalette.cyan,
+                    selected: true,
+                  ),
+                  GlassPill(
+                    label: 'Class Avg: $classAvgLabel',
+                    color: GlassPalette.cyan,
+                    selected: true,
+                  ),
+                  GlassPill(
+                    label: 'On Target: ${analytics.onTargetCount}',
+                    color: GlassPalette.emerald,
+                    selected: true,
+                  ),
+                  GlassPill(
+                    label: 'Under 15m: ${analytics.underMinCount}',
+                    color: GlassPalette.rose,
+                    selected: true,
+                  ),
+                  GlassPill(
+                    label: 'Over 30m: ${analytics.overMaxCount}',
+                    color: GlassPalette.amber,
+                    selected: true,
+                  ),
+                ],
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
+        ),
+        const SizedBox(height: 12),
+
+        // 2. Control Room Assessment Timing (No Limit)
+        GlassCard(
+          tintColor: GlassPalette.violet,
+          tintAlpha: 0.08,
+          onTap: () => _openTimingComplianceSheet(context, store, initialTab: 2),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              GlassPill(
-                label: 'On Target: ${analytics.onTargetCount}',
-                color: GlassPalette.emerald,
-                selected: true,
+              const Row(
+                children: [
+                  Icon(Icons.videocam_rounded, color: GlassPalette.violet, size: 20),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Control Room Timing (No Limit)',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    color: GlassPalette.textSecondary,
+                    size: 20,
+                  ),
+                ],
               ),
-              GlassPill(
-                label: 'Under 15m: ${analytics.underMinCount}',
-                color: GlassPalette.rose,
-                selected: true,
-              ),
-              GlassPill(
-                label: 'Over 30m: ${analytics.overMaxCount}',
-                color: GlassPalette.amber,
-                selected: true,
-              ),
-              GlassPill(
-                label: 'Avg Time: $avgLabel',
-                color: GlassPalette.cyan,
-                selected: true,
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  GlassPill(
+                    label: 'Count: ${analytics.controlRoomAssessmentsCount}',
+                    color: GlassPalette.violet,
+                    selected: true,
+                  ),
+                  GlassPill(
+                    label: 'Control Room Avg: $ctrlAvgLabel',
+                    color: GlassPalette.violet,
+                    selected: true,
+                  ),
+                  const GlassPill(
+                    label: 'Policy: No Min/Max Limit',
+                    color: GlassPalette.emerald,
+                    selected: true,
+                  ),
+                ],
               ),
             ],
           ),
-        ],
+        ),
+      ],
+    );
+  }
+
+  Future<void> _openTimingComplianceSheet(
+    BuildContext context,
+    AppraisalStore store, {
+    int initialTab = 0,
+  }) async {
+    final today = DateGuardrail.dateOnly(DateTime.now());
+    final filtered = store.submissions.where((s) {
+      final d = DateGuardrail.dateOnly(s.date);
+      switch (_mode) {
+        case _AnalyticsPeriodMode.allTerm:
+          return true;
+        case _AnalyticsPeriodMode.today:
+          return d == today;
+        case _AnalyticsPeriodMode.specificDay:
+          return d == DateGuardrail.dateOnly(_specificDay);
+        case _AnalyticsPeriodMode.week:
+          return s.weekNumber == _selectedWeek;
+        case _AnalyticsPeriodMode.setPeriod:
+          return !d.isBefore(DateGuardrail.dateOnly(_startDate)) &&
+              !d.isAfter(DateGuardrail.dateOnly(_endDate));
+      }
+    }).toList();
+
+    final classSubs =
+        filtered.where((s) => !store.isControlRoomSubmission(s)).toList();
+    final ctrlSubs =
+        filtered.where((s) => store.isControlRoomSubmission(s)).toList();
+
+    final nonCompliant = classSubs
+        .where(
+          (s) =>
+              s.durationCompliance == DurationCompliance.underMin ||
+              s.durationCompliance == DurationCompliance.overMax,
+        )
+        .toList();
+    final compliant = classSubs
+        .where((s) => s.durationCompliance == DurationCompliance.onTarget)
+        .toList();
+
+    var tabIndex = initialTab; // 0 = Class Non-Compliant, 1 = Class Compliant, 2 = Control Room
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final list = tabIndex == 0
+              ? nonCompliant
+              : (tabIndex == 1 ? compliant : ctrlSubs);
+          return DraggableScrollableSheet(
+            initialChildSize: 0.78,
+            maxChildSize: 0.94,
+            minChildSize: 0.45,
+            builder: (_, scrollCtrl) => GlassCard(
+              borderRadius: 28,
+              tintColor: GlassPalette.bgMid,
+              tintAlpha: 0.95,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Assessment Timing Breakdown',
+                    style: TextStyle(
+                      fontSize: 16.5,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        GlassPill(
+                          label: 'Class Non-Compliant (${nonCompliant.length})',
+                          color: GlassPalette.rose,
+                          selected: tabIndex == 0,
+                          onTap: () => setModalState(() => tabIndex = 0),
+                        ),
+                        const SizedBox(width: 8),
+                        GlassPill(
+                          label: 'Class Compliant (${compliant.length})',
+                          color: GlassPalette.emerald,
+                          selected: tabIndex == 1,
+                          onTap: () => setModalState(() => tabIndex = 1),
+                        ),
+                        const SizedBox(width: 8),
+                        GlassPill(
+                          label: 'Control Room (${ctrlSubs.length})',
+                          color: GlassPalette.violet,
+                          selected: tabIndex == 2,
+                          onTap: () => setModalState(() => tabIndex = 2),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Expanded(
+                    child: list.isEmpty
+                        ? Center(
+                            child: Text(
+                              tabIndex == 0
+                                  ? 'No non-compliant class assessments.'
+                                  : (tabIndex == 1
+                                      ? 'No compliant class assessments yet.'
+                                      : 'No control room assessments yet.'),
+                              style: const TextStyle(
+                                color: GlassPalette.textMuted,
+                              ),
+                            ),
+                          )
+                        : ListView.builder(
+                            controller: scrollCtrl,
+                            itemCount: list.length,
+                            itemBuilder: (_, idx) {
+                              final s = list[idx];
+                              final isCtrl = tabIndex == 2;
+                              final comp = s.durationCompliance;
+                              final color = isCtrl
+                                  ? GlassPalette.violet
+                                  : (comp == DurationCompliance.onTarget
+                                      ? GlassPalette.emerald
+                                      : GlassPalette.rose);
+                              return ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(
+                                  s.officerName,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  '${s.matchedTeacherName} (${s.teacherCode}) • Wk ${s.weekNumber} ${s.dayOfWeek}',
+                                  style: const TextStyle(
+                                    color: GlassPalette.textMuted,
+                                    fontSize: 11.5,
+                                  ),
+                                ),
+                                trailing: GlassPill(
+                                  label: isCtrl
+                                      ? '${s.formattedDuration} • Control Room'
+                                      : s.formattedDuration,
+                                  color: color,
+                                  selected: true,
+                                  fontSize: 10.5,
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -688,18 +955,107 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
     );
   }
 
-  Widget _buildOfficerActivityCard(PeriodAnalyticsReport analytics) {
+  List<OfficerActivitySummary> _computeDirectorateActivityForCard(
+    AppraisalStore store,
+  ) {
+    final today = DateGuardrail.dateOnly(DateTime.now());
+    switch (_dirTiming) {
+      case _DirectorateTimingFilter.allTerm:
+        return store.computeOfficerActivity();
+      case _DirectorateTimingFilter.today:
+        return store.computeOfficerActivity(specificDay: today);
+      case _DirectorateTimingFilter.thisWeek:
+        return store.computeOfficerActivity(
+          weekNumber: store.effectiveCurrentWeek,
+        );
+      case _DirectorateTimingFilter.twoWeeks:
+        return store.computeOfficerActivity(
+          startDate: today.subtract(const Duration(days: 13)),
+          endDate: today,
+        );
+      case _DirectorateTimingFilter.thisMonth:
+        return store.computeOfficerActivity(
+          startDate: DateTime(today.year, today.month, 1),
+          endDate: today,
+        );
+      case _DirectorateTimingFilter.custom:
+        return store.computeOfficerActivity(
+          startDate: _dirCustomStart,
+          endDate: _dirCustomEnd,
+        );
+    }
+  }
+
+  Widget _buildOfficerActivityCard(AppraisalStore store) {
+    final rawList = _computeDirectorateActivityForCard(store);
+    final completedOfficers = rawList
+        .where(
+          (i) => i.allocatedCodes > 0 && i.completedAssessments >= i.allocatedCodes,
+        )
+        .length;
+    final notCompletedOfficers = rawList
+        .where(
+          (i) => i.allocatedCodes > 0 && i.completedAssessments < i.allocatedCodes,
+        )
+        .length;
+
+    final filtered = rawList.where((item) {
+      final isDone =
+          item.allocatedCodes > 0 && item.completedAssessments >= item.allocatedCodes;
+      switch (_dirCompletion) {
+        case _DirectorateCompletionFilter.all:
+          return true;
+        case _DirectorateCompletionFilter.completed:
+          return isDone;
+        case _DirectorateCompletionFilter.notCompleted:
+          return item.allocatedCodes == 0 ||
+              item.completedAssessments < item.allocatedCodes;
+      }
+    }).toList();
+
+    Widget timingPill(String label, _DirectorateTimingFilter mode) {
+      return Padding(
+        padding: const EdgeInsets.only(right: 6),
+        child: GlassPill(
+          label: label,
+          color: GlassPalette.cyan,
+          selected: _dirTiming == mode,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          fontSize: 11,
+          onTap: () => setState(() => _dirTiming = mode),
+        ),
+      );
+    }
+
+    Widget compPill(
+      String label,
+      _DirectorateCompletionFilter mode,
+      Color color,
+    ) {
+      return Padding(
+        padding: const EdgeInsets.only(right: 6),
+        child: GlassPill(
+          label: label,
+          color: color,
+          selected: _dirCompletion == mode,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          fontSize: 11,
+          onTap: () => setState(() => _dirCompletion = mode),
+        ),
+      );
+    }
+
     return GlassCard(
       tintColor: GlassPalette.cyan,
       tintAlpha: 0.08,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Row(
+          Row(
             children: [
-              Icon(Icons.assignment_turned_in_rounded,
+              const Icon(Icons.assignment_turned_in_rounded,
                   color: GlassPalette.cyan, size: 20),
-              SizedBox(width: 8),
+              const SizedBox(width: 8),
               const Expanded(
                 child: Text(
                   'Directorate Assessments Done',
@@ -712,21 +1068,115 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                   ),
                 ),
               ),
+              Text(
+                '$completedOfficers Done • $notCompletedOfficers Pending',
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: GlassPalette.textSecondary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 10),
-          if (analytics.officerActivities.isEmpty)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                timingPill('All Term', _DirectorateTimingFilter.allTerm),
+                timingPill('Today', _DirectorateTimingFilter.today),
+                timingPill('This Week', _DirectorateTimingFilter.thisWeek),
+                timingPill('2 Weeks', _DirectorateTimingFilter.twoWeeks),
+                timingPill('This Month', _DirectorateTimingFilter.thisMonth),
+                timingPill('Custom', _DirectorateTimingFilter.custom),
+              ],
+            ),
+          ),
+          if (_dirTiming == _DirectorateTimingFilter.custom) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                GlassPill(
+                  label:
+                      'From: ${_dirCustomStart.toIso8601String().split('T').first}',
+                  icon: Icons.date_range_rounded,
+                  color: GlassPalette.cyan,
+                  selected: true,
+                  fontSize: 11,
+                  onTap: () async {
+                    final p = await showDatePicker(
+                      context: context,
+                      initialDate: _dirCustomStart,
+                      firstDate: DateTime(2024),
+                      lastDate: DateTime(2032),
+                    );
+                    if (p != null) {
+                      setState(
+                        () => _dirCustomStart = DateGuardrail.dateOnly(p),
+                      );
+                    }
+                  },
+                ),
+                GlassPill(
+                  label:
+                      'To: ${_dirCustomEnd.toIso8601String().split('T').first}',
+                  icon: Icons.date_range_rounded,
+                  color: GlassPalette.violet,
+                  selected: true,
+                  fontSize: 11,
+                  onTap: () async {
+                    final p = await showDatePicker(
+                      context: context,
+                      initialDate: _dirCustomEnd,
+                      firstDate: DateTime(2024),
+                      lastDate: DateTime(2032),
+                    );
+                    if (p != null) {
+                      setState(() => _dirCustomEnd = DateGuardrail.dateOnly(p));
+                    }
+                  },
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 8),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                compPill(
+                  'All (${rawList.length})',
+                  _DirectorateCompletionFilter.all,
+                  GlassPalette.indigo,
+                ),
+                compPill(
+                  'Completed ($completedOfficers)',
+                  _DirectorateCompletionFilter.completed,
+                  GlassPalette.emerald,
+                ),
+                compPill(
+                  'Not Completed ($notCompletedOfficers)',
+                  _DirectorateCompletionFilter.notCompleted,
+                  GlassPalette.amber,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (filtered.isEmpty)
             const Text(
-              'No Directorate officers active yet.',
+              'No Directorate officers match this filter.',
               style: TextStyle(fontSize: 12.5, color: GlassPalette.textMuted),
             )
           else
-            ...analytics.officerActivities.map((item) {
+            ...filtered.map((item) {
+              final isDone = item.allocatedCodes > 0 &&
+                  item.completedAssessments >= item.allocatedCodes;
               final color = item.officer.isSuspended
                   ? GlassPalette.rose
-                  : (item.completionRate >= 0.8
-                      ? GlassPalette.emerald
-                      : GlassPalette.cyan);
+                  : (isDone ? GlassPalette.emerald : GlassPalette.cyan);
               return Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: Column(
@@ -866,7 +1316,7 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'Program Appraisal Overview',
+            'Appraisal Overview',
             style: TextStyle(
               fontSize: 14.5,
               fontWeight: FontWeight.w800,
@@ -970,6 +1420,16 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                   ? GlassPalette.rose
                   : GlassPalette.accentForCategory(sub.category);
 
+              final ts = sub.completedAt?.toLocal();
+              final timeStr = ts == null
+                  ? ''
+                  : () {
+                      final h = ts.hour % 12 == 0 ? 12 : ts.hour % 12;
+                      final m = ts.minute.toString().padLeft(2, '0');
+                      final ampm = ts.hour >= 12 ? 'PM' : 'AM';
+                      return '$h:$m $ampm';
+                    }();
+
               return Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Row(
@@ -995,7 +1455,14 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                             ),
                           ),
                           Text(
-                            '${sub.teacherCode.isNotEmpty ? '${sub.teacherCode} • ' : ''}Wk ${sub.weekNumber} ${sub.dayOfWeek} • By ${sub.officerName}',
+                            [
+                              if (sub.teacherCode.isNotEmpty) sub.teacherCode,
+                              'Wk ${sub.weekNumber} ${sub.dayOfWeek}',
+                              'By ${sub.officerName}',
+                              if (timeStr.isNotEmpty) timeStr,
+                              if (sub.formattedDuration != '—')
+                                sub.formattedDuration,
+                            ].join(' • '),
                             style: const TextStyle(
                               fontSize: 11,
                               color: GlassPalette.textMuted,

@@ -3,20 +3,19 @@ import 'package:flutter/material.dart';
 import '../state/appraisal_store.dart';
 import '../theme/glass_theme.dart';
 import '../widgets/glass_widgets.dart';
-import 'account_settings_screen.dart';
 import 'admin_allocations_screen.dart';
-import 'admin_analytics_screen.dart';
 import 'admin_officers_screen.dart';
 import 'admin_overview_screen.dart';
 import 'admin_teachers_screen.dart';
 
-/// Dedicated Admin Panel with its own isolated workspace and 6 screens:
-/// 1. Overview (pure summary numbers)
-/// 2. Teachers (`public.staff` management + avg + 15/26 allocation schedule)
-/// 3. Officers (user management + daily 3/5 sheets + duration + 10-param drill-down)
-/// 4. Analysis (Top 10 high, Lowest teachers, Top 5 by dept, parameter strengths, timing)
-/// 5. Allocations (9-week schedule + term rollover)
-/// 6. Account (Admin settings + Exit Admin Panel)
+/// Dedicated Admin Panel with 4 focused screens:
+/// 1. Overview (system numbers)
+/// 2. Teachers (`public.staff` management + ratios & schedules)
+/// 3. Officers (auth users, time filters, duration & 10-param inspection)
+/// 4. Allocations (9-week schedule & term rollover)
+///
+/// Wrapped in a transparent [Scaffold] with unified glass styling and animations
+/// matching the main portal (zero yellow underlines).
 class AdminPanelScreen extends StatefulWidget {
   const AdminPanelScreen({
     super.key,
@@ -41,225 +40,276 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
       (Icons.dashboard_rounded, 'Overview'),
       (Icons.badge_rounded, 'Teachers'),
       (Icons.groups_rounded, 'Officers'),
-      (Icons.analytics_rounded, 'Analysis'),
       (Icons.calendar_month_rounded, 'Allocations'),
-      (Icons.manage_accounts_rounded, 'Account'),
     ];
 
     final pages = [
       AdminOverviewScreen(store: store),
       AdminTeachersScreen(store: store),
       AdminOfficersScreen(store: store),
-      AdminAnalyticsScreen(
-        store: store,
-        onOpenAppraisal: (_) => setState(() => _tabIndex = 0),
-      ),
       AdminAllocationsScreen(store: store),
-      AccountSettingsScreen(
-        store: store,
-        onExitAdminPanel: widget.onExitAdminPanel,
-      ),
     ];
 
     final isDesktop = MediaQuery.sizeOf(context).width >= 1024;
+    final user = store.currentUser;
 
     if (isDesktop) {
-      return Row(
-        children: [
-          Container(
-            width: 248,
-            padding: const EdgeInsets.fromLTRB(14, 14, 10, 14),
-            child: GlassCard(
-              borderRadius: 24,
-              tintColor: GlassPalette.violet,
-              tintAlpha: 0.10,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        width: 36,
-                        height: 36,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(11),
-                          gradient: const LinearGradient(
-                            colors: [GlassPalette.violet, GlassPalette.cyan],
+      return Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Row(
+          children: [
+            Container(
+              width: 256,
+              padding: const EdgeInsets.fromLTRB(14, 14, 10, 14),
+              child: GlassCard(
+                borderRadius: 24,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(12),
+                          child: Image.asset(
+                            'web/icons/logo.webp',
+                            width: 38,
+                            height: 38,
+                            fit: BoxFit.contain,
+                            errorBuilder: (_, __, ___) => const Icon(
+                              Icons.admin_panel_settings_rounded,
+                              color: GlassPalette.cyan,
+                              size: 28,
+                            ),
                           ),
                         ),
-                        child: const Icon(
-                          Icons.admin_panel_settings_rounded,
-                          color: Colors.white,
-                          size: 20,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      const Expanded(
-                        child: Text(
-                          'Admin Panel',
-                          style: TextStyle(
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w800,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const Divider(height: 24, color: Colors.white12),
-                  ...List.generate(tabs.length, (i) {
-                    final (icon, label) = tabs[i];
-                    final selected = _tabIndex == i;
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(14),
-                        onTap: () => setState(() => _tabIndex = i),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 160),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 11,
-                          ),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(14),
-                            color: selected
-                                ? GlassPalette.violet.withValues(alpha: 0.24)
-                                : Colors.transparent,
-                            border: selected
-                                ? Border.all(
-                                    color:
-                                        GlassPalette.violet.withValues(alpha: 0.5),
-                                  )
-                                : null,
-                          ),
-                          child: Row(
+                        const SizedBox(width: 10),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Icon(
-                                icon,
-                                size: 19,
-                                color: selected
-                                    ? GlassPalette.cyan
-                                    : GlassPalette.textMuted,
+                              Text(
+                                'JC-BEST',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 1.3,
+                                  color: GlassPalette.cyan,
+                                ),
                               ),
-                              const SizedBox(width: 11),
-                              Expanded(
-                                child: Text(
-                                  label,
-                                  style: TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: selected
-                                        ? FontWeight.w800
-                                        : FontWeight.w500,
-                                    color: selected
-                                        ? Colors.white
-                                        : GlassPalette.textSecondary,
-                                  ),
+                              Text(
+                                'Admin Panel',
+                                style: TextStyle(
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: Colors.white,
                                 ),
                               ),
                             ],
                           ),
                         ),
+                      ],
+                    ),
+                    const Divider(height: 26, color: Colors.white12),
+                    ...List.generate(tabs.length, (i) {
+                      final (icon, label) = tabs[i];
+                      final selected = _tabIndex == i;
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: () => setState(() => _tabIndex = i),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 180),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 11,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(14),
+                              color: selected
+                                  ? GlassPalette.cyan.withValues(alpha: 0.20)
+                                  : Colors.transparent,
+                              border: selected
+                                  ? Border.all(
+                                      color: GlassPalette.cyan
+                                          .withValues(alpha: 0.45),
+                                    )
+                                  : null,
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  icon,
+                                  size: 19,
+                                  color: selected
+                                      ? GlassPalette.cyan
+                                      : GlassPalette.textMuted,
+                                ),
+                                const SizedBox(width: 11),
+                                Expanded(
+                                  child: Text(
+                                    label,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: selected
+                                          ? FontWeight.w800
+                                          : FontWeight.w500,
+                                      color: selected
+                                          ? Colors.white
+                                          : GlassPalette.textSecondary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    }),
+                    const Spacer(),
+                    GlassPill(
+                      label: 'Back to Portal',
+                      icon: Icons.arrow_back_rounded,
+                      color: GlassPalette.cyan,
+                      selected: true,
+                      onTap: widget.onExitAdminPanel,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Expanded(
+              child: Column(
+                children: [
+                  Container(
+                    height: 66,
+                    margin: const EdgeInsets.fromLTRB(6, 14, 16, 0),
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(20),
+                      gradient: LinearGradient(
+                        colors: [
+                          Colors.white.withValues(alpha: 0.10),
+                          Colors.white.withValues(alpha: 0.05),
+                        ],
                       ),
-                    );
-                  }),
-                  const Spacer(),
-                  GlassPill(
-                    label: 'Exit Admin Panel',
-                    icon: Icons.arrow_back_rounded,
-                    color: GlassPalette.cyan,
-                    selected: true,
-                    onTap: widget.onExitAdminPanel,
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.15),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Text(
+                          tabs[_tabIndex].$2,
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        GlassPill(
+                          label: store.config.termTitle,
+                          color: GlassPalette.violet,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          fontSize: 11,
+                        ),
+                        const SizedBox(width: 8),
+                        GlassPill(
+                          label: 'Wk ${store.effectiveCurrentWeek}',
+                          color: GlassPalette.cyan,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          fontSize: 11,
+                        ),
+                        const Spacer(),
+                        GlassPill(
+                          label: store.isOnline ? 'Live Sync' : 'Offline',
+                          icon: store.isOnline
+                              ? Icons.cloud_done_rounded
+                              : Icons.cloud_off_rounded,
+                          color: store.isOnline
+                              ? GlassPalette.emerald
+                              : GlassPalette.amber,
+                          selected: true,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          fontSize: 11,
+                        ),
+                        const SizedBox(width: 10),
+                        GlassPill(
+                          label: user?.fullName ?? 'Admin',
+                          icon: Icons.verified_user_rounded,
+                          color: GlassPalette.cyan,
+                        ),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 1240),
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 220),
+                          child: KeyedSubtree(
+                            key: ValueKey(_tabIndex),
+                            child: pages[_tabIndex],
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ],
               ),
             ),
-          ),
-          Expanded(
-            child: Column(
-              children: [
-                Container(
-                  height: 58,
-                  padding: const EdgeInsets.symmetric(horizontal: 24),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.04),
-                    border: Border(
-                      bottom: BorderSide(
-                        color: Colors.white.withValues(alpha: 0.10),
-                      ),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Text(
-                        'Admin Panel • ${tabs[_tabIndex].$2}',
-                        style: const TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800,
-                          color: Colors.white,
-                        ),
-                      ),
-                      const Spacer(),
-                      GlassPill(
-                        label: store.config.termTitle,
-                        color: GlassPalette.violet,
-                        fontSize: 11,
-                      ),
-                      const SizedBox(width: 10),
-                      GlassPill(
-                        label: 'Back to Portal',
-                        icon: Icons.exit_to_app_rounded,
-                        color: GlassPalette.cyan,
-                        selected: true,
-                        fontSize: 11,
-                        onTap: widget.onExitAdminPanel,
-                      ),
-                    ],
-                  ),
-                ),
-                Expanded(
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 1240),
-                      child: IndexedStack(
-                        index: _tabIndex,
-                        children: pages,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
+          ],
+        ),
       );
     }
 
-    // Mobile & Tablet Admin Panel Layout
+    // Mobile & Tablet Unified Glass Layout
     return Scaffold(
       backgroundColor: Colors.transparent,
+      extendBody: true,
       body: Column(
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
             child: GlassCard(
-              tintColor: GlassPalette.violet,
-              tintAlpha: 0.12,
+              tintColor: GlassPalette.cyan,
+              tintAlpha: 0.10,
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               child: Row(
                 children: [
-                  const Icon(
-                    Icons.admin_panel_settings_rounded,
-                    color: GlassPalette.violet,
-                    size: 20,
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Image.asset(
+                      'web/icons/logo.webp',
+                      width: 28,
+                      height: 28,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, __, ___) => const Icon(
+                        Icons.admin_panel_settings_rounded,
+                        color: GlassPalette.cyan,
+                        size: 20,
+                      ),
+                    ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Text(
                       'Admin • ${tabs[_tabIndex].$2}',
                       style: const TextStyle(
-                        fontSize: 15,
+                        fontSize: 15.5,
                         fontWeight: FontWeight.w800,
                         color: Colors.white,
                       ),
@@ -267,7 +317,7 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
                   ),
                   GlassPill(
                     label: 'Exit',
-                    icon: Icons.close_rounded,
+                    icon: Icons.arrow_back_rounded,
                     color: GlassPalette.cyan,
                     selected: true,
                     fontSize: 11,
@@ -278,25 +328,45 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
             ),
           ),
           Expanded(
-            child: IndexedStack(
-              index: _tabIndex,
-              children: pages,
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              child: KeyedSubtree(
+                key: ValueKey(_tabIndex),
+                child: pages[_tabIndex],
+              ),
             ),
           ),
         ],
       ),
       bottomNavigationBar: Padding(
-        padding: const EdgeInsets.fromLTRB(10, 0, 10, 12),
+        padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(24),
+          borderRadius: BorderRadius.circular(30),
           child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+            filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
             child: Container(
-              height: 60,
+              height: 64,
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(24),
-                color: Colors.white.withValues(alpha: 0.10),
-                border: Border.all(color: Colors.white.withValues(alpha: 0.20)),
+                borderRadius: BorderRadius.circular(30),
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Colors.white.withValues(alpha: 0.18),
+                    Colors.white.withValues(alpha: 0.07),
+                  ],
+                ),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.30),
+                  width: 1.15,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.40),
+                    blurRadius: 28,
+                    offset: const Offset(0, 12),
+                  ),
+                ],
               ),
               child: Row(
                 children: List.generate(tabs.length, (i) {
@@ -306,32 +376,58 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
                       onTap: () => setState(() => _tabIndex = i),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            icon,
-                            size: 19,
-                            color: selected
-                                ? GlassPalette.cyan
-                                : GlassPalette.textMuted,
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 9.5,
-                              fontWeight: selected
-                                  ? FontWeight.w800
-                                  : FontWeight.w500,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOutBack,
+                        margin: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(22),
+                          gradient: selected
+                              ? LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [
+                                    GlassPalette.cyan.withValues(alpha: 0.34),
+                                    GlassPalette.cyan.withValues(alpha: 0.14),
+                                  ],
+                                )
+                              : null,
+                          border: selected
+                              ? Border.all(
+                                  color: Colors.white.withValues(alpha: 0.45),
+                                )
+                              : null,
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              icon,
+                              size: 20,
                               color: selected
-                                  ? Colors.white
+                                  ? GlassPalette.cyan
                                   : GlassPalette.textMuted,
                             ),
-                          ),
-                        ],
+                            const SizedBox(height: 2),
+                            Text(
+                              label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: selected
+                                    ? FontWeight.w800
+                                    : FontWeight.w500,
+                                color: selected
+                                    ? Colors.white
+                                    : GlassPalette.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   );

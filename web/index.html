@@ -14,11 +14,14 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="JC-BEST Appraisal">
-  <link rel="apple-touch-icon" href="icons/Icon-192.png">
-  <link rel="icon" type="image/png" href="favicon.png"/>
+  <link rel="apple-touch-icon" href="icons/logo.webp">
+  <link rel="icon" type="image/x-icon" href="icons/favicon.ico"/>
+  <link rel="shortcut icon" type="image/x-icon" href="icons/favicon.ico"/>
 
   <title>JC-BEST Appraisal</title>
   <link rel="manifest" href="manifest.json">
+  <link rel="preload" href="flutter_bootstrap.js" as="script">
+  <link rel="preload" href="main.dart.js" as="script">
 
   <style>
     html, body {
@@ -26,9 +29,10 @@
       padding: 0;
       width: 100%;
       height: 100%;
-      background-color: #070B19;
+      background-color: #050814;
       overflow: hidden;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-tap-highlight-color: transparent;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
     }
     #jc-splash {
       position: fixed;
@@ -38,56 +42,56 @@
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      background: radial-gradient(circle at 20% 20%, rgba(34, 211, 238, 0.16), transparent 45%),
-                  radial-gradient(circle at 80% 80%, rgba(16, 185, 129, 0.14), transparent 45%),
-                  linear-gradient(145deg, #070B19 0%, #0E1733 55%, #070B19 100%);
+      background:
+        radial-gradient(circle at 18% 18%, rgba(56, 189, 248, 0.24), transparent 46%),
+        radial-gradient(circle at 82% 24%, rgba(139, 92, 246, 0.22), transparent 44%),
+        radial-gradient(circle at 74% 84%, rgba(16, 185, 129, 0.16), transparent 45%),
+        linear-gradient(145deg, #050814 0%, #0D1530 55%, #070B19 100%);
       color: #ffffff;
-      transition: opacity 0.25s ease-out;
+      transition: opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1);
     }
     #jc-splash.hidden {
       opacity: 0;
       pointer-events: none;
     }
-    .jc-badge {
-      width: 72px;
-      height: 72px;
-      border-radius: 22px;
+    .jc-glass-shell {
       display: flex;
+      flex-direction: column;
       align-items: center;
-      justify-content: center;
-      background: rgba(255, 255, 255, 0.08);
-      border: 1px solid rgba(255, 255, 255, 0.2);
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-      margin-bottom: 18px;
-      font-weight: 800;
-      font-size: 24px;
-      letter-spacing: 1px;
-      color: #22D3EE;
+      padding: 28px 34px;
+      border-radius: 30px;
+      background: linear-gradient(145deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.04));
+      backdrop-filter: blur(28px) saturate(190%);
+      -webkit-backdrop-filter: blur(28px) saturate(190%);
+      border: 1px solid rgba(255, 255, 255, 0.26);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.42),
+        0 24px 48px rgba(0, 0, 0, 0.50);
     }
     .jc-title {
       font-size: 18px;
       font-weight: 800;
-      letter-spacing: 0.4px;
-      margin-bottom: 6px;
+      letter-spacing: 0.35px;
+      margin-bottom: 5px;
     }
     .jc-sub {
       font-size: 12px;
-      color: rgba(255, 255, 255, 0.65);
-      margin-bottom: 20px;
+      color: rgba(255, 255, 255, 0.68);
+      margin-bottom: 18px;
     }
     .jc-bar {
-      width: 140px;
-      height: 3px;
+      width: 148px;
+      height: 3.5px;
       border-radius: 999px;
-      background: rgba(255, 255, 255, 0.12);
+      background: rgba(255, 255, 255, 0.14);
       overflow: hidden;
     }
     .jc-bar-fill {
       width: 45%;
       height: 100%;
       border-radius: 999px;
-      background: linear-gradient(90deg, #22D3EE, #10B981);
-      animation: jc-slide 1.1s ease-in-out infinite;
+      background: linear-gradient(90deg, #38BDF8, #A78BFA, #10B981);
+      animation: jc-slide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
     }
     @keyframes jc-slide {
       0% { transform: translateX(-100%); }
@@ -97,18 +101,15 @@
 </head>
 <body>
   <div id="jc-splash" aria-label="Loading JC-BEST Appraisal">
-    <div class="jc-badge">JC</div>
-    <div class="jc-title">JC-BEST Appraisal</div>
-    <div class="jc-sub">Directorate Quality Assurance</div>
-    <div class="jc-bar"><div class="jc-bar-fill"></div></div>
+    <div class="jc-glass-shell">
+      <img src="icons/logo.webp" alt="JC-BEST" style="width:74px;height:74px;border-radius:20px;object-fit:contain;margin-bottom:14px;box-shadow:0 12px 28px rgba(0,0,0,0.45);" />
+      <div class="jc-title">JC-BEST Appraisal</div>
+      <div class="jc-sub">Directorate Quality Assurance</div>
+      <div class="jc-bar"><div class="jc-bar-fill"></div></div>
+    </div>
   </div>
 
   <script>
-    if ('serviceWorker' in navigator) {
-      window.addEventListener('load', function () {
-        navigator.serviceWorker.register('sw.js').catch(function () {});
-      });
-    }
     window.addEventListener('flutter-first-frame', function () {
       var splash = document.getElementById('jc-splash');
       if (splash) {
@@ -116,6 +117,11 @@
         setTimeout(function () {
           if (splash.parentNode) splash.parentNode.removeChild(splash);
         }, 280);
+      }
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker
+          .register('sw.js', { updateViaCache: 'none' })
+          .catch(function () {});
       }
     });
   </script>

@@ -27,15 +27,30 @@ class DirectorateHomeScreen extends StatelessWidget {
     final isWide = MediaQuery.sizeOf(context).width >= 900;
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 110),
       children: [
-        // Compact Officer Welcome Bar
+        // Compact Officer Welcome Bar (clean, no My Codes / Assess buttons)
         GlassCard(
           tintColor: GlassPalette.cyan,
           tintAlpha: 0.10,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           child: Row(
             children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Image.asset(
+                  'web/icons/logo.webp',
+                  width: 40,
+                  height: 40,
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, __, ___) => const Icon(
+                    Icons.verified_user_rounded,
+                    color: GlassPalette.cyan,
+                    size: 28,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -49,6 +64,7 @@ class DirectorateHomeScreen extends StatelessWidget {
                         color: GlassPalette.cyan,
                       ),
                     ),
+                    const SizedBox(height: 2),
                     Text(
                       'Welcome, ${user?.fullName ?? 'Directorate Officer'}',
                       style: const TextStyle(
@@ -59,21 +75,6 @@ class DirectorateHomeScreen extends StatelessWidget {
                     ),
                   ],
                 ),
-              ),
-              GlassPill(
-                label: 'My Codes',
-                icon: Icons.assignment_ind_rounded,
-                color: GlassPalette.violet,
-                selected: true,
-                onTap: onJumpToAllocations,
-              ),
-              const SizedBox(width: 8),
-              GlassPill(
-                label: 'Assess',
-                icon: Icons.edit_note_rounded,
-                color: GlassPalette.emerald,
-                selected: true,
-                onTap: onJumpToAssess,
               ),
             ],
           ),
@@ -233,9 +234,15 @@ class DirectorateHomeScreen extends StatelessWidget {
                     config: store.config,
                   );
                   final total = projected.fold<double>(0.0, (a, b) => a + b);
+                  final subtitleParts = <String>[
+                    if (sub.teacherCode.trim().isNotEmpty) sub.teacherCode.trim(),
+                    'Wk ${sub.weekNumber}',
+                    if (sub.formattedDuration != '—') sub.formattedDuration,
+                  ];
                   return Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.only(bottom: 10),
                     child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
                         Icon(
                           sub.isAbsent
@@ -250,20 +257,24 @@ class DirectorateHomeScreen extends StatelessWidget {
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
                             children: [
                               Text(
                                 name,
                                 style: const TextStyle(
-                                  fontSize: 13,
+                                  fontSize: 13.5,
                                   fontWeight: FontWeight.w700,
                                   color: Colors.white,
+                                  height: 1.3,
                                 ),
                               ),
+                              const SizedBox(height: 2),
                               Text(
-                                '${sub.teacherCode} • ${sub.formattedDuration}',
+                                subtitleParts.join(' • '),
                                 style: const TextStyle(
-                                  fontSize: 11,
+                                  fontSize: 11.5,
                                   color: GlassPalette.textMuted,
+                                  height: 1.35,
                                 ),
                               ),
                             ],

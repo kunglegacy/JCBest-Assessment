@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/assessment_models.dart';
+import '../models/compliance_models.dart';
 import '../models/phase2_models.dart';
 import 'file_export_helper.dart';
 
@@ -20,8 +21,35 @@ class OfflineStorageService {
 
   String _draftsKeyForUser(String userId) => 'jc_offline_drafts_v3_$userId';
   String _activeSessionKeyForUser(String userId) => 'jc_active_session_v3_$userId';
+  String _biometricKeyForUser(String userId) => 'jc_device_biometrics_v1_$userId';
   String _backupB64KeyForUser(String userId) => 'jc_offline_xlsx_b64_v3_$userId';
   String _backupPathKeyForUser(String userId) => 'jc_offline_xlsx_path_v3_$userId';
+
+  Future<void> saveDeviceBiometrics(
+    String userId,
+    DeviceBiometricSettings settings,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _biometricKeyForUser(userId),
+      jsonEncode(settings.toJson()),
+    );
+  }
+
+  Future<DeviceBiometricSettings> loadDeviceBiometrics(String userId) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_biometricKeyForUser(userId));
+    if (raw == null || raw.isEmpty) {
+      return const DeviceBiometricSettings();
+    }
+    try {
+      return DeviceBiometricSettings.fromJson(
+        jsonDecode(raw) as Map<String, dynamic>,
+      );
+    } catch (_) {
+      return const DeviceBiometricSettings();
+    }
+  }
 
   Future<void> saveActiveSession(
     String userId,
@@ -281,5 +309,47 @@ class OfflineStorageService {
   Future<String?> loadOfficerExcelBackupPath(String userId) async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getString(_backupPathKeyForUser(userId));
+  }
+
+  String _complianceKeyForUser(String userId) =>
+      'jc_compliance_reports_v1_$userId';
+
+  Future<void> saveComplianceReports(
+    String userId,
+    List<ComplianceReport> reports,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    try {
+      await prefs.setString(
+        _complianceKeyForUser(userId),
+        jsonEncode(reports.map((r) => r.toLocalJson()).toList()),
+      );
+    } catch (_) {
+      // Fallback if Safari/localStorage quota is exceeded by large video payloads:
+      // strip heavy base64 video payloads while preserving photo previews & metadata.
+      final slim = reports.map((r) {
+        final lightMedia = r.pendingMedia
+            .where((m) => m.mediaType == 'image' || m.compressedBytes < 900000)
+            .toList();
+        return r.copyWith(pendingMedia: lightMedia).toLocalJson();
+      }).toList();
+      try {
+        await prefs.setString(_complianceKeyForUser(userId), jsonEncode(slim));
+      } catch (_) {}
+    }
+  }
+
+  Future<List<ComplianceReport>> loadComplianceReports(String userId) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_complianceKeyForUser(userId));
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .map((e) => ComplianceReport.fromJson(e as Map<String, dynamic>))
+          .toList();
+    } catch (_) {
+      return const [];
+    }
   }
 }

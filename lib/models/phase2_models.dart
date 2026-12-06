@@ -43,6 +43,104 @@ extension UserRoleX on UserRole {
   }
 }
 
+enum BiometricLockMode {
+  alwaysOpen,
+  every24Hours,
+  alwaysLock,
+}
+
+extension BiometricLockModeX on BiometricLockMode {
+  String get key {
+    switch (this) {
+      case BiometricLockMode.alwaysOpen:
+        return 'alwaysOpen';
+      case BiometricLockMode.every24Hours:
+        return 'every24Hours';
+      case BiometricLockMode.alwaysLock:
+        return 'alwaysLock';
+    }
+  }
+
+  String get label {
+    switch (this) {
+      case BiometricLockMode.alwaysOpen:
+        return 'Always Open';
+      case BiometricLockMode.every24Hours:
+        return 'Every 24 Hours';
+      case BiometricLockMode.alwaysLock:
+        return 'Always Lock';
+    }
+  }
+
+  static BiometricLockMode fromKey(String? raw) {
+    switch (raw) {
+      case 'alwaysOpen':
+        return BiometricLockMode.alwaysOpen;
+      case 'every24Hours':
+        return BiometricLockMode.every24Hours;
+      case 'alwaysLock':
+        return BiometricLockMode.alwaysLock;
+      default:
+        return BiometricLockMode.alwaysOpen;
+    }
+  }
+}
+
+class DeviceBiometricSettings {
+  const DeviceBiometricSettings({
+    this.onboarded = false,
+    this.enabled = false,
+    this.lockMode = BiometricLockMode.alwaysOpen,
+    this.lastUnlockedAt,
+  });
+
+  final bool onboarded;
+  final bool enabled;
+  final BiometricLockMode lockMode;
+  final DateTime? lastUnlockedAt;
+
+  bool requiresBiometricUnlockNow({DateTime? now}) {
+    if (!enabled || lockMode == BiometricLockMode.alwaysOpen) return false;
+    if (lockMode == BiometricLockMode.alwaysLock) return true;
+    final last = lastUnlockedAt;
+    if (last == null) return true;
+    return (now ?? DateTime.now().toUtc()).difference(last) >=
+        const Duration(hours: 24);
+  }
+
+  DeviceBiometricSettings copyWith({
+    bool? onboarded,
+    bool? enabled,
+    BiometricLockMode? lockMode,
+    DateTime? lastUnlockedAt,
+  }) {
+    return DeviceBiometricSettings(
+      onboarded: onboarded ?? this.onboarded,
+      enabled: enabled ?? this.enabled,
+      lockMode: lockMode ?? this.lockMode,
+      lastUnlockedAt: lastUnlockedAt ?? this.lastUnlockedAt,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'onboarded': onboarded,
+        'enabled': enabled,
+        'lockMode': lockMode.key,
+        'lastUnlockedAt': lastUnlockedAt?.toIso8601String(),
+      };
+
+  factory DeviceBiometricSettings.fromJson(Map<String, dynamic> json) {
+    return DeviceBiometricSettings(
+      onboarded: (json['onboarded'] as bool?) ?? false,
+      enabled: (json['enabled'] as bool?) ?? false,
+      lockMode: BiometricLockModeX.fromKey(json['lockMode'] as String?),
+      lastUnlockedAt: json['lastUnlockedAt'] != null
+          ? DateTime.tryParse(json['lastUnlockedAt'] as String)
+          : null,
+    );
+  }
+}
+
 enum AccountStatus {
   active,
   suspended,
@@ -94,6 +192,8 @@ class UserProfile {
     required this.createdAt,
     this.phone = '',
     this.biometricsEnabled = false,
+    this.secretQuestion = '',
+    this.secretAnswer = '',
     this.isOwner = false,
   });
 
@@ -107,7 +207,12 @@ class UserProfile {
   final DateTime createdAt;
   final String phone;
   final bool biometricsEnabled;
+  final String secretQuestion;
+  final String secretAnswer;
   final bool isOwner;
+
+  bool get hasSecretQuestion =>
+      secretQuestion.trim().isNotEmpty && secretAnswer.trim().isNotEmpty;
 
   bool get isAdmin =>
       role == UserRole.admin || role == UserRole.superAdmin || isOwner;
@@ -124,6 +229,8 @@ class UserProfile {
     DateTime? createdAt,
     String? phone,
     bool? biometricsEnabled,
+    String? secretQuestion,
+    String? secretAnswer,
     bool? isOwner,
   }) {
     return UserProfile(
@@ -136,6 +243,8 @@ class UserProfile {
       createdAt: createdAt ?? this.createdAt,
       phone: phone ?? this.phone,
       biometricsEnabled: biometricsEnabled ?? this.biometricsEnabled,
+      secretQuestion: secretQuestion ?? this.secretQuestion,
+      secretAnswer: secretAnswer ?? this.secretAnswer,
       isOwner: isOwner ?? this.isOwner,
     );
   }
@@ -149,6 +258,8 @@ class UserProfile {
         'status': status.dbValue,
         'phone': phone,
         'biometrics_enabled': biometricsEnabled,
+        'secret_question': secretQuestion,
+        'secret_answer': secretAnswer,
         'is_owner': isOwner,
         'created_at': createdAt.toIso8601String(),
       };
@@ -167,11 +278,120 @@ class UserProfile {
       status: AccountStatusX.fromDb(json['status'] as String?),
       phone: (json['phone'] as String?) ?? '',
       biometricsEnabled: (json['biometrics_enabled'] as bool?) ?? false,
+      secretQuestion: (json['secret_question'] as String?) ?? '',
+      secretAnswer: (json['secret_answer'] as String?) ?? '',
       isOwner: (json['is_owner'] as bool?) ?? false,
       createdAt: json['created_at'] != null
           ? DateTime.tryParse(json['created_at'] as String) ?? DateTime.now()
           : DateTime.now(),
     );
+  }
+}
+
+/// Leadership designation for teachers in `public.staff`.
+/// HODs and Principals/Head Teachers are automatically classified as Head Staff.
+enum TeacherLeadershipRole {
+  none,
+  hod,
+  vicePrincipalJuniorSecondary,
+  vicePrincipalSeniorSecondary,
+  headTeacherJuniorPrimary,
+  headTeacherSeniorPrimary,
+}
+
+extension TeacherLeadershipRoleX on TeacherLeadershipRole {
+  String get dbValue {
+    switch (this) {
+      case TeacherLeadershipRole.none:
+        return '';
+      case TeacherLeadershipRole.hod:
+        return 'HOD';
+      case TeacherLeadershipRole.vicePrincipalJuniorSecondary:
+        return 'VICE_PRINCIPAL_JUNIOR_SECONDARY';
+      case TeacherLeadershipRole.vicePrincipalSeniorSecondary:
+        return 'VICE_PRINCIPAL_SENIOR_SECONDARY';
+      case TeacherLeadershipRole.headTeacherJuniorPrimary:
+        return 'HEAD_TEACHER_JUNIOR_PRIMARY';
+      case TeacherLeadershipRole.headTeacherSeniorPrimary:
+        return 'HEAD_TEACHER_SENIOR_PRIMARY';
+    }
+  }
+
+  String get label {
+    switch (this) {
+      case TeacherLeadershipRole.none:
+        return 'Regular Teacher';
+      case TeacherLeadershipRole.hod:
+        return 'HOD (Head of Department)';
+      case TeacherLeadershipRole.vicePrincipalJuniorSecondary:
+        return 'Vice Principal Junior Secondary';
+      case TeacherLeadershipRole.vicePrincipalSeniorSecondary:
+        return 'Vice Principal Senior Secondary';
+      case TeacherLeadershipRole.headTeacherJuniorPrimary:
+        return 'Head Teacher Junior Primary';
+      case TeacherLeadershipRole.headTeacherSeniorPrimary:
+        return 'Head Teacher Senior Primary';
+    }
+  }
+
+  String get shortLabel {
+    switch (this) {
+      case TeacherLeadershipRole.none:
+        return '';
+      case TeacherLeadershipRole.hod:
+        return 'HOD';
+      case TeacherLeadershipRole.vicePrincipalJuniorSecondary:
+        return 'VP Junior Sec';
+      case TeacherLeadershipRole.vicePrincipalSeniorSecondary:
+        return 'VP Senior Sec';
+      case TeacherLeadershipRole.headTeacherJuniorPrimary:
+        return 'Head Teacher Jnr Pri';
+      case TeacherLeadershipRole.headTeacherSeniorPrimary:
+        return 'Head Teacher Snr Pri';
+    }
+  }
+
+  bool get isHod => this == TeacherLeadershipRole.hod;
+
+  bool get isPrincipalOrHeadTeacher =>
+      this == TeacherLeadershipRole.vicePrincipalJuniorSecondary ||
+      this == TeacherLeadershipRole.vicePrincipalSeniorSecondary ||
+      this == TeacherLeadershipRole.headTeacherJuniorPrimary ||
+      this == TeacherLeadershipRole.headTeacherSeniorPrimary;
+
+  /// HODs and Principals/Head Teachers are automatically Head Staff.
+  bool get isHeadStaff => this != TeacherLeadershipRole.none;
+
+  static TeacherLeadershipRole fromRaw(String? raw, {bool isHodFlag = false}) {
+    final norm = (raw ?? '')
+        .trim()
+        .toUpperCase()
+        .replaceAll(RegExp(r'[\s\-/]+'), '_');
+    if (norm.contains('VICE_PRINCIPAL') && norm.contains('JUNIOR')) {
+      return TeacherLeadershipRole.vicePrincipalJuniorSecondary;
+    }
+    if (norm.contains('VICE_PRINCIPAL') && norm.contains('SENIOR')) {
+      return TeacherLeadershipRole.vicePrincipalSeniorSecondary;
+    }
+    if (norm.contains('VP') && norm.contains('JUNIOR')) {
+      return TeacherLeadershipRole.vicePrincipalJuniorSecondary;
+    }
+    if (norm.contains('VP') && norm.contains('SENIOR')) {
+      return TeacherLeadershipRole.vicePrincipalSeniorSecondary;
+    }
+    if (norm.contains('HEAD_TEACHER') && norm.contains('JUNIOR')) {
+      return TeacherLeadershipRole.headTeacherJuniorPrimary;
+    }
+    if (norm.contains('HEAD_TEACHER') && norm.contains('SENIOR')) {
+      return TeacherLeadershipRole.headTeacherSeniorPrimary;
+    }
+    if (norm == 'HOD' ||
+        norm.startsWith('HOD_') ||
+        norm.contains('HEAD_OF_DEPARTMENT') ||
+        isHodFlag) {
+      return TeacherLeadershipRole.hod;
+    }
+    return TeacherLeadershipRole.none;
   }
 }
 
@@ -188,7 +408,9 @@ class StaffMember {
     this.assignedLocation = '',
     this.subjects = '',
     this.active = true,
-  });
+    this.leadershipRole = TeacherLeadershipRole.none,
+    bool? isHeadStaff,
+  }) : _explicitHeadStaff = isHeadStaff ?? false;
 
   final String id;
   final String staffCode;
@@ -200,6 +422,16 @@ class StaffMember {
   final String assignedLocation;
   final String subjects;
   final bool active;
+  final TeacherLeadershipRole leadershipRole;
+  final bool _explicitHeadStaff;
+
+  bool get isHod => leadershipRole.isHod;
+
+  /// HODs and Principals/Head Teachers are automatically Head Staff.
+  bool get isHeadStaff => leadershipRole.isHeadStaff || _explicitHeadStaff;
+
+  /// Returns the department name if this staff member is an HOD, else empty.
+  String get hodDepartment => isHod ? effectiveDepartment() : '';
 
   StaffMember copyWith({
     String? id,
@@ -212,7 +444,10 @@ class StaffMember {
     String? assignedLocation,
     String? subjects,
     bool? active,
+    TeacherLeadershipRole? leadershipRole,
+    bool? isHeadStaff,
   }) {
+    final nextLead = leadershipRole ?? this.leadershipRole;
     return StaffMember(
       id: id ?? this.id,
       staffCode: staffCode ?? this.staffCode,
@@ -224,6 +459,8 @@ class StaffMember {
       assignedLocation: assignedLocation ?? this.assignedLocation,
       subjects: subjects ?? this.subjects,
       active: active ?? this.active,
+      leadershipRole: nextLead,
+      isHeadStaff: isHeadStaff ?? (nextLead.isHeadStaff || _explicitHeadStaff),
     );
   }
 
@@ -231,6 +468,14 @@ class StaffMember {
     final sec = schoolSection.toUpperCase();
     final grp = staffGroup.toUpperCase();
     final code = staffCode.toUpperCase();
+    if (leadershipRole == TeacherLeadershipRole.headTeacherJuniorPrimary ||
+        leadershipRole == TeacherLeadershipRole.headTeacherSeniorPrimary) {
+      return AssessmentCategory.nurseryPrimary;
+    }
+    if (leadershipRole == TeacherLeadershipRole.vicePrincipalJuniorSecondary ||
+        leadershipRole == TeacherLeadershipRole.vicePrincipalSeniorSecondary) {
+      return AssessmentCategory.secondary;
+    }
     if (code.startsWith('NIG') || grp.contains('NIGHT')) {
       return AssessmentCategory.nightSchool;
     }
@@ -259,25 +504,40 @@ class StaffMember {
         'name': name,
         'department': department,
         'staff_group': staffGroup,
-        'role': role,
+        'role': leadershipRole == TeacherLeadershipRole.none
+            ? role
+            : leadershipRole.label,
         'school_section': schoolSection,
         'assigned_location': assignedLocation,
         'subjects': subjects,
         'active': active,
+        'leadership_role': leadershipRole.dbValue,
+        'is_hod': isHod,
+        'is_head_staff': isHeadStaff,
       };
 
   factory StaffMember.fromJson(Map<String, dynamic> json) {
+    final roleStr = (json['role'] as String?) ?? 'Staff';
+    final leadRaw = (json['leadership_role'] as String?) ?? '';
+    final isHodFlag = (json['is_hod'] as bool?) ?? false;
+    final parsedLead = TeacherLeadershipRoleX.fromRaw(
+      leadRaw.trim().isNotEmpty ? leadRaw : roleStr,
+      isHodFlag: isHodFlag,
+    );
+    final explicitHead = (json['is_head_staff'] as bool?) ?? false;
     return StaffMember(
       id: json['id'].toString(),
       staffCode: (json['staff_code'] as String?) ?? '',
       name: (json['name'] as String?) ?? '',
       department: (json['department'] as String?) ?? 'Academic',
       staffGroup: (json['staff_group'] as String?) ?? 'General',
-      role: (json['role'] as String?) ?? 'Staff',
+      role: roleStr,
       schoolSection: (json['school_section'] as String?) ?? 'SENIOR_SECONDARY',
       assignedLocation: (json['assigned_location'] as String?) ?? '',
       subjects: (json['subjects'] as String?) ?? '',
       active: (json['active'] as bool?) ?? true,
+      leadershipRole: parsedLead,
+      isHeadStaff: explicitHead || parsedLead.isHeadStaff,
     );
   }
 }
@@ -505,20 +765,68 @@ class AllocationDiffItem {
   final AllocationSlot? previousSlot;
 }
 
+enum AllocationIssueSeverity { error, warning }
+
+/// Structured cell-level validation diagnostic emitted by the Smart Allocation
+/// Excel Importer so Admin knows the exact sheet, row, column, cause, and
+/// recommended fix.
+class AllocationImportIssue {
+  const AllocationImportIssue({
+    required this.severity,
+    required this.sheetName,
+    required this.cellRef,
+    required this.row,
+    required this.columnLetter,
+    required this.foundValue,
+    required this.problem,
+    required this.recommendation,
+  });
+
+  final AllocationIssueSeverity severity;
+  final String sheetName;
+  final String cellRef; // e.g. "E12" or "" for workbook/sheet-level
+  final int row; // 1-based Excel row (0 if workbook/sheet-level)
+  final String columnLetter; // e.g. "E"
+  final String foundValue;
+  final String problem;
+  final String recommendation;
+
+  String get locationLabel {
+    if (cellRef.isNotEmpty) {
+      return '$sheetName!$cellRef (Row $row, Col $columnLetter)';
+    }
+    if (row > 0) return '$sheetName (Row $row)';
+    return sheetName;
+  }
+
+  String toSummaryLine() =>
+      '$locationLabel — $problem Fix: $recommendation';
+}
+
 class AllocationDiffResult {
   const AllocationDiffResult({
     required this.parsedSlots,
     required this.diffs,
     required this.warnings,
     required this.errors,
+    this.issues = const [],
   });
 
   final List<AllocationSlot> parsedSlots;
   final List<AllocationDiffItem> diffs;
   final List<String> warnings;
   final List<String> errors;
+  final List<AllocationImportIssue> issues;
 
-  bool get hasErrors => errors.isNotEmpty;
+  List<AllocationImportIssue> get errorIssues => issues
+      .where((i) => i.severity == AllocationIssueSeverity.error)
+      .toList();
+
+  List<AllocationImportIssue> get warningIssues => issues
+      .where((i) => i.severity == AllocationIssueSeverity.warning)
+      .toList();
+
+  bool get hasErrors => errors.isNotEmpty || errorIssues.isNotEmpty;
   int get addedCount =>
       diffs.where((d) => d.type == AllocationDiffType.added).length;
   int get modifiedCount =>
@@ -582,6 +890,10 @@ class OfficerActivitySummary {
     this.onTargetCount = 0,
     this.overMaxCount = 0,
     this.averageDurationSeconds = 0,
+    this.classAssessments = 0,
+    this.classAvgDurationSeconds = 0,
+    this.controlRoomAssessments = 0,
+    this.controlRoomAvgDurationSeconds = 0,
   });
 
   final UserProfile officer;
@@ -593,6 +905,10 @@ class OfficerActivitySummary {
   final int onTargetCount;
   final int overMaxCount;
   final int averageDurationSeconds;
+  final int classAssessments;
+  final int classAvgDurationSeconds;
+  final int controlRoomAssessments;
+  final int controlRoomAvgDurationSeconds;
 
   int get pendingCodes =>
       (allocatedCodes - completedAssessments).clamp(0, allocatedCodes);
@@ -618,6 +934,10 @@ class PeriodAnalyticsReport {
     this.onTargetCount = 0,
     this.overMaxCount = 0,
     this.averageDurationSeconds = 0,
+    this.classAssessmentsCount = 0,
+    this.classAverageDurationSeconds = 0,
+    this.controlRoomAssessmentsCount = 0,
+    this.controlRoomAverageDurationSeconds = 0,
   });
 
   final int totalAssessments;
@@ -634,6 +954,33 @@ class PeriodAnalyticsReport {
   final int onTargetCount;
   final int overMaxCount;
   final int averageDurationSeconds;
+  final int classAssessmentsCount;
+  final int classAverageDurationSeconds;
+  final int controlRoomAssessmentsCount;
+  final int controlRoomAverageDurationSeconds;
+}
+
+/// Compares staff codes chronologically/naturally so numeric tokens order
+/// cleanly (`1, 2, 3, ..., 10` instead of `1, 10, 2`).
+int compareStaffCodesNaturally(String a, String b) {
+  final normA = a.trim().toUpperCase();
+  final normB = b.trim().toUpperCase();
+  final tokenPattern = RegExp(r'(\d+|\D+)');
+  final partsA = tokenPattern.allMatches(normA).map((m) => m.group(0)!).toList();
+  final partsB = tokenPattern.allMatches(normB).map((m) => m.group(0)!).toList();
+  final minLen = partsA.length < partsB.length ? partsA.length : partsB.length;
+  for (var i = 0; i < minLen; i++) {
+    final na = int.tryParse(partsA[i]);
+    final nb = int.tryParse(partsB[i]);
+    if (na != null && nb != null) {
+      final cmp = na.compareTo(nb);
+      if (cmp != 0) return cmp;
+    } else {
+      final cmp = partsA[i].compareTo(partsB[i]);
+      if (cmp != 0) return cmp;
+    }
+  }
+  return partsA.length.compareTo(partsB.length);
 }
 
 /// Directorate officer front-facing personal analytics.

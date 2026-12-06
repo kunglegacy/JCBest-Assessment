@@ -1,12 +1,13 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../models/assessment_models.dart';
+import '../models/compliance_models.dart';
 import '../services/scoring_engine.dart';
 import '../state/appraisal_store.dart';
 import '../theme/glass_theme.dart';
 import '../widgets/glass_widgets.dart';
 
-enum _HistoryFilter { all, submitted, queued, drafts }
+enum _HistoryFilter { all, submitted, queued, drafts, exceptions }
 
 /// Directorate Officer History Screen:
 /// - Submitted assessments (compact: Teacher Name, Code, Weighted Score, Duration)
@@ -56,6 +57,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final submitted = store.mySubmissions;
     final queued = store.queuedSubmissions;
     final drafts = store.manualDrafts;
+    final exceptions = store.myComplianceReports;
+    final queuedExceptions = store.queuedComplianceReports;
 
     final allItems = <_HistoryEntry>[
       for (final d in drafts)
@@ -64,18 +67,30 @@ class _HistoryScreenState extends State<HistoryScreen> {
         _HistoryEntry(sub: q, kind: _HistoryFilter.queued),
       for (final s in submitted)
         _HistoryEntry(sub: s, kind: _HistoryFilter.submitted),
+      for (final ex in exceptions)
+        _HistoryEntry(report: ex, kind: _HistoryFilter.exceptions),
     ];
 
     final query = _searchCtrl.text.trim().toLowerCase();
     final filtered = allItems.where((item) {
       if (_filter != _HistoryFilter.all && item.kind != _filter) return false;
-      if (_weekFilter != null && item.sub.weekNumber != _weekFilter) {
+      final itemWeek = item.sub?.weekNumber ?? item.report?.weekNumber ?? 1;
+      if (_weekFilter != null && itemWeek != _weekFilter) {
         return false;
       }
       if (query.isNotEmpty) {
-        final name = item.sub.matchedTeacherName.toLowerCase();
-        final code = item.sub.teacherCode.toLowerCase();
-        if (!name.contains(query) && !code.contains(query)) return false;
+        final name = (item.sub?.matchedTeacherName ??
+                item.report?.staffName ??
+                '')
+            .toLowerCase();
+        final code =
+            (item.sub?.teacherCode ?? item.report?.staffCode ?? '').toLowerCase();
+        final exc = (item.report?.exception ?? '').toLowerCase();
+        if (!name.contains(query) &&
+            !code.contains(query) &&
+            !exc.contains(query)) {
+          return false;
+        }
       }
       return true;
     }).toList();
@@ -112,15 +127,20 @@ class _HistoryScreenState extends State<HistoryScreen> {
                       color: Colors.white,
                     ),
                   ),
-                  if (queued.isNotEmpty)
+                  if (queued.isNotEmpty || queuedExceptions.isNotEmpty)
                     GlassPill(
-                      label: store.isSyncing ? 'Uploading...' : 'Sync ${queued.length}',
+                      label: store.isSyncing
+                          ? 'Uploading...'
+                          : 'Sync ${queued.length + queuedExceptions.length}',
                       icon: Icons.cloud_upload_rounded,
                       color: GlassPalette.emerald,
                       selected: true,
                       fontSize: 11,
                       onTap: store.isOnline && !store.isSyncing
-                          ? () => store.syncPendingDrafts()
+                          ? () async {
+                              await store.syncPendingDrafts();
+                              await store.syncPendingComplianceReports();
+                            }
                           : null,
                     ),
                 ],
@@ -153,6 +173,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     _filterPill('Submitted (${submitted.length})', _HistoryFilter.submitted),
                     _filterPill('Queued (${queued.length})', _HistoryFilter.queued),
                     _filterPill('Drafts (${drafts.length})', _HistoryFilter.drafts),
+                    _filterPill('Exceptions (${exceptions.length})', _HistoryFilter.exceptions),
                   ],
                 ),
               ),
@@ -172,7 +193,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         onTap: () => setState(() => _weekFilter = null),
                       ),
                     ),
-                    ...List.generate(9, (i) {
+                    ...List.generate(11, (i) {
                       final wk = i + 1;
                       return Padding(
                         padding: const EdgeInsets.only(right: 6),
@@ -226,7 +247,105 @@ class _HistoryScreenState extends State<HistoryScreen> {
     _HistoryEntry entry,
     AppraisalStore store,
   ) {
-    final s = entry.sub;
+    if (entry.kind == _HistoryFilter.exceptions && entry.report != null) {
+      final r = entry.report!;
+      final sevColor = r.severity == 'CRITICAL' || r.severity == 'HIGH'
+          ? GlassPalette.rose
+          : (r.severity == 'MEDIUM' ? GlassPalette.amber : GlassPalette.cyan);
+      final mediaCount =
+          r.evidenceUrls.isNotEmpty ? r.evidenceUrls.length : r.pendingMedia.length;
+
+      return GlassCard(
+        margin: const EdgeInsets.only(bottom: 10),
+        tintColor: GlassPalette.rose,
+        tintAlpha: 0.09,
+        borderColor: sevColor.withValues(alpha: 0.38),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.report_problem_rounded,
+                  color: sevColor,
+                  size: 19,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${r.staffName}${r.staffCode.isNotEmpty ? ' (${r.staffCode})' : ''}',
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+                GlassPill(
+                  label: r.synced ? r.status : 'QUEUED OFFLINE',
+                  color: r.synced ? GlassPalette.emerald : GlassPalette.amber,
+                  selected: true,
+                  fontSize: 10,
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Exception: ${r.exception}',
+              style: const TextStyle(
+                fontSize: 12.5,
+                color: Colors.white,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            if (r.effect.isNotEmpty) ...[
+              const SizedBox(height: 2),
+              Text(
+                'Effect: ${r.effect}',
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  color: GlassPalette.textSecondary,
+                ),
+              ),
+            ],
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                if (r.reportNumber.isNotEmpty)
+                  GlassPill(
+                    label: r.reportNumber,
+                    color: GlassPalette.cyan,
+                    fontSize: 10,
+                  ),
+                GlassPill(
+                  label: '${r.category} • ${r.severity}',
+                  color: sevColor,
+                  selected: true,
+                  fontSize: 10,
+                ),
+                GlassPill(
+                  label: r.reviewStatus,
+                  color: GlassPalette.violet,
+                  fontSize: 10,
+                ),
+                if (mediaCount > 0)
+                  GlassPill(
+                    label: '$mediaCount Evidence',
+                    icon: Icons.camera_alt_rounded,
+                    color: GlassPalette.cyan,
+                    fontSize: 10,
+                  ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+
+    final s = entry.sub!;
     final projected = ScoringEngine.projectSingleSubmission(
       submission: s,
       config: store.config,
@@ -286,17 +405,43 @@ class _HistoryScreenState extends State<HistoryScreen> {
                           color: GlassPalette.textMuted,
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Icon(Icons.timer_outlined, size: 13, color: durColor),
-                      const SizedBox(width: 3),
-                      Text(
-                        '${s.formattedDuration}${comp == DurationCompliance.unrecorded ? '' : ' • ${comp.label}'}',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: durColor,
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(6),
+                          color: (s.isExcelUpload
+                                  ? GlassPalette.violet
+                                  : GlassPalette.cyan)
+                              .withValues(alpha: 0.18),
+                        ),
+                        child: Text(
+                          s.methodBadgeLabel,
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                            color: s.isExcelUpload
+                                ? GlassPalette.violet
+                                : GlassPalette.cyan,
+                          ),
                         ),
                       ),
+                      if (!s.isExcelUpload) ...[
+                        const SizedBox(width: 8),
+                        Icon(Icons.timer_outlined, size: 13, color: durColor),
+                        const SizedBox(width: 3),
+                        Text(
+                          s.formattedDuration,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: durColor,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ],
@@ -425,8 +570,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
 }
 
 class _HistoryEntry {
-  const _HistoryEntry({required this.sub, required this.kind});
-  final AssessmentSubmission sub;
+  const _HistoryEntry({this.sub, this.report, required this.kind});
+  final AssessmentSubmission? sub;
+  final ComplianceReport? report;
   final _HistoryFilter kind;
 }
 

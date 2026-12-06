@@ -27,10 +27,15 @@ CREATE TABLE IF NOT EXISTS public.appraisal_user_roles (
                      CHECK (status IN ('active', 'suspended')),
   phone              TEXT NOT NULL DEFAULT '',
   biometrics_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  secret_question    TEXT NOT NULL DEFAULT '',
+  secret_answer      TEXT NOT NULL DEFAULT '',
   is_owner           BOOLEAN NOT NULL DEFAULT FALSE,
   created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.appraisal_user_roles ADD COLUMN IF NOT EXISTS secret_question TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.appraisal_user_roles ADD COLUMN IF NOT EXISTS secret_answer TEXT NOT NULL DEFAULT '';
 
 CREATE INDEX IF NOT EXISTS idx_appraisal_user_roles_user_id ON public.appraisal_user_roles(user_id);
 CREATE INDEX IF NOT EXISTS idx_appraisal_user_roles_role_status ON public.appraisal_user_roles(app_role, status);
@@ -50,11 +55,11 @@ CREATE TABLE IF NOT EXISTS public.appraisal_term_config (
 
 INSERT INTO public.appraisal_term_config (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
 
--- 3. APPRAISAL ALLOCATIONS (9-Week Balanced Staff-Code Assignments)
+-- 3. APPRAISAL ALLOCATIONS (Weeks 1–11 Balanced Staff-Code Assignments)
 CREATE TABLE IF NOT EXISTS public.appraisal_allocations (
   id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   term_title      TEXT NOT NULL,
-  week_number     INT NOT NULL CHECK (week_number BETWEEN 1 AND 9),
+  week_number     INT NOT NULL CHECK (week_number BETWEEN 1 AND 11),
   day_of_week     TEXT NOT NULL,
   scheduled_date  DATE NOT NULL,
   category        TEXT NOT NULL CHECK (category IN ('nurseryPrimary', 'secondary', 'nightSchool', 'saturdaySchool')),
@@ -68,6 +73,17 @@ CREATE TABLE IF NOT EXISTS public.appraisal_allocations (
   created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Upgrade existing deployments from 1..9 week constraint to 1..11
+ALTER TABLE public.appraisal_allocations
+  DROP CONSTRAINT IF EXISTS appraisal_allocations_week_number_check;
+ALTER TABLE public.appraisal_allocations
+  ADD CONSTRAINT appraisal_allocations_week_number_check CHECK (week_number BETWEEN 1 AND 11);
+
+-- Teacher Leadership Columns on shared `public.staff` (HOD & Principals are auto Head Staff)
+ALTER TABLE public.staff ADD COLUMN IF NOT EXISTS leadership_role TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.staff ADD COLUMN IF NOT EXISTS is_hod BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE public.staff ADD COLUMN IF NOT EXISTS is_head_staff BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE INDEX IF NOT EXISTS idx_appraisal_alloc_week_day ON public.appraisal_allocations(week_number, day_of_week);
 CREATE INDEX IF NOT EXISTS idx_appraisal_alloc_officer ON public.appraisal_allocations(officer_user_id, week_number);
@@ -427,9 +443,11 @@ CREATE POLICY "appraisal_audit_active_insert"
 
 -- Ensure authenticated Appraisal users can read shared school tables, and Admins can manage staff
 GRANT SELECT ON public.staff TO authenticated;
-GRANT INSERT, UPDATE ON public.staff TO authenticated;
+GRANT INSERT, UPDATE, DELETE ON public.staff TO authenticated;
 GRANT SELECT ON public.classes TO authenticated;
 GRANT SELECT ON public.subjects TO authenticated;
+GRANT SELECT ON public.academic_discipline_groups TO authenticated;
+GRANT SELECT ON public.divisions TO authenticated;
 
 DO $$
 BEGIN
@@ -453,6 +471,11 @@ BEGIN
       ON public.staff FOR UPDATE
       USING (public.appraisal_is_admin())
       WITH CHECK (public.appraisal_is_admin());
+
+    DROP POLICY IF EXISTS "appraisal_admin_staff_delete" ON public.staff;
+    CREATE POLICY "appraisal_admin_staff_delete"
+      ON public.staff FOR DELETE
+      USING (public.appraisal_is_admin());
   END IF;
 END $$;
 
@@ -621,3 +644,7 @@ SET app_role = 'appraisal_super_admin',
     status = 'active',
     is_owner = TRUE
 WHERE LOWER(TRIM(email)) = 'ifeanyiof360@gmail.com';
+
+-- Tag assessment submission method ('app' vs 'excel_upload') in History
+ALTER TABLE public.appraisal_assessments
+  ADD COLUMN IF NOT EXISTS submission_method TEXT DEFAULT 'app';

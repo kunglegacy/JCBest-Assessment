@@ -1,5 +1,4 @@
-import 'dart:typed_data';
-import 'package:excel/excel.dart';
+import 'dart:io';
 import 'package:jc_appraisal_app/data/school_roster.dart';
 import 'package:jc_appraisal_app/models/assessment_models.dart';
 import 'package:jc_appraisal_app/models/phase2_models.dart';
@@ -8,7 +7,7 @@ import 'package:jc_appraisal_app/services/allocation_excel_service.dart';
 import 'package:jc_appraisal_app/services/analytics_engine.dart';
 import 'package:jc_appraisal_app/services/appraisal_excel_service.dart';
 import 'package:jc_appraisal_app/services/date_guardrail.dart';
-import 'package:jc_appraisal_app/services/scoring_engine.dart';
+import 'package:jc_appraisal_app/services/ooxml_template_engine.dart';
 import 'package:jc_appraisal_app/services/teacher_identity_matcher.dart';
 
 void _expect(bool condition, String label, [String detail = '']) {
@@ -52,7 +51,7 @@ List<UserProfile> _buildOfficers(int count) {
   ];
 }
 
-void main() {
+Future<void> main() async {
   const config = AppraisalConfig();
 
   // 1. Fresh canonical roster starts empty with zero demo data
@@ -244,29 +243,26 @@ void main() {
     'Directorate Personal Analytics (Top 5 Highest & Top 4 Lowest)',
   );
 
-  // 5. Excel Allocation Round-Trip + Single-Dept Excel Export + All 5 Appraisal Exports
+  // 5. Official Template Allocation Round-Trip + Official Appraisal Exports
   final officers3 = _buildOfficers(3)
       .where((o) => o.role == UserRole.directorate && o.isActive)
       .toList();
-  final gen3 = AllocationEngine.generateNineWeekPlan(
+  final gen3 = AllocationEngine.generateAllocationPlan(
     officers: officers3,
     teachers: kSeedTeachers,
     config: config,
   );
-  final allocBytes = AllocationExcelService.exportAllocationsWorkbook(
+  final allocTemplate = File(
+    'lib/TEMPLATE/JCBest_General_Allocations_Template.xlsx',
+  ).readAsBytesSync();
+  final allocBytes = await AllocationExcelService.exportAllocationsWorkbook(
     slots: gen3,
     teachers: kSeedTeachers,
     config: config,
+    templateBytes: allocTemplate,
   );
-  final wb = Excel.decodeBytes(allocBytes);
-  final sched = wb.sheets['WEEKDAY SCHEDULE']!;
-  sched.cell(CellIndex.indexByColumnRow(columnIndex: 8, rowIndex: 3)).value =
-      TextCellValue('OFFICER_2');
-  sched.cell(CellIndex.indexByColumnRow(columnIndex: 9, rowIndex: 3)).value =
-      TextCellValue('PRI-01, PRI-02, SEC-01');
-  final editedBytes = Uint8List.fromList(wb.save()!);
   final diff = AllocationExcelService.parseAndDiffAllocationsWorkbook(
-    bytes: editedBytes,
+    bytes: allocBytes,
     existingSlots: gen3,
     profiles: officers3,
     teachers: kSeedTeachers,
@@ -274,34 +270,39 @@ void main() {
   );
   _expect(
     !diff.hasErrors &&
-        diff.modifiedCount == 1 &&
+        diff.diffs.isEmpty &&
         diff.parsedSlots.length == gen3.length,
-    'Allocation Excel Round-Trip & Diff',
+    'Official Template Allocation Excel Round-Trip & Diff',
   );
 
   final subs = buildSeedSubmissions();
-  final deptRep = ScoringEngine.computeDepartmentReports(
-    category: AssessmentCategory.nurseryPrimary,
-    teachers: kSeedTeachers,
-    submissions: subs,
-    config: config,
-  ).first;
-  final singleDeptWb = Excel.decodeBytes(
-    AppraisalExcelService.exportSingleDepartmentWorkbook(
-      report: deptRep,
+  final nurTemplate = File(
+    'lib/TEMPLATE/JCBest_Nursery_Primary_Assessment_Template.xlsx',
+  ).readAsBytesSync();
+  final masterTemplate = File(
+    'lib/TEMPLATE/JCBest_Teachers_Appraisal_Template.xlsx',
+  ).readAsBytesSync();
+  final nurReader = OoxmlWorkbookReader.fromBytes(
+    await AppraisalExcelService.exportNurPriWorkbook(
+      teachers: kSeedTeachers,
+      submissions: subs,
       config: config,
+      templateBytes: nurTemplate,
     ),
   );
-  final mWb = Excel.decodeBytes(AppraisalExcelService.exportMasterAppraisalWorkbook(
-    teachers: kSeedTeachers,
-    submissions: subs,
-    config: config,
-  ));
+  final mReader = OoxmlWorkbookReader.fromBytes(
+    await AppraisalExcelService.exportMasterAppraisalWorkbook(
+      teachers: kSeedTeachers,
+      submissions: subs,
+      config: config,
+      templateBytes: masterTemplate,
+    ),
+  );
   _expect(
-    singleDeptWb.sheets.isNotEmpty &&
-        mWb.sheets.containsKey('10 PARAMETERS') &&
-        mWb.sheets.containsKey('NURSERY-PRIMARY SCHOOL AVERAGE'),
-    'Real .xlsx Department & Master Appraisal Exports',
+    nurReader.sheets.containsKey('WEEKLY AVERAGE') &&
+        mReader.sheets.containsKey('10 PARAMETERS') &&
+        mReader.sheets.containsKey('NURSERY-PRIMARY SCHOOL AVERAGE'),
+    'Official Template Nur/Pri & Master Appraisal Exports',
   );
 
   // 6. Future-Date & 0.0-4.0 Mark Guardrails

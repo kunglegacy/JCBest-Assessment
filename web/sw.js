@@ -1,24 +1,28 @@
-const CACHE_NAME = 'jc-appraisal-pwa-v3';
+const CACHE_NAME = 'jc-appraisal-pwa-v8';
 const CORE_SHELL = [
   './',
   './index.html',
   './manifest.json',
   './flutter_bootstrap.js',
+  './flutter.js',
   './main.dart.js',
-  './favicon.png',
-  './icons/Icon-192.png',
-  './icons/Icon-512.png'
+  './AssetManifest.json',
+  './FontManifest.json',
+  './version.json',
+  './icons/favicon.ico',
+  './icons/logo.webp'
 ];
 
 self.addEventListener('install', (event) => {
-  self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then(async (cache) => {
       await Promise.allSettled(
         CORE_SHELL.map((url) =>
-          fetch(url, { cache: 'reload' })
+          fetch(url)
             .then((res) => {
-              if (res && res.ok) return cache.put(url, res);
+              if (res && (res.ok || res.type === 'opaque')) {
+                return cache.put(url, res);
+              }
             })
             .catch(() => {})
         )
@@ -29,27 +33,57 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys
-          .filter((k) => k !== CACHE_NAME)
-          .map((k) => caches.delete(k))
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((k) => k !== CACHE_NAME)
+            .map((k) => caches.delete(k))
+        )
       )
-    ).then(() => self.clients.claim())
   );
 });
 
 function isCacheableRequest(url) {
-  // Never cache Supabase API/Auth/Functions/Realtime traffic
+  // Never cache live Supabase API/Auth/Functions/Realtime traffic
   if (url.hostname.endsWith('supabase.co')) return false;
   if (url.origin === self.location.origin) return true;
-  // Cache Flutter CanvasKit & Google Fonts for offline PWA launch
+  // Cache Flutter CanvasKit & Google Fonts (including Safari opaque responses)
   return (
     url.hostname === 'www.gstatic.com' ||
     url.hostname === 'fonts.gstatic.com' ||
     url.hostname === 'fonts.googleapis.com' ||
     url.hostname === 'unpkg.com'
   );
+}
+
+function cachePutSafe(cache, request, response) {
+  if (!response) return;
+  if (response.ok || response.type === 'opaque') {
+    cache.put(request, response.clone()).catch(() => {});
+  }
+}
+
+async function matchFromAnyCache(request) {
+  const exact = await caches.match(request);
+  if (exact) return exact;
+  return caches.match(request, { ignoreSearch: true });
+}
+
+function fetchWithTimeout(request, ms) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('network_timeout')), ms);
+    fetch(request)
+      .then((res) => {
+        clearTimeout(timer);
+        resolve(res);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
 }
 
 self.addEventListener('fetch', (event) => {
@@ -59,48 +93,108 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (!isCacheableRequest(url)) return;
 
-  // Navigation requests: serve cached index.html immediately when offline,
-  // or fast stale-while-revalidate for instant PWA launch.
+  // Navigation requests (Safari, Chrome, Edge installed PWA & browser):
+  // Cache-first with background revalidation so both offline and online launch in <0.5s.
   if (req.mode === 'navigate') {
     event.respondWith(
-      caches.match('./index.html').then((cached) => {
-        const networkFetch = fetch(req)
-          .then((res) => {
-            if (res && res.ok) {
-              const copy = res.clone();
-              caches.open(CACHE_NAME).then((c) => c.put('./index.html', copy));
-            }
-            return res;
-          })
-          .catch(() => cached);
-        return cached || networkFetch;
-      })
+      (async () => {
+        const cache = await caches.open(CACHE_NAME);
+        const cachedIndex =
+          (await caches.match('./index.html', { ignoreSearch: true })) ||
+          (await caches.match('./', { ignoreSearch: true }));
+
+        if (cachedIndex) {
+          event.waitUntil(
+            fetchWithTimeout(req, 3000)
+              .then((res) => {
+                if (res && res.ok) {
+                  cachePutSafe(cache, './index.html', res);
+                }
+              })
+              .catch(() => {})
+          );
+          return cachedIndex;
+        }
+
+        try {
+          const netRes = await fetch(req);
+          if (netRes && netRes.ok) {
+            cachePutSafe(cache, './index.html', netRes);
+          }
+          return netRes;
+        } catch (_) {
+          return new Response('Offline — open while online once to cache app.', {
+            status: 503,
+            headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+          });
+        }
+      })()
     );
     return;
   }
 
-  // Static assets (JS, WASM, CanvasKit, icons, JSON, fonts): Cache-first with background refresh
+  // Bootstrap & main bundle: Cache-first with background update so repeat/offline loads are instant.
+  if (
+    url.pathname.endsWith('/main.dart.js') ||
+    url.pathname.endsWith('/flutter_bootstrap.js')
+  ) {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(CACHE_NAME);
+        const cached = await matchFromAnyCache(req);
+        if (cached) {
+          event.waitUntil(
+            fetch(req, { cache: 'no-cache' })
+              .then((res) => {
+                if (res && res.ok) {
+                  cachePutSafe(cache, req, res);
+                }
+              })
+              .catch(() => {})
+          );
+          return cached;
+        }
+        try {
+          const networkRes = await fetch(req);
+          if (networkRes && networkRes.ok) {
+            cachePutSafe(cache, req, networkRes);
+          }
+          return networkRes;
+        } catch (_) {
+          return Response.error();
+        }
+      })()
+    );
+    return;
+  }
+
+  // Static assets (CanvasKit WASM, fonts, JSON manifests, icons):
+  // Cache-first with background refresh, supporting Safari opaque cross-origin responses.
   event.respondWith(
-    caches.match(req).then((cached) => {
+    (async () => {
+      const cached = await matchFromAnyCache(req);
       if (cached) {
         event.waitUntil(
           fetch(req)
-            .then((res) => {
-              if (res && res.ok) {
-                return caches.open(CACHE_NAME).then((c) => c.put(req, res.clone()));
-              }
+            .then(async (res) => {
+              const cache = await caches.open(CACHE_NAME);
+              cachePutSafe(cache, req, res);
             })
             .catch(() => {})
         );
         return cached;
       }
-      return fetch(req).then((res) => {
-        if (res && res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((c) => c.put(req, copy));
-        }
-        return res;
-      });
-    })
+
+      try {
+        const networkRes = await fetch(req);
+        const cache = await caches.open(CACHE_NAME);
+        cachePutSafe(cache, req, networkRes);
+        return networkRes;
+      } catch (_) {
+        const fallback = await matchFromAnyCache(req);
+        if (fallback) return fallback;
+        return Response.error();
+      }
+    })()
   );
 });

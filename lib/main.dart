@@ -13,10 +13,14 @@ import 'screens/appraisal_screen.dart';
 import 'screens/assess_screen.dart';
 import 'screens/directorate_home_screen.dart';
 import 'screens/history_screen.dart';
+import 'screens/officer_sheets_screen.dart';
 import 'screens/sign_in_screen.dart';
+import 'services/web_biometrics.dart';
 import 'state/appraisal_store.dart';
 import 'theme/glass_theme.dart';
+import 'widgets/auth_security_widgets.dart';
 import 'widgets/glass_widgets.dart';
+import 'widgets/web_frontend_download_banner.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -24,7 +28,7 @@ Future<void> main() async {
     await Supabase.initialize(
       url: SupabaseConfig.url,
       publishableKey: SupabaseConfig.publishableKey,
-    ).timeout(const Duration(milliseconds: 1200));
+    ).timeout(const Duration(milliseconds: 250));
   } catch (_) {
     // Allow app to launch cleanly in milliseconds even if offline at startup
   }
@@ -41,7 +45,9 @@ class JcAppraisalApp extends StatefulWidget {
   State<JcAppraisalApp> createState() => _JcAppraisalAppState();
 }
 
-class _JcAppraisalAppState extends State<JcAppraisalApp> {
+class _JcAppraisalAppState extends State<JcAppraisalApp>
+    with WidgetsBindingObserver {
+  final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
   late final AppraisalStore _store;
   late final bool _ownsStore;
   int _tabIndex = 0;
@@ -52,10 +58,15 @@ class _JcAppraisalAppState extends State<JcAppraisalApp> {
   bool _inAdminPanel = false;
   bool _biometricUnlocked = false;
   bool _biometricPrompted = false;
+  bool _isAuthenticatingBiometrics = false;
+  bool _wentToBackground = false;
+  String? _onboardPromptedUserId;
+  String? _secretQuestionPromptedUserId;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _ownsStore = widget.store == null;
     _store = widget.store ?? AppraisalStore();
     if (!_store.offlineTestMode) {
@@ -65,39 +76,103 @@ class _JcAppraisalAppState extends State<JcAppraisalApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (_ownsStore) {
       _store.dispose();
     }
     super.dispose();
   }
 
-  Future<void> _triggerBiometricUnlock() async {
-    try {
-      final auth = LocalAuthentication();
-      final supported =
-          await auth.canCheckBiometrics || await auth.isDeviceSupported();
-      if (!supported) {
-        if (mounted) setState(() => _biometricUnlocked = true);
-        return;
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_store.offlineTestMode) return;
+    if (state == AppLifecycleState.paused) {
+      if (!_isAuthenticatingBiometrics) {
+        _wentToBackground = true;
       }
-      final ok = await auth.authenticate(
-        localizedReason: 'Unlock JC-BEST Appraisal',
-        options: const AuthenticationOptions(
-          biometricOnly: false,
-          stickyAuth: true,
-        ),
-      );
-      if (ok && mounted) {
-        setState(() => _biometricUnlocked = true);
+    } else if (state == AppLifecycleState.resumed) {
+      final wasBackgrounded = _wentToBackground;
+      _wentToBackground = false;
+      if (wasBackgrounded &&
+          !_isAuthenticatingBiometrics &&
+          _store.isAuthenticated &&
+          _store.deviceBiometrics.requiresBiometricUnlockNow()) {
+        if (mounted) {
+          setState(() {
+            _biometricUnlocked = false;
+            _biometricPrompted = false;
+          });
+        }
+      }
+    }
+  }
+
+  Future<void> _triggerBiometricUnlock() async {
+    if (_isAuthenticatingBiometrics) return;
+    _isAuthenticatingBiometrics = true;
+    try {
+      bool ok = false;
+      if (kIsWeb) {
+        final supported = await WebBiometrics.isAvailable();
+        if (!supported) {
+          await _store.markBiometricUnlockedNow();
+          if (mounted) setState(() => _biometricUnlocked = true);
+          return;
+        }
+        ok = await WebBiometrics.authenticate(
+          userId: _store.currentUser?.id ?? 'user',
+        );
+      } else {
+        final auth = LocalAuthentication();
+        final supported =
+            await auth.canCheckBiometrics || await auth.isDeviceSupported();
+        if (!supported) {
+          await _store.markBiometricUnlockedNow();
+          if (mounted) setState(() => _biometricUnlocked = true);
+          return;
+        }
+        ok = await auth.authenticate(
+          localizedReason: 'Unlock JC-BEST Appraisal',
+          options: const AuthenticationOptions(
+            biometricOnly: false,
+            stickyAuth: true,
+          ),
+        );
+      }
+      if (ok) {
+        await _store.markBiometricUnlockedNow();
+        if (mounted) setState(() => _biometricUnlocked = true);
       }
     } catch (_) {
       // Allow retry via button
+    } finally {
+      _isAuthenticatingBiometrics = false;
+    }
+  }
+
+  Future<void> _triggerFirstDeviceBiometricOnboarding(String userId) async {
+    if (_isAuthenticatingBiometrics) return;
+    final navCtx = _navKey.currentContext;
+    if (navCtx == null || !navCtx.mounted) return;
+    _isAuthenticatingBiometrics = true;
+    try {
+      final enabled = await showBiometricSetupSheet(
+        navCtx,
+        _store,
+        isFirstLogin: true,
+      );
+      if (enabled == true && mounted) {
+        setState(() => _biometricUnlocked = true);
+      }
+    } finally {
+      _isAuthenticatingBiometrics = false;
     }
   }
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: _navKey,
       title: 'JC-BEST Appraisal',
       debugShowCheckedModeBanner: false,
       theme: buildGlassTheme(),
@@ -107,6 +182,8 @@ class _JcAppraisalAppState extends State<JcAppraisalApp> {
           if (!_store.isAuthenticated) {
             _biometricUnlocked = false;
             _biometricPrompted = false;
+            _onboardPromptedUserId = null;
+            _secretQuestionPromptedUserId = null;
             _inAdminPanel = false;
             _draftToResume = null;
             return GlassBackdrop(
@@ -119,9 +196,51 @@ class _JcAppraisalAppState extends State<JcAppraisalApp> {
             );
           }
 
-          if (!kIsWeb &&
-              (_store.currentUser?.biometricsEnabled ?? false) &&
-              !_biometricUnlocked) {
+          final currentUserId = _store.currentUser?.id;
+          final needsSecretQuestion = !_store.offlineTestMode &&
+              !_store.isLoading &&
+              currentUserId != null &&
+              !(_store.currentUser?.hasSecretQuestion ?? true);
+
+          final needsBiometricGate = !_store.offlineTestMode &&
+              _store.deviceBiometrics.requiresBiometricUnlockNow() &&
+              !_biometricUnlocked;
+
+          if (!needsBiometricGate &&
+              needsSecretQuestion &&
+              _secretQuestionPromptedUserId != currentUserId) {
+            _secretQuestionPromptedUserId = currentUserId;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              final navCtx = _navKey.currentContext;
+              if (mounted &&
+                  navCtx != null &&
+                  navCtx.mounted &&
+                  _store.isAuthenticated &&
+                  !(_store.currentUser?.hasSecretQuestion ?? true)) {
+                showSecretQuestionSetupDialog(navCtx, _store);
+              }
+            });
+          }
+
+          if (!needsBiometricGate &&
+              !needsSecretQuestion &&
+              !_store.offlineTestMode &&
+              !_store.isLoading &&
+              currentUserId != null &&
+              !_store.deviceBiometrics.onboarded &&
+              _onboardPromptedUserId != currentUserId) {
+            _onboardPromptedUserId = currentUserId;
+            WidgetsBinding.instance.addPostFrameCallback((_) async {
+              if (kIsWeb && !(await WebBiometrics.isAvailable())) return;
+              if (mounted &&
+                  _store.isAuthenticated &&
+                  !_store.deviceBiometrics.onboarded) {
+                _triggerFirstDeviceBiometricOnboarding(currentUserId);
+              }
+            });
+          }
+
+          if (needsBiometricGate) {
             if (!_biometricPrompted) {
               _biometricPrompted = true;
               WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -228,6 +347,11 @@ class _JcAppraisalAppState extends State<JcAppraisalApp> {
                     'WORKSPACE',
                   ),
                   _NavItem(
+                    Icons.table_view_rounded,
+                    'Sheets',
+                    'WORKSPACE',
+                  ),
+                  _NavItem(
                     Icons.history_rounded,
                     'History',
                     'WORKSPACE',
@@ -283,7 +407,7 @@ class _JcAppraisalAppState extends State<JcAppraisalApp> {
                             _boundSlot = null;
                             _boundTeacherCode = null;
                             _draftToResume = null;
-                            _tabIndex = 2; // History
+                            _tabIndex = 3; // History
                           });
                         },
                         onSubmitted: () {
@@ -291,9 +415,13 @@ class _JcAppraisalAppState extends State<JcAppraisalApp> {
                             _boundSlot = null;
                             _boundTeacherCode = null;
                             _draftToResume = null;
-                            _tabIndex = 2; // History
+                            _tabIndex = 3; // History
                           });
                         },
+                      ),
+                      OfficerSheetsScreen(
+                        store: _store,
+                        onUploaded: () => setState(() => _tabIndex = 3),
                       ),
                       HistoryScreen(
                         store: _store,
@@ -338,6 +466,18 @@ class _JcAppraisalAppState extends State<JcAppraisalApp> {
                                       onOpenAccount: () => setState(
                                         () => _tabIndex = navItems.length - 1,
                                       ),
+                                      onOpenAdminPanel: isAdmin
+                                          ? () =>
+                                              setState(() => _inAdminPanel = true)
+                                          : null,
+                                    ),
+                                    const WebFrontendDownloadBanner(
+                                      margin: EdgeInsets.fromLTRB(
+                                        16,
+                                        10,
+                                        16,
+                                        0,
+                                      ),
                                     ),
                                     Expanded(
                                       child: Center(
@@ -345,9 +485,16 @@ class _JcAppraisalAppState extends State<JcAppraisalApp> {
                                           constraints: const BoxConstraints(
                                             maxWidth: 1240,
                                           ),
-                                          child: IndexedStack(
-                                            index: safeIndex,
-                                            children: pages,
+                                          child: AnimatedSwitcher(
+                                            duration: const Duration(
+                                              milliseconds: 220,
+                                            ),
+                                            child: KeyedSubtree(
+                                              key: ValueKey(
+                                                '${isAdmin}_$safeIndex',
+                                              ),
+                                              child: pages[safeIndex],
+                                            ),
                                           ),
                                         ),
                                       ),
@@ -357,9 +504,21 @@ class _JcAppraisalAppState extends State<JcAppraisalApp> {
                               ),
                             ],
                           )
-                        : IndexedStack(
-                            index: safeIndex,
-                            children: pages,
+                        : Column(
+                            children: [
+                              const WebFrontendDownloadBanner(
+                                margin: EdgeInsets.fromLTRB(16, 8, 16, 0),
+                              ),
+                              Expanded(
+                                child: AnimatedSwitcher(
+                                  duration: const Duration(milliseconds: 220),
+                                  child: KeyedSubtree(
+                                    key: ValueKey('${isAdmin}_$safeIndex'),
+                                    child: pages[safeIndex],
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                   ),
                   bottomNavigationBar: isDesktop
@@ -391,22 +550,35 @@ class _DesktopTopBar extends StatelessWidget {
     required this.title,
     required this.store,
     required this.onOpenAccount,
+    this.onOpenAdminPanel,
   });
 
   final String title;
   final AppraisalStore store;
   final VoidCallback onOpenAccount;
+  final VoidCallback? onOpenAdminPanel;
 
   @override
   Widget build(BuildContext context) {
     final user = store.currentUser;
+    final initial = (user?.fullName.isNotEmpty ?? false)
+        ? user!.fullName[0].toUpperCase()
+        : 'U';
+
     return Container(
-      height: 62,
-      padding: const EdgeInsets.symmetric(horizontal: 24),
+      height: 66,
+      margin: const EdgeInsets.fromLTRB(6, 14, 16, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 20),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.04),
-        border: Border(
-          bottom: BorderSide(color: Colors.white.withValues(alpha: 0.10)),
+        borderRadius: BorderRadius.circular(20),
+        gradient: LinearGradient(
+          colors: [
+            Colors.white.withValues(alpha: 0.10),
+            Colors.white.withValues(alpha: 0.05),
+          ],
+        ),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.15),
         ),
       ),
       child: Row(
@@ -414,7 +586,7 @@ class _DesktopTopBar extends StatelessWidget {
           Text(
             title,
             style: const TextStyle(
-              fontSize: 18,
+              fontSize: 18.5,
               fontWeight: FontWeight.w800,
               color: Colors.white,
             ),
@@ -426,35 +598,114 @@ class _DesktopTopBar extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             fontSize: 11,
           ),
-          const Spacer(),
+          const SizedBox(width: 8),
           GlassPill(
-            label: store.isOnline ? 'Live Sync' : 'Offline Mode',
-            icon: store.isOnline
-                ? Icons.cloud_done_rounded
-                : Icons.cloud_off_rounded,
-            color: store.isOnline ? GlassPalette.emerald : GlassPalette.amber,
-            selected: true,
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            label: 'Wk ${store.effectiveCurrentWeek}',
+            color: GlassPalette.cyan,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             fontSize: 11,
           ),
-          if (store.queuedSubmissions.isNotEmpty) ...[
-            const SizedBox(width: 8),
-            GlassPill(
-              label: 'Sync ${store.queuedSubmissions.length} Queued',
-              icon: Icons.sync_rounded,
-              color: GlassPalette.amber,
-              selected: true,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              fontSize: 11,
-              onTap: store.isOnline ? () => store.syncPendingDrafts() : null,
+          const SizedBox(width: 12),
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    GlassPill(
+                      label: store.isOnline ? 'Live Sync' : 'Offline Mode',
+                      icon: store.isOnline
+                          ? Icons.cloud_done_rounded
+                          : Icons.cloud_off_rounded,
+                      color: store.isOnline
+                          ? GlassPalette.emerald
+                          : GlassPalette.amber,
+                      selected: true,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      fontSize: 11,
+                    ),
+                    if (store.queuedSubmissions.isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      GlassPill(
+                        label: 'Sync ${store.queuedSubmissions.length} Queued',
+                        icon: Icons.sync_rounded,
+                        color: GlassPalette.amber,
+                        selected: true,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        fontSize: 11,
+                        onTap: store.isOnline
+                            ? () => store.syncPendingDrafts()
+                            : null,
+                      ),
+                    ],
+                    if (onOpenAdminPanel != null) ...[
+                      const SizedBox(width: 8),
+                      GlassPill(
+                        label: 'Admin Panel',
+                        icon: Icons.admin_panel_settings_rounded,
+                        color: GlassPalette.violet,
+                        selected: true,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        fontSize: 11,
+                        onTap: onOpenAdminPanel,
+                      ),
+                    ],
+                    const SizedBox(width: 10),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: onOpenAccount,
+                      child: Container(
+                        padding: const EdgeInsets.fromLTRB(4, 4, 12, 4),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(999),
+                          color: GlassPalette.cyan.withValues(alpha: 0.14),
+                          border: Border.all(
+                            color: GlassPalette.cyan.withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            CircleAvatar(
+                              radius: 13,
+                              backgroundColor: GlassPalette.cyan,
+                              child: Text(
+                                initial,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  color: GlassPalette.bgDeep,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              user?.fullName ?? '',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
-          ],
-          const SizedBox(width: 10),
-          GlassPill(
-            label: user?.fullName ?? '',
-            icon: Icons.person_rounded,
-            color: GlassPalette.cyan,
-            onTap: onOpenAccount,
           ),
         ],
       ),
@@ -496,19 +747,18 @@ class _DesktopSidebar extends StatelessWidget {
           children: [
             Row(
               children: [
-                Container(
-                  width: 38,
-                  height: 38,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
-                    gradient: const LinearGradient(
-                      colors: [GlassPalette.cyan, GlassPalette.violet],
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Image.asset(
+                    'web/icons/logo.webp',
+                    width: 38,
+                    height: 38,
+                    fit: BoxFit.contain,
+                    errorBuilder: (_, __, ___) => const Icon(
+                      Icons.verified_user_rounded,
+                      color: GlassPalette.cyan,
+                      size: 28,
                     ),
-                  ),
-                  child: const Icon(
-                    Icons.verified_user_rounded,
-                    color: Colors.white,
-                    size: 20,
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -731,28 +981,30 @@ class _GlassBottomNav extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(26),
+        borderRadius: BorderRadius.circular(30),
         child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
           child: Container(
-            height: 62,
+            height: 64,
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(26),
+              borderRadius: BorderRadius.circular(30),
               gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
                 colors: [
-                  Colors.white.withValues(alpha: 0.14),
-                  Colors.white.withValues(alpha: 0.06),
+                  Colors.white.withValues(alpha: 0.18),
+                  Colors.white.withValues(alpha: 0.07),
                 ],
               ),
               border: Border.all(
-                color: Colors.white.withValues(alpha: 0.22),
-                width: 1.1,
+                color: Colors.white.withValues(alpha: 0.30),
+                width: 1.15,
               ),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.35),
-                  blurRadius: 24,
-                  offset: const Offset(0, 10),
+                  color: Colors.black.withValues(alpha: 0.40),
+                  blurRadius: 28,
+                  offset: const Offset(0, 12),
                 ),
               ],
             ),
@@ -766,20 +1018,37 @@ class _GlassBottomNav extends StatelessWidget {
                     behavior: HitTestBehavior.opaque,
                     onTap: () => onTap(i),
                     child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 200),
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOutBack,
                       margin: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 7,
+                        horizontal: 5,
+                        vertical: 6,
                       ),
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(20),
-                        color: selected
-                            ? GlassPalette.cyan.withValues(alpha: 0.22)
-                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(22),
+                        gradient: selected
+                            ? LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  GlassPalette.cyan.withValues(alpha: 0.34),
+                                  GlassPalette.cyan.withValues(alpha: 0.14),
+                                ],
+                              )
+                            : null,
                         border: selected
                             ? Border.all(
-                                color: GlassPalette.cyan.withValues(alpha: 0.50),
+                                color: Colors.white.withValues(alpha: 0.45),
+                                width: 1.0,
                               )
+                            : null,
+                        boxShadow: selected
+                            ? [
+                                BoxShadow(
+                                  color: GlassPalette.cyan.withValues(alpha: 0.25),
+                                  blurRadius: 12,
+                                ),
+                              ]
                             : null,
                       ),
                       child: Column(

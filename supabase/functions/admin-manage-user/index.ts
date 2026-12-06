@@ -34,15 +34,121 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    const adminClient = createClient(supabaseUrl, secretKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+
+    const payload = (await req.json()) as Record<string, unknown>;
+    const action = String(payload.action ?? '');
+
+    if (action === 'get_secret_question') {
+      const email = String(payload.email ?? '').trim().toLowerCase();
+      if (!email || !email.includes('@')) {
+        return jsonResponse({ error: 'Valid email is required.' }, 400);
+      }
+      const { data: row, error: qErr } = await adminClient
+        .from('appraisal_user_roles')
+        .select('email, status, secret_question, secret_answer')
+        .ilike('email', email)
+        .maybeSingle();
+
+      if (qErr) {
+        return jsonResponse({ error: qErr.message }, 400);
+      }
+      if (!row) {
+        return jsonResponse({
+          found: false,
+          has_question: false,
+          secret_question: '',
+        });
+      }
+      const q = String(row.secret_question ?? '').trim();
+      const a = String(row.secret_answer ?? '').trim();
+      return jsonResponse({
+        found: true,
+        status: row.status,
+        has_question: q.length > 0 && a.length > 0,
+        secret_question: q,
+      });
+    }
+
+    if (action === 'reset_password_with_secret') {
+      const email = String(payload.email ?? '').trim().toLowerCase();
+      const providedAnswer = String(payload.secret_answer ?? '').trim().toLowerCase();
+      const newPassword = String(payload.new_password ?? '');
+
+      if (!email || !email.includes('@')) {
+        return jsonResponse({ error: 'Valid email is required.' }, 400);
+      }
+      if (!providedAnswer) {
+        return jsonResponse({ error: 'Secret answer is required.' }, 400);
+      }
+      if (newPassword.length < 6) {
+        return jsonResponse(
+          { error: 'New password must be at least 6 characters.' },
+          400,
+        );
+      }
+
+      const { data: row, error: lookupErr } = await adminClient
+        .from('appraisal_user_roles')
+        .select('user_id, full_name, status, secret_question, secret_answer')
+        .ilike('email', email)
+        .maybeSingle();
+
+      if (lookupErr) {
+        return jsonResponse({ error: lookupErr.message }, 400);
+      }
+      if (!row) {
+        return jsonResponse({ error: 'No account found with this email.' }, 404);
+      }
+      if (row.status === 'suspended') {
+        return jsonResponse(
+          { error: 'Account is suspended. Contact the Head of Assessment.' },
+          403,
+        );
+      }
+
+      const storedQuestion = String(row.secret_question ?? '').trim();
+      const storedAnswer = String(row.secret_answer ?? '').trim().toLowerCase();
+      if (!storedQuestion || !storedAnswer) {
+        return jsonResponse(
+          { error: 'No secret question is configured for this account. Ask an Admin to reset your password.' },
+          400,
+        );
+      }
+      if (providedAnswer !== storedAnswer) {
+        return jsonResponse(
+          { error: 'Incorrect secret answer. Please check the exact word/phrase.' },
+          403,
+        );
+      }
+
+      const { error: resetErr } = await adminClient.auth.admin.updateUserById(
+        String(row.user_id),
+        { password: newPassword },
+      );
+      if (resetErr) {
+        return jsonResponse({ error: resetErr.message }, 400);
+      }
+
+      await adminClient.from('appraisal_audit_logs').insert({
+        actor_user_id: row.user_id,
+        actor_name: row.full_name,
+        action: 'password_reset_via_secret_question',
+        entity_type: 'appraisal_user_roles',
+        entity_id: row.user_id,
+        details: { email },
+      });
+
+      return jsonResponse({ reset: true });
+    }
+
     const authHeader = req.headers.get('Authorization') ?? '';
     const jwt = authHeader.replace(/^Bearer\s+/i, '').trim();
     if (!jwt) {
       return jsonResponse({ error: 'Missing Authorization bearer token.' }, 401);
     }
-
-    const adminClient = createClient(supabaseUrl, secretKey, {
-      auth: { autoRefreshToken: false, persistSession: false },
-    });
 
     // Verify caller identity & active Appraisal Admin role
     const { data: callerAuth, error: authErr } = await adminClient.auth.getUser(jwt);
@@ -72,9 +178,6 @@ Deno.serve(async (req: Request) => {
         403,
       );
     }
-
-    const payload = (await req.json()) as Record<string, unknown>;
-    const action = String(payload.action ?? '');
 
     if (action === 'create') {
       const email = String(payload.email ?? '').trim().toLowerCase();
@@ -336,15 +439,16 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: delRoleErr.message }, 400);
       }
 
-      // Only remove from auth.users if user is NOT linked to the Compliance app
-      const { data: complianceRole } = await adminClient
+      // Remove from Compliance user_roles if present, and permanently remove from auth.users
+      await adminClient
         .from('user_roles')
-        .select('id')
-        .eq('user_id', targetUserId)
-        .maybeSingle();
+        .delete()
+        .eq('user_id', targetUserId);
 
-      if (!complianceRole) {
+      const { error: delAuthErr } =
         await adminClient.auth.admin.deleteUser(targetUserId);
+      if (delAuthErr) {
+        return jsonResponse({ error: delAuthErr.message }, 400);
       }
 
       await adminClient.from('appraisal_audit_logs').insert({
@@ -360,6 +464,48 @@ Deno.serve(async (req: Request) => {
       });
 
       return jsonResponse({ deleted: true, user_id: targetUserId });
+    }
+
+    if (action === 'reset_password') {
+      const targetUserId = String(payload.user_id ?? '').trim();
+      const newPassword = String(payload.new_password ?? '12345678');
+      if (!targetUserId) {
+        return jsonResponse({ error: 'user_id is required.' }, 400);
+      }
+      if (newPassword.length < 6) {
+        return jsonResponse(
+          { error: 'Password must be at least 6 characters.' },
+          400,
+        );
+      }
+
+      const { data: existing } = await adminClient
+        .from('appraisal_user_roles')
+        .select('full_name, email')
+        .eq('user_id', targetUserId)
+        .maybeSingle();
+
+      const { error: resetErr } = await adminClient.auth.admin.updateUserById(
+        targetUserId,
+        { password: newPassword },
+      );
+      if (resetErr) {
+        return jsonResponse({ error: resetErr.message }, 400);
+      }
+
+      await adminClient.from('appraisal_audit_logs').insert({
+        actor_user_id: callerId,
+        actor_name: callerRole.full_name,
+        action: 'password_reset_by_admin',
+        entity_type: 'appraisal_user_roles',
+        entity_id: targetUserId,
+        details: {
+          full_name: existing?.full_name ?? '',
+          email: existing?.email ?? '',
+        },
+      });
+
+      return jsonResponse({ reset: true, user_id: targetUserId });
     }
 
     return jsonResponse({ error: `Unknown action: ${action}` }, 400);

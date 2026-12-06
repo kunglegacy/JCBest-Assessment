@@ -626,7 +626,7 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
                   if (submissions.isNotEmpty) ...[
                     const SizedBox(height: 10),
                     const Text(
-                      'EVALUATOR SUBMISSIONS',
+                      'ASSESSED BY',
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,

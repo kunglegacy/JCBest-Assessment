@@ -4,9 +4,9 @@ import '../models/assessment_models.dart';
 class GlassPalette {
   const GlassPalette._();
 
-  static const Color bgDeep = Color(0xFF070B19);
-  static const Color bgMid = Color(0xFF0F172A);
-  static const Color bgIndigo = Color(0xFF1A1446);
+  static const Color bgDeep = Color(0xFF050814);
+  static const Color bgMid = Color(0xFF0D152B);
+  static const Color bgIndigo = Color(0xFF181344);
 
   static const Color cyan = Color(0xFF38BDF8);
   static const Color violet = Color(0xFF8B5CF6);
@@ -14,6 +14,10 @@ class GlassPalette {
   static const Color amber = Color(0xFFF59E0B);
   static const Color rose = Color(0xFFF43F5E);
   static const Color indigo = Color(0xFF6366F1);
+
+  static const Color rimSpecularBright = Color(0x75FFFFFF);
+  static const Color rimSpecularSoft = Color(0x18FFFFFF);
+  static const Color liquidLensSheen = Color(0x20FFFFFF);
 
   static const Color textPrimary = Color(0xFFF8FAFC);
   static const Color textSecondary = Color(0xFFCBD5E1);

@@ -1,5 +1,6 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/assessment_models.dart';
+import '../models/compliance_models.dart';
 import '../models/phase2_models.dart';
 import 'date_guardrail.dart';
 
@@ -81,6 +82,67 @@ class SupabaseService {
     await _client.auth.updateUser(UserAttributes(password: newPassword));
   }
 
+  Future<void> verifyCurrentPassword({
+    required String email,
+    required String password,
+  }) async {
+    if (password.isEmpty) {
+      throw Exception('Enter your password to confirm.');
+    }
+    final res = await _client.auth.signInWithPassword(
+      email: email.trim().toLowerCase(),
+      password: password,
+    );
+    if (res.user == null) {
+      throw Exception('Incorrect password.');
+    }
+  }
+
+  Future<UserProfile> updateSecretQuestion({
+    required String userId,
+    required String question,
+    required String answer,
+  }) async {
+    final row = await _client
+        .from('appraisal_user_roles')
+        .update({
+          'secret_question': question.trim(),
+          'secret_answer': answer.trim(),
+        })
+        .eq('user_id', userId)
+        .select()
+        .single();
+    return UserProfile.fromJson(row);
+  }
+
+  Future<Map<String, dynamic>> getSecretQuestionByEmail(String email) async {
+    final res = await _client.functions.invoke(
+      'admin-manage-user',
+      body: {
+        'action': 'get_secret_question',
+        'email': email.trim().toLowerCase(),
+      },
+    );
+    return _unwrapFunctionData(res);
+  }
+
+  Future<void> resetPasswordWithSecret({
+    required String email,
+    required String secretAnswer,
+    required String newPassword,
+  }) async {
+    final res = await _client.functions.invoke(
+      'admin-manage-user',
+      body: {
+        'action': 'reset_password_with_secret',
+        'email': email.trim().toLowerCase(),
+        'secret_answer': secretAnswer.trim(),
+        'new_password': newPassword,
+      },
+    );
+    _unwrapFunctionData(res);
+  }
+
   /// Calls the `admin-manage-user` Edge Function (server holds secret key).
   Future<UserProfile> adminCreateUser({
     required String email,
@@ -155,6 +217,21 @@ class SupabaseService {
     _unwrapFunctionData(res);
   }
 
+  Future<void> adminResetUserPassword({
+    required String userId,
+    String newPassword = '12345678',
+  }) async {
+    final res = await _client.functions.invoke(
+      'admin-manage-user',
+      body: {
+        'action': 'reset_password',
+        'user_id': userId,
+        'new_password': newPassword,
+      },
+    );
+    _unwrapFunctionData(res);
+  }
+
   Map<String, dynamic> _unwrapFunctionData(FunctionResponse res) {
     final raw = res.data;
     if (raw is Map<String, dynamic>) {
@@ -187,28 +264,59 @@ class SupabaseService {
   }
 
   Future<StaffMember> upsertStaffMember(StaffMember staff, {required bool isNew}) async {
-    final payload = {
+    final effectiveRole = staff.leadershipRole == TeacherLeadershipRole.none
+        ? (staff.role.trim().isEmpty ? 'Staff' : staff.role.trim())
+        : staff.leadershipRole.label;
+    final basePayload = {
       if (!isNew) 'id': staff.id,
       'staff_code': staff.staffCode.trim(),
       'name': staff.name.trim(),
       'department': staff.department.trim(),
       'staff_group': staff.staffGroup.trim(),
-      'role': staff.role.trim(),
+      'role': effectiveRole,
       'school_section': staff.schoolSection.trim(),
       'assigned_location': staff.assignedLocation.trim(),
       'subjects': staff.subjects.trim(),
       'status': staff.active ? 'Active' : 'Archived',
       'active': staff.active,
     };
-    final row = isNew
-        ? await _client.from('staff').insert(payload).select().single()
-        : await _client
-            .from('staff')
-            .update(payload)
-            .eq('id', staff.id)
-            .select()
-            .single();
-    return StaffMember.fromJson(row);
+    final fullPayload = {
+      ...basePayload,
+      'leadership_role': staff.leadershipRole.dbValue,
+      'is_hod': staff.isHod,
+      'is_head_staff': staff.isHeadStaff,
+    };
+    try {
+      final row = isNew
+          ? await _client.from('staff').insert(fullPayload).select().single()
+          : await _client
+              .from('staff')
+              .update(fullPayload)
+              .eq('id', staff.id)
+              .select()
+              .single();
+      return StaffMember.fromJson(row);
+    } on PostgrestException catch (e) {
+      if (e.code == 'PGRST204' ||
+          e.message.contains('leadership_role') ||
+          e.message.contains('is_hod') ||
+          e.message.contains('is_head_staff')) {
+        final row = isNew
+            ? await _client.from('staff').insert(basePayload).select().single()
+            : await _client
+                .from('staff')
+                .update(basePayload)
+                .eq('id', staff.id)
+                .select()
+                .single();
+        return StaffMember.fromJson(row);
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> deleteStaffMember(String staffId) async {
+    await _client.from('staff').delete().eq('id', staffId);
   }
 
   Future<void> concludeTermAndResetHistory({
@@ -260,6 +368,29 @@ class SupabaseService {
         .toList();
   }
 
+  Future<List<String>> fetchDisciplineGroups() async {
+    final rows = await _client
+        .from('academic_discipline_groups')
+        .select('name')
+        .order('order_index', ascending: true);
+    return (rows as List<dynamic>)
+        .map((r) => (r['name'] as String?)?.trim() ?? '')
+        .where((s) => s.isNotEmpty)
+        .toList();
+  }
+
+  Future<List<String>> fetchDivisions() async {
+    final rows = await _client
+        .from('divisions')
+        .select('name')
+        .eq('is_active', true)
+        .order('order_index', ascending: true);
+    return (rows as List<dynamic>)
+        .map((r) => (r['name'] as String?)?.trim() ?? '')
+        .where((s) => s.isNotEmpty)
+        .toList();
+  }
+
   // ---------------------------------------------------------------------------
   // APPRAISAL CONFIG, ALLOCATIONS, ASSESSMENTS & DRAFTS
   // ---------------------------------------------------------------------------
@@ -301,11 +432,10 @@ class SupabaseService {
     required bool isAdmin,
     required String userId,
   }) async {
-    var query = _client.from('appraisal_allocations').select();
-    if (!isAdmin) {
-      query = query.eq('officer_user_id', userId);
-    }
-    final rows = await query
+    // Let RLS policy return rows matched by officer_user_id OR officer_name cleanly.
+    final rows = await _client
+        .from('appraisal_allocations')
+        .select()
         .order('week_number', ascending: true)
         .order('scheduled_date', ascending: true);
     return (rows as List<dynamic>)
@@ -368,7 +498,7 @@ class SupabaseService {
       throw Exception(validationErr);
     }
 
-    await _client.from('appraisal_assessments').upsert({
+    final basePayload = <String, dynamic>{
       'id': sub.id,
       'allocation_id': sub.allocationId,
       'staff_id': sub.staffId,
@@ -403,7 +533,33 @@ class SupabaseService {
       'completed_at': sub.completedAt?.toIso8601String(),
       'duration_seconds': sub.durationSeconds,
       'submitted_at': (sub.completedAt ?? DateTime.now().toUtc()).toIso8601String(),
-    });
+    };
+    try {
+      await _client.from('appraisal_assessments').upsert({
+        ...basePayload,
+        'assessment_context': sub.assessmentContext,
+        'submission_method': sub.submissionMethod,
+        'photo_attachments': sub.photoAttachments,
+      });
+    } on PostgrestException catch (e) {
+      if (e.code == 'PGRST204' ||
+          e.message.contains('submission_method') ||
+          e.message.contains('assessment_context') ||
+          e.message.contains('photo_attachments')) {
+        try {
+          await _client.from('appraisal_assessments').upsert({
+            ...basePayload,
+            'assessment_context':
+                sub.isExcelUpload ? 'excel_upload' : sub.assessmentContext,
+            'photo_attachments': sub.photoAttachments,
+          });
+        } on PostgrestException catch (_) {
+          await _client.from('appraisal_assessments').upsert(basePayload);
+        }
+      } else {
+        rethrow;
+      }
+    }
   }
 
   Future<void> deleteAssessment(String id) async {
@@ -425,7 +581,7 @@ class SupabaseService {
   }
 
   Future<void> upsertDraft(AssessmentSubmission draft) async {
-    await _client.from('appraisal_drafts').upsert({
+    final basePayload = <String, dynamic>{
       'id': draft.id,
       'allocation_id': draft.allocationId,
       'staff_id': draft.staffId,
@@ -458,7 +614,22 @@ class SupabaseService {
       'started_at': draft.startedAt?.toIso8601String(),
       'completed_at': draft.completedAt?.toIso8601String(),
       'duration_seconds': draft.durationSeconds,
-    });
+    };
+    try {
+      await _client.from('appraisal_drafts').upsert({
+        ...basePayload,
+        'assessment_context': draft.assessmentContext,
+        'photo_attachments': draft.photoAttachments,
+      });
+    } on PostgrestException catch (e) {
+      if (e.code == 'PGRST204' ||
+          e.message.contains('assessment_context') ||
+          e.message.contains('photo_attachments')) {
+        await _client.from('appraisal_drafts').upsert(basePayload);
+      } else {
+        rethrow;
+      }
+    }
   }
 
   Future<void> deleteDraft(String id) async {
@@ -574,12 +745,94 @@ class SupabaseService {
           : null,
       completedAt: row['completed_at'] != null
           ? DateTime.tryParse(row['completed_at'] as String)
-          : null,
+          : (row['submitted_at'] != null
+              ? DateTime.tryParse(row['submitted_at'] as String)
+              : null),
       durationSeconds: (row['duration_seconds'] as num?)?.toInt() ?? 0,
       isDraft: isDraft,
       isQueuedOffline: isDraft &&
           (row['draft_type'] as String?) == 'queued_offline',
       synced: !isDraft,
+      assessmentContext:
+          (row['assessment_context'] as String?) ?? 'class_assessment',
+      submissionMethod: (row['submission_method'] as String?) ??
+          (((row['assessment_context'] as String?) == 'excel_upload')
+              ? 'excel_upload'
+              : 'app'),
+      photoAttachments: ((row['photo_attachments'] as List<dynamic>?) ?? const [])
+          .map((e) => e.toString())
+          .toList(),
     );
+  }
+
+  // ---------------------------------------------------------------------------
+  // BACKBLAZE B2 EVIDENCE UPLOAD & SHARED `public.compliance_reports`
+  // ---------------------------------------------------------------------------
+
+  Future<String> uploadEvidenceToBackblaze(
+    MediaEvidenceItem media, {
+    String? reportId,
+  }) async {
+    if (media.uploadedUrl.isNotEmpty) return media.uploadedUrl;
+    if (media.dataBase64.isEmpty) {
+      throw Exception('Missing media bytes for Backblaze B2 upload.');
+    }
+    final res = await _client.functions.invoke(
+      'b2-upload',
+      body: {
+        'fileName': media.fileName,
+        'contentType': media.contentType,
+        'dataBase64': media.dataBase64,
+        if (reportId != null && reportId.isNotEmpty) 'reportId': reportId,
+      },
+    );
+    if (res.status >= 400) {
+      final err = (res.data is Map && (res.data as Map)['error'] != null)
+          ? (res.data as Map)['error'].toString()
+          : 'Backblaze upload failed (HTTP ${res.status})';
+      throw Exception(err);
+    }
+    final data = res.data as Map<String, dynamic>?;
+    final url = data?['url'] as String?;
+    if (url == null || url.isEmpty) {
+      throw Exception('Backblaze upload did not return a download URL.');
+    }
+    return url;
+  }
+
+  Future<void> insertComplianceReport(ComplianceReport report) async {
+    await _client.from('compliance_reports').upsert(report.toDbInsertJson());
+    // Notify Compliance Division super_admins in real-time via shared `notifications`
+    try {
+      await _client.from('notifications').insert({
+        'event_key': 'new_sub_${report.id}',
+        'type': 'NEW_SUBMISSION',
+        'title': 'New Exception: ${report.staffName} (${report.staffCode})',
+        'body': '${report.category} • ${report.severity}: ${report.exception}',
+        'report_id': report.id,
+        'recipient_role': 'super_admin',
+        'actor_user_id': report.reportedBy,
+        'actor_name': report.reporterName,
+        'metadata': {
+          'report_number': report.reportNumber,
+          'division': report.division,
+          'week_number': report.weekNumber.clamp(1, 12),
+        },
+      });
+    } catch (_) {}
+  }
+
+  Future<List<ComplianceReport>> fetchMyComplianceReports({
+    required String userId,
+  }) async {
+    final rows = await _client
+        .from('compliance_reports')
+        .select()
+        .or('reported_by.eq.$userId,reporter_id.eq.$userId')
+        .order('created_at', ascending: false)
+        .limit(60);
+    return (rows as List<dynamic>)
+        .map((r) => ComplianceReport.fromJson(r as Map<String, dynamic>))
+        .toList();
   }
 }

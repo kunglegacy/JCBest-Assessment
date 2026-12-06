@@ -47,16 +47,36 @@ void main() {
 
     expect(find.text('Analysis'), findsWidgets);
     expect(find.text('Appraisal'), findsWidgets);
-    expect(find.text('Admin Panel'), findsOneWidget);
+    expect(find.text('Admin Panel'), findsWidgets);
     expect(find.text('Account'), findsWidgets);
+    expect(find.text('Directorate Assessments Done'), findsOneWidget);
+    expect(find.text('Appraisal Overview'), findsOneWidget);
+
+    final verticalScrollable = find
+        .byWidgetPredicate(
+          (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+        )
+        .first;
+
+    await tester.scrollUntilVisible(
+      find.text('Top 10 Teachers Overall'),
+      300,
+      scrollable: verticalScrollable,
+    );
     expect(find.text('Top 10 Teachers Overall'), findsOneWidget);
     expect(find.text('Lowest Scoring Teachers Overall'), findsOneWidget);
+
+    await tester.scrollUntilVisible(
+      find.text('Top 5 by Department'),
+      300,
+      scrollable: verticalScrollable,
+    );
     expect(find.text('Top 5 by Department'), findsOneWidget);
 
     await tester.scrollUntilVisible(
       find.text('Recent Assessments'),
       300,
-      scrollable: find.byType(Scrollable).last,
+      scrollable: verticalScrollable,
     );
     expect(find.text('Recent Assessments'), findsOneWidget);
   });
@@ -82,6 +102,7 @@ void main() {
 
     expect(find.text('Home'), findsWidgets);
     expect(find.text('Assess'), findsWidgets);
+    expect(find.text('Sheets'), findsWidgets);
     expect(find.text('History'), findsWidgets);
     expect(find.text('Account'), findsWidgets);
     expect(find.text('My Top 5 Highest-Scoring Teachers'), findsOneWidget);

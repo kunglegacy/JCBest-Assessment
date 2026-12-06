@@ -3,11 +3,13 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/assessment_models.dart';
+import '../models/compliance_models.dart';
 import '../models/phase2_models.dart';
 import '../services/allocation_engine.dart';
 import '../services/allocation_excel_service.dart';
 import '../services/analytics_engine.dart';
 import '../services/appraisal_excel_service.dart';
+import '../services/daily_sheet_service.dart';
 import '../services/date_guardrail.dart';
 import '../services/file_export_helper.dart';
 import '../services/offline_storage_service.dart';
@@ -33,11 +35,25 @@ class AppraisalStore extends ChangeNotifier {
   final List<StaffMember> _staffRegistry = [];
   final List<SchoolClass> _classes = [];
   final List<SchoolSubject> _subjects = [];
+  final List<String> _disciplineGroups = [
+    'Life Sciences',
+    'Physical Sciences',
+    'Social Sciences',
+    'Languages',
+  ];
+  final List<String> _divisions = [
+    'Academic',
+    'CDS',
+    'Operation',
+    'Discipline',
+  ];
   final List<AssessmentSubmission> _submissions = [];
   final List<AssessmentSubmission> _offlineDrafts = [];
   final List<AllocationSlot> _allocations = [];
+  final List<AllocationSlot> _draftAllocations = [];
   final List<UserProfile> _allProfiles = [];
   final List<AuditLogEntry> _auditLogs = [];
+  final List<ComplianceReport> _myComplianceReports = [];
 
   AppraisalConfig _config = const AppraisalConfig();
   UserProfile? _currentUser;
@@ -47,6 +63,7 @@ class AppraisalStore extends ChangeNotifier {
   bool _isSuspendedBlocked = false;
   String? _authError;
   String? _lastBackupPath;
+  DeviceBiometricSettings _deviceBiometrics = const DeviceBiometricSettings();
 
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
   RealtimeChannel? _realtimeChannel;
@@ -58,6 +75,17 @@ class AppraisalStore extends ChangeNotifier {
   List<StaffMember> get staffRegistry => List.unmodifiable(_staffRegistry);
   List<SchoolClass> get classes => List.unmodifiable(_classes);
   List<SchoolSubject> get subjects => List.unmodifiable(_subjects);
+  List<String> get disciplineGroups => List.unmodifiable(_disciplineGroups);
+  List<String> get divisions => List.unmodifiable(_divisions);
+  List<AllocationSlot> get draftAllocations => List.unmodifiable(_draftAllocations);
+
+  /// A term is locked once it has started and until Week 13 concludes (> Week 13).
+  bool get isTermLocked {
+    final today = DateGuardrail.dateOnly(DateTime.now());
+    final start = DateGuardrail.dateOnly(_config.termStartDate);
+    if (today.isBefore(start)) return false;
+    return effectiveCurrentWeek <= 13;
+  }
 
   /// Live canonical teacher profiles built from `public.staff` merged with any
   /// canonical teacher identities created via assessments (never demo data).
@@ -70,6 +98,10 @@ class AppraisalStore extends ChangeNotifier {
   List<AllocationSlot> get allocations => List.unmodifiable(_allocations);
   List<UserProfile> get allProfiles => List.unmodifiable(_allProfiles);
   List<AuditLogEntry> get auditLogs => List.unmodifiable(_auditLogs);
+  List<ComplianceReport> get myComplianceReports =>
+      List.unmodifiable(_myComplianceReports);
+  List<ComplianceReport> get queuedComplianceReports =>
+      _myComplianceReports.where((r) => !r.synced).toList();
 
   AppraisalConfig get config => _config;
   UserProfile? get currentUser => _currentUser;
@@ -83,6 +115,7 @@ class AppraisalStore extends ChangeNotifier {
   bool get isSuspendedBlocked => _isSuspendedBlocked;
   String? get authError => _authError;
   String? get lastBackupPath => _lastBackupPath;
+  DeviceBiometricSettings get deviceBiometrics => _deviceBiometrics;
 
   List<AllocationSlot> get myAllocations {
     final user = _currentUser;
@@ -149,42 +182,52 @@ class AppraisalStore extends ChangeNotifier {
     notifyListeners();
 
     try {
-      // 1. Instant local cache hydration (0ms network wait so PWA opens immediately)
-      final cachedConfig = await _storage.loadConfig();
+      // 1. Parallel local cache hydration (0ms network wait so UI opens immediately)
+      final results = await Future.wait<dynamic>([
+        _storage.loadConfig(),
+        _storage.loadStaffRegistry(),
+        _storage.loadClasses(),
+        _storage.loadSubjects(),
+        _storage.loadAllocations(),
+        _storage.loadSubmissions(),
+        _storage.loadCachedProfile(),
+      ]);
+
+      final cachedConfig = results[0] as AppraisalConfig?;
       if (cachedConfig != null) _config = cachedConfig;
 
-      final cachedStaff = await _storage.loadStaffRegistry();
+      final cachedStaff = results[1] as List<StaffMember>;
       if (cachedStaff.isNotEmpty) {
         _staffRegistry
           ..clear()
           ..addAll(cachedStaff);
       }
-      final cachedClasses = await _storage.loadClasses();
+      final cachedClasses = results[2] as List<SchoolClass>;
       if (cachedClasses.isNotEmpty) {
         _classes
           ..clear()
           ..addAll(cachedClasses);
       }
-      final cachedSubjects = await _storage.loadSubjects();
+      final cachedSubjects = results[3] as List<SchoolSubject>;
       if (cachedSubjects.isNotEmpty) {
         _subjects
           ..clear()
           ..addAll(cachedSubjects);
       }
-      final cachedAllocs = await _storage.loadAllocations();
+      final cachedAllocs = results[4] as List<AllocationSlot>;
       if (cachedAllocs.isNotEmpty) {
         _allocations
           ..clear()
           ..addAll(cachedAllocs);
       }
-      final cachedSubs = await _storage.loadSubmissions();
+      final cachedSubs = results[5] as List<AssessmentSubmission>;
       if (cachedSubs.isNotEmpty) {
         _submissions
           ..clear()
           ..addAll(cachedSubs);
       }
 
-      final cachedProfile = await _storage.loadCachedProfile();
+      final cachedProfile = results[6] as UserProfile?;
       if (cachedProfile != null && !cachedProfile.isSuspended) {
         await _applySignedInProfile(cachedProfile, offlineRestore: true);
       }
@@ -211,6 +254,7 @@ class AppraisalStore extends ChangeNotifier {
           if (onlineNow && isAuthenticated) {
             unawaited(refreshFromCloud());
             unawaited(syncPendingDrafts());
+            unawaited(syncPendingComplianceReports());
           }
         }
       });
@@ -226,6 +270,7 @@ class AppraisalStore extends ChangeNotifier {
         } else if (isAuthenticated) {
           await refreshFromCloud();
           await syncPendingDrafts();
+          await syncPendingComplianceReports();
         }
       }
     } catch (_) {
@@ -373,13 +418,25 @@ class AppraisalStore extends ChangeNotifier {
       ..clear()
       ..addAll(localDrafts);
     _lastBackupPath = await _storage.loadOfficerExcelBackupPath(profile.id);
+    _deviceBiometrics = await _storage.loadDeviceBiometrics(profile.id);
+    final localCompliance = await _storage.loadComplianceReports(profile.id);
+    _myComplianceReports
+      ..clear()
+      ..addAll(localCompliance);
 
     if (!offlineRestore && _isOnline) {
-      await refreshFromCloud();
-      _setupRealtime();
-      if (_offlineDrafts.isNotEmpty) {
-        await syncPendingDrafts();
-      }
+      _safeNotify();
+      unawaited(
+        refreshFromCloud().then((_) async {
+          _setupRealtime();
+          if (_offlineDrafts.isNotEmpty) {
+            await syncPendingDrafts();
+          }
+          if (queuedComplianceReports.isNotEmpty) {
+            await syncPendingComplianceReports();
+          }
+        }),
+      );
     } else {
       final cachedAllocs = await _storage.loadAllocations();
       if (cachedAllocs.isNotEmpty) {
@@ -424,64 +481,74 @@ class AppraisalStore extends ChangeNotifier {
       _currentUser = latestProfile;
       await _storage.saveCachedProfile(latestProfile);
 
-      final remoteConfig = await _supabase.fetchTermConfig();
+      // Fetch term config + shared registries + allocations + assessments in parallel
+      final coreFuture = Future.wait<dynamic>([
+        _supabase.fetchTermConfig(),
+        _supabase.fetchStaffRegistry(includeInactive: latestProfile.isAdmin),
+        _supabase.fetchClasses(),
+        _supabase.fetchSubjects(),
+        _supabase.fetchDisciplineGroups().catchError((_) => <String>[]),
+        _supabase.fetchDivisions().catchError((_) => <String>[]),
+        _supabase.fetchAllocations(
+          isAdmin: latestProfile.isAdmin,
+          userId: latestProfile.id,
+        ),
+        _supabase.fetchAssessments(
+          isAdmin: latestProfile.isAdmin,
+          userId: latestProfile.id,
+        ),
+        if (latestProfile.isAdmin) _supabase.fetchAllProfiles(),
+        if (latestProfile.isAdmin) _supabase.fetchAuditLogs(),
+      ]);
+
+      final batch = await coreFuture;
+
+      final remoteConfig = batch[0] as AppraisalConfig;
       if (_config.termTitle.isNotEmpty &&
           remoteConfig.termTitle.isNotEmpty &&
           remoteConfig.termTitle != _config.termTitle) {
-        // Term rolled over on server -> wipe concluded term local history & drafts
         _allocations.clear();
         _submissions.clear();
         _offlineDrafts.clear();
         await _storage.clearTermCachesForUser(latestProfile.id);
       }
       _config = remoteConfig;
-      await _storage.saveConfig(remoteConfig);
 
-      // Shared school registry tables (`public.staff`, `public.classes`, `public.subjects`)
-      final staff = await _supabase.fetchStaffRegistry(
-        includeInactive: latestProfile.isAdmin,
-      );
+      final staff = batch[1] as List<StaffMember>;
       _staffRegistry
         ..clear()
         ..addAll(staff);
-      await _storage.saveStaffRegistry(staff);
 
-      final cls = await _supabase.fetchClasses();
+      final cls = batch[2] as List<SchoolClass>;
       _classes
         ..clear()
         ..addAll(cls);
-      await _storage.saveClasses(cls);
 
-      final subj = await _supabase.fetchSubjects();
+      final subj = batch[3] as List<SchoolSubject>;
       _subjects
         ..clear()
         ..addAll(subj);
-      await _storage.saveSubjects(subj);
 
-      if (latestProfile.isAdmin) {
-        final profiles = await _supabase.fetchAllProfiles();
-        _allProfiles
+      final groups = batch[4] as List<String>;
+      if (groups.isNotEmpty) {
+        _disciplineGroups
           ..clear()
-          ..addAll(profiles);
-        final logs = await _supabase.fetchAuditLogs();
-        _auditLogs
-          ..clear()
-          ..addAll(logs);
+          ..addAll(groups);
       }
 
-      final remoteAllocations = await _supabase.fetchAllocations(
-        isAdmin: latestProfile.isAdmin,
-        userId: latestProfile.id,
-      );
+      final divs = batch[5] as List<String>;
+      if (divs.isNotEmpty) {
+        _divisions
+          ..clear()
+          ..addAll(divs);
+      }
+
+      final remoteAllocations = batch[6] as List<AllocationSlot>;
       _allocations
         ..clear()
         ..addAll(remoteAllocations);
-      await _storage.saveAllocations(_allocations);
 
-      final remoteAssessments = await _supabase.fetchAssessments(
-        isAdmin: latestProfile.isAdmin,
-        userId: latestProfile.id,
-      );
+      final remoteAssessments = batch[7] as List<AssessmentSubmission>;
       _submissions
         ..clear()
         ..addAll(
@@ -489,7 +556,24 @@ class AppraisalStore extends ChangeNotifier {
             (s) => s.termTitle.isEmpty || s.termTitle == _config.termTitle,
           ),
         );
-      await _storage.saveSubmissions(_submissions);
+
+      if (latestProfile.isAdmin) {
+        final profiles = batch[8] as List<UserProfile>;
+        _allProfiles
+          ..clear()
+          ..addAll(profiles);
+        final logs = batch[9] as List<AuditLogEntry>;
+        _auditLogs
+          ..clear()
+          ..addAll(logs);
+      }
+
+      unawaited(_storage.saveConfig(remoteConfig));
+      unawaited(_storage.saveStaffRegistry(staff));
+      unawaited(_storage.saveClasses(cls));
+      unawaited(_storage.saveSubjects(subj));
+      unawaited(_storage.saveAllocations(_allocations));
+      unawaited(_storage.saveSubmissions(_submissions));
 
       // Merge remote drafts for this term without discarding unsynced local queued items
       try {
@@ -510,6 +594,29 @@ class AppraisalStore extends ChangeNotifier {
           ..addAll(localMap.values);
         await _storage.saveOfflineDrafts(latestProfile.id, _offlineDrafts);
       } catch (_) {}
+
+      // Fetch user's own sent compliance exceptions for their History tab only
+      try {
+        final remoteReports = await _supabase.fetchMyComplianceReports(
+          userId: latestProfile.id,
+        );
+        final queuedLocal = _myComplianceReports.where((r) => !r.synced).toList();
+        final merged = <String, ComplianceReport>{
+          for (final r in remoteReports) r.id: r,
+          for (final q in queuedLocal) q.id: q,
+        };
+        _myComplianceReports
+          ..clear()
+          ..addAll(merged.values);
+        _myComplianceReports.sort(
+          (a, b) => (b.createdAt ?? b.incidentDate)
+              .compareTo(a.createdAt ?? a.incidentDate),
+        );
+        await _storage.saveComplianceReports(
+          latestProfile.id,
+          _myComplianceReports,
+        );
+      } catch (_) {}
     } catch (_) {
       // Keep local cache if network drops mid-refresh
     }
@@ -523,9 +630,8 @@ class AppraisalStore extends ChangeNotifier {
   }) async {
     final user = _currentUser;
     if (user == null) return;
-    // Regular Directorate Officers cannot edit their own name; Admin only.
-    final effectiveName =
-        user.isAdmin ? fullName.trim().toUpperCase() : user.fullName;
+    // Neither Officers nor Admins can edit their own name in Profile.
+    final effectiveName = user.fullName;
     if (offlineTestMode) {
       _currentUser = user.copyWith(
         fullName: effectiveName,
@@ -551,6 +657,88 @@ class AppraisalStore extends ChangeNotifier {
     await _supabase.changeOwnPassword(newPassword);
   }
 
+  /// Verifies the currently signed-in user's password before enabling or
+  /// configuring per-device biometrics.
+  Future<void> verifyCurrentPassword(String password) async {
+    final user = _currentUser;
+    if (user == null) {
+      throw Exception('You must be signed in to verify your password.');
+    }
+    if (offlineTestMode) return;
+    await _supabase.verifyCurrentPassword(
+      email: user.email,
+      password: password,
+    );
+  }
+
+  /// Persists biometrics & lock policy (`Always Open`, `24 Hours`, `Always Lock`)
+  /// strictly on this unique device (never synced to the database).
+  Future<void> saveDeviceBiometrics(DeviceBiometricSettings settings) async {
+    final user = _currentUser;
+    _deviceBiometrics = settings;
+    if (user != null) {
+      await _storage.saveDeviceBiometrics(user.id, settings);
+    }
+    _safeNotify();
+  }
+
+  /// Records a successful biometric unlock timestamp on this unique device.
+  Future<void> markBiometricUnlockedNow() async {
+    final updated = _deviceBiometrics.copyWith(
+      lastUnlockedAt: DateTime.now(),
+    );
+    await saveDeviceBiometrics(updated);
+  }
+
+  Future<void> saveSecretQuestion({
+    required String question,
+    required String answer,
+  }) async {
+    final user = _currentUser;
+    if (user == null) return;
+    final cleanQ = question.trim();
+    final cleanA = answer.trim();
+    if (cleanQ.isEmpty || cleanA.isEmpty) {
+      throw Exception('Both a secret question and secret answer are required.');
+    }
+    if (offlineTestMode) {
+      _currentUser = user.copyWith(
+        secretQuestion: cleanQ,
+        secretAnswer: cleanA,
+      );
+      _safeNotify();
+      return;
+    }
+    final updated = await _supabase.updateSecretQuestion(
+      userId: user.id,
+      question: cleanQ,
+      answer: cleanA,
+    );
+    _currentUser = updated;
+    await _storage.saveCachedProfile(updated);
+    _safeNotify();
+  }
+
+  Future<Map<String, dynamic>> getSecretQuestionByEmail(String email) async {
+    if (offlineTestMode) {
+      return {'found': false, 'has_question': false, 'secret_question': ''};
+    }
+    return _supabase.getSecretQuestionByEmail(email);
+  }
+
+  Future<void> resetPasswordWithSecret({
+    required String email,
+    required String secretAnswer,
+    required String newPassword,
+  }) async {
+    if (offlineTestMode) return;
+    await _supabase.resetPasswordWithSecret(
+      email: email,
+      secretAnswer: secretAnswer,
+      newPassword: newPassword,
+    );
+  }
+
   Future<void> signOut() async {
     _supabase.unsubscribeChannel(_realtimeChannel);
     _realtimeChannel = null;
@@ -566,7 +754,9 @@ class AppraisalStore extends ChangeNotifier {
     _auditLogs.clear();
     _offlineDrafts.clear();
     _submissions.clear();
+    _myComplianceReports.clear();
     _authError = null;
+    _deviceBiometrics = const DeviceBiometricSettings();
     _safeNotify();
   }
 
@@ -654,7 +844,10 @@ class AppraisalStore extends ChangeNotifier {
   /// - Stops the timer immediately (`completedAt` + `durationSeconds` locked in).
   /// - If offline, queues as locked Type 1 draft that auto-uploads when online
   ///   (NO Excel download).
-  Future<bool> submitAssessment(AssessmentSubmission submission) async {
+  Future<bool> submitAssessment(
+    AssessmentSubmission submission, {
+    List<ComplianceReport> stagedExceptions = const [],
+  }) async {
     final guardrailError = _validateSubmission(submission);
     if (guardrailError != null) {
       throw Exception(guardrailError);
@@ -708,6 +901,9 @@ class AppraisalStore extends ChangeNotifier {
         await _storage.saveOfflineDrafts(_currentUser!.id, _offlineDrafts);
         await _storage.saveSubmissions(_submissions);
         await saveActiveAssessmentSession(null);
+        for (final ex in stagedExceptions) {
+          await submitComplianceReport(ex);
+        }
         _safeNotify();
         return true;
       } catch (_) {
@@ -739,6 +935,9 @@ class AppraisalStore extends ChangeNotifier {
     final userId = _currentUser?.id ?? queued.officerId;
     await _storage.saveOfflineDrafts(userId, _offlineDrafts);
     await saveActiveAssessmentSession(null);
+    for (final ex in stagedExceptions) {
+      await submitComplianceReport(ex);
+    }
     _safeNotify();
     return false;
   }
@@ -800,8 +999,29 @@ class AppraisalStore extends ChangeNotifier {
       completedAt: sub.completedAt,
       durationSeconds: sub.durationSeconds,
       isQueuedOffline: sub.isQueuedOffline,
+      assessmentContext: _resolveAssessmentContext(sub),
+      photoAttachments: sub.photoAttachments,
     );
   }
+
+  String _resolveAssessmentContext(AssessmentSubmission sub) {
+    if (sub.assessmentContext == 'control_room') return 'control_room';
+    if (sub.allocationId != null) {
+      for (final slot in _allocations) {
+        if (slot.id == sub.allocationId) {
+          if (slot.dutyMode == DutyMode.controlRoom ||
+              slot.positionLabel.toUpperCase().contains('CONTROL')) {
+            return 'control_room';
+          }
+          return 'class_assessment';
+        }
+      }
+    }
+    return sub.assessmentContext;
+  }
+
+  bool isControlRoomSubmission(AssessmentSubmission s) =>
+      _resolveAssessmentContext(s) == 'control_room';
 
   AssessmentSubmission _copyWithFlags(
     AssessmentSubmission s, {
@@ -845,6 +1065,8 @@ class AppraisalStore extends ChangeNotifier {
       startedAt: startedAt ?? s.startedAt,
       completedAt: completedAt ?? s.completedAt,
       durationSeconds: durationSeconds ?? s.durationSeconds,
+      assessmentContext: s.assessmentContext,
+      photoAttachments: s.photoAttachments,
     );
   }
 
@@ -868,16 +1090,21 @@ class AppraisalStore extends ChangeNotifier {
           synced: true,
           isQueuedOffline: false,
         );
-        if (!offlineTestMode) {
-          await _supabase.upsertAssessment(submitted);
-          try {
-            await _supabase.deleteDraft(draft.id);
-          } catch (_) {}
+        try {
+          if (!offlineTestMode) {
+            await _supabase.upsertAssessment(submitted);
+            try {
+              await _supabase.deleteDraft(draft.id);
+            } catch (_) {}
+          }
+          _offlineDrafts.removeWhere((d) => d.id == draft.id);
+          _submissions.removeWhere((s) => s.id == submitted.id);
+          _submissions.add(submitted);
+          syncedCount++;
+        } catch (_) {
+          // Keep unsynced queued assessment safely on-device for next retry
+          continue;
         }
-        _offlineDrafts.removeWhere((d) => d.id == draft.id);
-        _submissions.removeWhere((s) => s.id == submitted.id);
-        _submissions.add(submitted);
-        syncedCount++;
       }
 
       if (syncedCount > 0 && !offlineTestMode) {
@@ -897,6 +1124,124 @@ class AppraisalStore extends ChangeNotifier {
       _safeNotify();
     }
 
+    return syncedCount;
+  }
+
+  /// Sends a non-compliance exception directly to shared `public.compliance_reports`
+  /// after compressing & uploading evidence to Backblaze B2 (or queues offline if no signal).
+  /// Completely isolated from appraisal scores and appraisal Admin.
+  Future<bool> submitComplianceReport(ComplianceReport report) async {
+    final user = _currentUser;
+    if (user == null) {
+      throw Exception('You must be signed in to report an exception.');
+    }
+
+    if (offlineTestMode) {
+      _myComplianceReports.insert(0, report.copyWith(synced: true));
+      _safeNotify();
+      return true;
+    }
+
+    if (_isOnline) {
+      try {
+        final uploaded = await _uploadAndFinalizeComplianceReport(report);
+        _myComplianceReports.removeWhere((r) => r.id == uploaded.id);
+        _myComplianceReports.insert(0, uploaded);
+        await _storage.saveComplianceReports(user.id, _myComplianceReports);
+        _safeNotify();
+        return true;
+      } catch (_) {
+        // Network or B2 unreachable mid-request -> queue offline seamlessly
+      }
+    }
+
+    final queued = report.copyWith(synced: false);
+    _myComplianceReports.removeWhere((r) => r.id == queued.id);
+    _myComplianceReports.insert(0, queued);
+    await _storage.saveComplianceReports(user.id, _myComplianceReports);
+    _safeNotify();
+    return false;
+  }
+
+  Future<ComplianceReport> _uploadAndFinalizeComplianceReport(
+    ComplianceReport report,
+  ) async {
+    final urls = <String>[...report.evidenceUrls.where((u) => u.isNotEmpty)];
+    final types = <String>[...report.evidenceTypes];
+    final notes = <Map<String, dynamic>>[...report.evidenceNotes];
+    final fileNames = <String>[
+      if (report.evidenceName.isNotEmpty) report.evidenceName,
+    ];
+
+    for (final media in report.pendingMedia) {
+      final url = await _supabase.uploadEvidenceToBackblaze(
+        media,
+        reportId: report.id,
+      );
+      urls.add(url);
+      types.add(media.mediaType);
+      fileNames.add(media.fileName);
+      notes.add({
+        'file_name': media.fileName,
+        'media_type': media.mediaType,
+        'url': url,
+        'original_bytes': media.originalBytes,
+        'compressed_bytes': media.compressedBytes,
+        'saved_pct': media.savedPercentage.round(),
+        if (media.caption.isNotEmpty) 'caption': media.caption,
+      });
+    }
+
+    String aggregateType = 'none';
+    if (types.isNotEmpty) {
+      final hasImg = types.contains('image');
+      final hasVid = types.contains('video');
+      if (hasImg && hasVid) {
+        aggregateType = 'mixed';
+      } else {
+        aggregateType = types.first;
+      }
+    }
+
+    final finalized = report.copyWith(
+      evidenceUrl: urls.firstOrNull ?? '',
+      evidenceType: aggregateType,
+      evidenceUrls: urls,
+      evidenceTypes: types,
+      evidenceName: fileNames.join(', '),
+      evidenceNotes: notes,
+      pendingMedia: const [],
+      synced: true,
+    );
+
+    await _supabase.insertComplianceReport(finalized);
+    return finalized;
+  }
+
+  Future<int> syncPendingComplianceReports() async {
+    final user = _currentUser;
+    final pending = _myComplianceReports.where((r) => !r.synced).toList();
+    if (user == null || !_isOnline || pending.isEmpty || offlineTestMode) {
+      return 0;
+    }
+
+    var syncedCount = 0;
+    for (final item in pending) {
+      try {
+        final uploaded = await _uploadAndFinalizeComplianceReport(item);
+        final idx = _myComplianceReports.indexWhere((r) => r.id == uploaded.id);
+        if (idx != -1) {
+          _myComplianceReports[idx] = uploaded;
+        }
+        syncedCount++;
+      } catch (_) {
+        continue;
+      }
+    }
+    if (syncedCount > 0) {
+      await _storage.saveComplianceReports(user.id, _myComplianceReports);
+      _safeNotify();
+    }
     return syncedCount;
   }
 
@@ -980,10 +1325,10 @@ class AppraisalStore extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
-  // ADMIN: 9-WEEK ALLOCATIONS & EXCEL ROUND-TRIP
+  // ADMIN: 11-WEEK ALLOCATIONS & EXCEL ROUND-TRIP
   // ---------------------------------------------------------------------------
   Future<List<AllocationSlot>> generateNineWeekAllocations() async {
-    final slots = AllocationEngine.generateNineWeekPlan(
+    final slots = AllocationEngine.generateAllocationPlan(
       officers: _allProfiles,
       teachers: teachers,
       config: _config,
@@ -1041,13 +1386,157 @@ class AppraisalStore extends ChangeNotifier {
     }
   }
 
-  Future<String> downloadAllocationsWorkbook() async {
-    final bytes = AllocationExcelService.exportAllocationsWorkbook(
-      slots: _allocations,
+  /// Generates an 11-week allocation plan into a local draft WITHOUT committing
+  /// to Supabase yet. Admin reviews via Excel, then explicitly types COMMIT CHANGES.
+  List<AllocationSlot> generateDraftAllocations() {
+    final slots = AllocationEngine.generateAllocationPlan(
+      officers: _allProfiles,
       teachers: teachers,
       config: _config,
     );
-    return saveOrDownloadFile(bytes, 'GENERAL_ALLOCATIONS_9_WEEKS.xlsx');
+    if (slots.isEmpty) {
+      throw Exception(
+        'At least one active Directorate user is required to generate allocations.',
+      );
+    }
+    _draftAllocations
+      ..clear()
+      ..addAll(slots);
+    _safeNotify();
+    return slots;
+  }
+
+  void discardDraftAllocations() {
+    _draftAllocations.clear();
+    _safeNotify();
+  }
+
+  Future<String> downloadDraftAllocationsWorkbook() async {
+    final target =
+        _draftAllocations.isNotEmpty ? _draftAllocations : _allocations;
+    final bytes = await AllocationExcelService.exportAllocationsWorkbook(
+      slots: target,
+      teachers: teachers,
+      config: _config,
+    );
+    return saveOrDownloadFile(bytes, 'JCBest_General_Allocations_Draft.xlsx');
+  }
+
+  Future<int> pushDraftAllocations() async {
+    if (_draftAllocations.isEmpty) {
+      throw Exception('No generated allocation draft to push.');
+    }
+    final toPush = List<AllocationSlot>.from(_draftAllocations);
+    await applyImportedAllocations(
+      toPush,
+      auditAction: 'allocations_committed_to_db',
+    );
+    _draftAllocations.clear();
+    _safeNotify();
+    return toPush.length;
+  }
+
+  Future<String> downloadAllocationsWorkbook() async {
+    final target =
+        _allocations.isNotEmpty ? _allocations : _draftAllocations;
+    final bytes = await AllocationExcelService.exportAllocationsWorkbook(
+      slots: target,
+      teachers: teachers,
+      config: _config,
+    );
+    return saveOrDownloadFile(bytes, 'JCBest_General_Allocations.xlsx');
+  }
+
+  /// Assigns or moves [code] into [targetOfficer]'s slot on ([weekNumber], [dayOfWeek]).
+  /// Removes [code] from any other officer on that same day and recalculates counts.
+  Future<void> assignCodeToOfficerInPlan({
+    required int weekNumber,
+    required String dayOfWeek,
+    required String code,
+    required UserProfile targetOfficer,
+    StaffMember? staff,
+  }) async {
+    final cleanCode = code.trim().toUpperCase();
+    if (cleanCode.isEmpty) {
+      throw Exception('Select a teacher code to assign.');
+    }
+    final resolvedStaff = staff ??
+        _staffRegistry
+            .where((s) => s.staffCode.trim().toUpperCase() == cleanCode)
+            .firstOrNull;
+    final workingOnDraft = _draftAllocations.isNotEmpty;
+    final sourceList = workingOnDraft ? _draftAllocations : _allocations;
+
+    final updated = AllocationEngine.assignCodeToOfficer(
+      slots: sourceList,
+      weekNumber: weekNumber,
+      dayOfWeek: dayOfWeek,
+      code: cleanCode,
+      targetOfficer: targetOfficer,
+      config: _config,
+      staff: resolvedStaff,
+    );
+
+    if (workingOnDraft) {
+      _draftAllocations
+        ..clear()
+        ..addAll(updated);
+      _safeNotify();
+    } else {
+      await applyImportedAllocations(
+        updated,
+        auditAction: 'allocation_code_assigned',
+      );
+    }
+  }
+
+  /// Unassigns [sourceSlot]'s codes for that officer & day and distributes them
+  /// 1-per-round across [eligibleOfficers] prioritizing same/closest department.
+  Future<Map<String, List<String>>> splitOfficerAllocationSlot({
+    required AllocationSlot sourceSlot,
+    required List<UserProfile> eligibleOfficers,
+  }) async {
+    if (sourceSlot.staffCodes.isEmpty) {
+      throw Exception('This allocation slot has no teacher codes to split.');
+    }
+    final activeRecipients = eligibleOfficers
+        .where(
+          (o) =>
+              !o.isAdmin &&
+              o.isActive &&
+              o.id != sourceSlot.officerId &&
+              o.fullName.trim().toUpperCase() !=
+                  sourceSlot.officerName.trim().toUpperCase(),
+        )
+        .toList();
+    if (activeRecipients.isEmpty) {
+      throw Exception(
+        'Select at least one other active Directorate officer to split among.',
+      );
+    }
+
+    final workingOnDraft = _draftAllocations.isNotEmpty;
+    final sourceList = workingOnDraft ? _draftAllocations : _allocations;
+
+    final result = AllocationEngine.splitSlotAcrossOfficers(
+      slots: sourceList,
+      sourceSlot: sourceSlot,
+      eligibleOfficers: activeRecipients,
+      staffRegistry: _staffRegistry,
+    );
+
+    if (workingOnDraft) {
+      _draftAllocations
+        ..clear()
+        ..addAll(result.updatedSlots);
+      _safeNotify();
+    } else {
+      await applyImportedAllocations(
+        result.updatedSlots,
+        auditAction: 'allocation_slot_split',
+      );
+    }
+    return result.assignmentsByOfficer;
   }
 
   // ---------------------------------------------------------------------------
@@ -1092,6 +1581,16 @@ class AppraisalStore extends ChangeNotifier {
   Future<void> deleteUser(UserProfile user) async {
     await _supabase.adminDeleteUser(userId: user.id);
     _allProfiles.removeWhere((p) => p.id == user.id);
+    await refreshFromCloud();
+    _safeNotify();
+  }
+
+  Future<void> resetUserPasswordToDefault(UserProfile user) async {
+    if (offlineTestMode) return;
+    await _supabase.adminResetUserPassword(
+      userId: user.id,
+      newPassword: '12345678',
+    );
     await refreshFromCloud();
     _safeNotify();
   }
@@ -1150,6 +1649,25 @@ class AppraisalStore extends ChangeNotifier {
     }
     _safeNotify();
     return saved;
+  }
+
+  Future<void> deleteStaffMember(StaffMember staff) async {
+    if (!offlineTestMode && _isOnline) {
+      await _supabase.deleteStaffMember(staff.id);
+      if (_currentUser != null) {
+        await _supabase.logAudit(
+          actorId: _currentUser!.id,
+          actorName: _currentUser!.fullName,
+          action: 'staff_deleted',
+          entityType: 'staff',
+          entityId: staff.id,
+          details: {'name': staff.name, 'staff_code': staff.staffCode},
+        );
+      }
+    }
+    _staffRegistry.removeWhere((s) => s.id == staff.id);
+    await _storage.saveStaffRegistry(_staffRegistry);
+    _safeNotify();
   }
 
   Future<void> concludeTermAndStartNewTerm({
@@ -1303,17 +1821,33 @@ class AppraisalStore extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
-  // EXCEL EXPORTS (100% REAL .xlsx, ZERO CSV)
+  // EXCEL EXPORTS (OFFICIAL TEMPLATES ONLY — ZERO CUSTOM SHEETS)
   // ---------------------------------------------------------------------------
   Future<String> exportDepartmentExcel(DepartmentAppraisalReport report) async {
-    final bytes = AppraisalExcelService.exportSingleDepartmentWorkbook(
-      report: report,
+    return exportCategoryWorkbook(report.category);
+  }
+
+  Future<String> exportDailyAssessmentWorkbook({
+    required String officerName,
+    required int weekNumber,
+  }) async {
+    final bytes = await AppraisalExcelService.exportDailyAssessmentWorkbook(
+      officerName: officerName,
+      weekNumber: weekNumber,
+      submissions: _submissions,
+      teachers: teachers,
       config: _config,
     );
-    final safeDept = report.departmentName
-        .replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_')
-        .toUpperCase();
-    return saveOrDownloadFile(bytes, '${safeDept}_APPRAISAL.xlsx');
+    final safeOfficer = officerName.trim().isEmpty
+        ? 'ALL_OFFICERS'
+        : officerName
+            .trim()
+            .replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_')
+            .toUpperCase();
+    return saveOrDownloadFile(
+      bytes,
+      'JCBest_Daily_Assessment_${safeOfficer}_Wk$weekNumber.xlsx',
+    );
   }
 
   Future<String> exportCategoryWorkbook(AssessmentCategory category) async {
@@ -1322,47 +1856,155 @@ class AppraisalStore extends ChangeNotifier {
     late String filename;
     switch (category) {
       case AssessmentCategory.nurseryPrimary:
-        bytes = AppraisalExcelService.exportNurPriWorkbook(
+        bytes = await AppraisalExcelService.exportNurPriWorkbook(
           teachers: currentTeachers,
           submissions: _submissions,
           config: _config,
+          officers: _allProfiles,
         );
-        filename = 'NUR-PRI ASSESSMENT.xlsx';
+        filename = 'JCBest_Nursery_Primary_Assessment.xlsx';
       case AssessmentCategory.secondary:
-        bytes = AppraisalExcelService.exportSecWorkbook(
+        bytes = await AppraisalExcelService.exportSecWorkbook(
           teachers: currentTeachers,
           submissions: _submissions,
           config: _config,
+          officers: _allProfiles,
         );
-        filename = 'SEC ASSESSMENT.xlsx';
+        filename = 'JCBest_Secondary_Assessment.xlsx';
       case AssessmentCategory.nightSchool:
-        bytes = AppraisalExcelService.exportNightSchoolWorkbook(
+        bytes = await AppraisalExcelService.exportNightSchoolWorkbook(
           teachers: currentTeachers,
           submissions: _submissions,
           config: _config,
+          officers: _allProfiles,
         );
-        filename = 'NIGHT SCHOOL ASSESSMENT.xlsx';
+        filename = 'JCBest_Night_Assessment.xlsx';
       case AssessmentCategory.saturdaySchool:
-        bytes = AppraisalExcelService.exportSaturdaySchoolWorkbook(
+        bytes = await AppraisalExcelService.exportSaturdaySchoolWorkbook(
           teachers: currentTeachers,
           submissions: _submissions,
           config: _config,
+          officers: _allProfiles,
         );
-        filename = 'SATURDAY SCHOOL ASSESSMENT.xlsx';
+        filename = 'JCBest_Saturday_Assessment.xlsx';
     }
     return saveOrDownloadFile(bytes, filename);
   }
 
   Future<String> exportMasterAppraisalWorkbook() async {
-    final bytes = AppraisalExcelService.exportMasterAppraisalWorkbook(
+    final bytes = await AppraisalExcelService.exportMasterAppraisalWorkbook(
       teachers: teachers,
       submissions: _submissions,
       config: _config,
     );
     return saveOrDownloadFile(
       bytes,
-      "FIRST TERM TEACHER'S APPRAISAL MASTER.xlsx",
+      'JCBest_Teachers_Appraisal.xlsx',
     );
+  }
+
+  // ---------------------------------------------------------------------------
+  // OFFICER PERSONALIZED WEEKLY DAILY SHEET DOWNLOAD & CONTENT-BASED UPLOAD
+  // ---------------------------------------------------------------------------
+  Future<String> downloadMyWeeklyDailySheet({
+    required int weekNumber,
+    UserProfile? forOfficer,
+  }) async {
+    final targetOfficer = forOfficer ?? _currentUser;
+    if (targetOfficer == null) {
+      throw Exception('Sign in to download your assessment sheet.');
+    }
+    final bytes = await DailySheetService.generateOfficerWeeklyWorkbook(
+      officer: targetOfficer,
+      weekNumber: weekNumber,
+      allocations: _allocations,
+      teachers: teachers,
+      staffRegistry: _staffRegistry,
+      classes: _classes,
+      subjects: _subjects,
+      config: _config,
+    );
+    final safeName = targetOfficer.fullName
+        .trim()
+        .replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_')
+        .toUpperCase();
+    return saveOrDownloadFile(
+      bytes,
+      'JCBest_Daily_${safeName}_Week$weekNumber.xlsx',
+    );
+  }
+
+  DailySheetImportResult previewDailySheetUpload(Uint8List bytes) {
+    final user = _currentUser;
+    if (user == null) {
+      return const DailySheetImportResult(
+        submissions: [],
+        issues: [
+          AllocationImportIssue(
+            severity: AllocationIssueSeverity.error,
+            sheetName: 'Workbook',
+            cellRef: '',
+            row: 0,
+            columnLetter: '',
+            foundValue: '',
+            problem: 'You must be signed in to upload assessments.',
+            recommendation: 'Sign in and try uploading again.',
+          ),
+        ],
+        detectedWeek: null,
+        detectedOfficerName: '',
+        skippedBlankColumns: 0,
+        duplicateCount: 0,
+      );
+    }
+    return DailySheetService.parseDailyAssessmentWorkbook(
+      bytes: bytes,
+      currentUser: user,
+      teachers: teachers,
+      staffRegistry: _staffRegistry,
+      classes: _classes,
+      subjects: _subjects,
+      existingSubmissions: _submissions,
+      config: _config,
+    );
+  }
+
+  Future<int> commitDailySheetUpload(
+    List<AssessmentSubmission> uploaded,
+  ) async {
+    if (uploaded.isEmpty) return 0;
+    var saved = 0;
+    for (final sub in uploaded) {
+      if (!offlineTestMode && _isOnline) {
+        await _supabase.upsertAssessment(sub);
+      }
+      _submissions.removeWhere(
+        (e) =>
+            e.weekNumber == sub.weekNumber &&
+            e.dayOfWeek.trim().toLowerCase() ==
+                sub.dayOfWeek.trim().toLowerCase() &&
+            e.teacherId == sub.teacherId &&
+            e.officerName.trim().toUpperCase() ==
+                sub.officerName.trim().toUpperCase(),
+      );
+      _submissions.insert(0, sub);
+      saved++;
+    }
+    await _storage.saveSubmissions(_submissions);
+    if (!offlineTestMode && _isOnline && _currentUser != null) {
+      await _supabase.logAudit(
+        actorId: _currentUser!.id,
+        actorName: _currentUser!.fullName,
+        action: 'daily_sheet_excel_uploaded',
+        entityType: 'appraisal_assessments',
+        details: {
+          'count': saved,
+          'week': uploaded.first.weekNumber,
+        },
+      );
+    }
+    _safeNotify();
+    return saved;
   }
 
   // ---------------------------------------------------------------------------

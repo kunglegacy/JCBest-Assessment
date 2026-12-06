@@ -1,0 +1,1269 @@
+import 'dart:convert';
+import 'dart:typed_data';
+import 'package:archive/archive.dart';
+import 'package:xml/xml.dart';
+
+/// Surgical OOXML (`.xlsx`) template patcher & reader built on `package:archive`
+/// and `package:xml`.
+///
+/// Unlike full re-encoders (`package:excel`), this engine edits ONLY the exact
+/// `<row>` / `<c>` data & formula cells inside the official template worksheets
+/// while leaving 100% of `styles.xml`, `theme/*`, `drawings/*`, `media/*`,
+/// column widths, row heights, colors, borders, alignments, and calculation
+/// formulas intact.
+class OoxmlTemplateWorkbook {
+  OoxmlTemplateWorkbook._({
+    required Map<String, Uint8List> rawEntries,
+    required XmlDocument workbookDoc,
+    required XmlDocument workbookRelsDoc,
+    required XmlDocument contentTypesDoc,
+  })  : _entries = rawEntries,
+        _workbookDoc = workbookDoc,
+        _workbookRelsDoc = workbookRelsDoc,
+        _contentTypesDoc = contentTypesDoc;
+
+  static const String nsMain =
+      'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  static const String nsRelDoc =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  static const String nsRelPkg =
+      'http://schemas.openxmlformats.org/package/2006/relationships';
+  static const String nsWorksheetRel =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet';
+  static const String ctWorksheet =
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml';
+
+  final Map<String, Uint8List> _entries;
+  final XmlDocument _workbookDoc;
+  final XmlDocument _workbookRelsDoc;
+  final XmlDocument _contentTypesDoc;
+  final Map<String, OoxmlSheetEditor> _openSheets = {};
+
+  /// Decodes an official `.xlsx` template byte buffer into an editable OOXML
+  /// workbook without disturbing styles, drawings, media, or formulas.
+  factory OoxmlTemplateWorkbook.fromBytes(Uint8List bytes) {
+    final archive = ZipDecoder().decodeBytes(bytes);
+    final entries = <String, Uint8List>{};
+    for (final file in archive) {
+      if (!file.isFile) continue;
+      final name = file.name;
+      // Drop stale calcChain and broken externalLinks so Excel recalculates cleanly.
+      if (name == 'xl/calcChain.xml' || name.startsWith('xl/externalLinks/')) {
+        continue;
+      }
+      final content = file.content;
+      entries[name] = content is Uint8List
+          ? Uint8List.fromList(content)
+          : Uint8List.fromList(content as List<int>);
+    }
+
+    final wbXml = utf8.decode(entries['xl/workbook.xml']!);
+    final relsXml = utf8.decode(entries['xl/_rels/workbook.xml.rels']!);
+    final ctXml = utf8.decode(entries['[Content_Types].xml']!);
+
+    final workbookDoc = XmlDocument.parse(wbXml);
+    final workbookRelsDoc = XmlDocument.parse(relsXml);
+    final contentTypesDoc = XmlDocument.parse(ctXml);
+
+    final instance = OoxmlTemplateWorkbook._(
+      rawEntries: entries,
+      workbookDoc: workbookDoc,
+      workbookRelsDoc: workbookRelsDoc,
+      contentTypesDoc: contentTypesDoc,
+    );
+    instance._stripExternalLinksAndForceRecalc();
+    return instance;
+  }
+
+  void _stripExternalLinksAndForceRecalc() {
+    // Clean [Content_Types].xml overrides for calcChain / externalLinks
+    final ctRoot = _contentTypesDoc.rootElement;
+    ctRoot.children.removeWhere((n) {
+      if (n is! XmlElement) return false;
+      final pn = n.getAttribute('PartName') ?? '';
+      return pn.contains('calcChain') || pn.contains('externalLink');
+    });
+
+    // Clean xl/_rels/workbook.xml.rels
+    final relsRoot = _workbookRelsDoc.rootElement;
+    relsRoot.children.removeWhere((n) {
+      if (n is! XmlElement) return false;
+      final tgt = n.getAttribute('Target') ?? '';
+      final typ = n.getAttribute('Type') ?? '';
+      return tgt.contains('calcChain') ||
+          tgt.contains('externalLink') ||
+          typ.contains('calcChain') ||
+          typ.contains('externalLink');
+    });
+
+    // Clean externalReferences & broken definedNames; force fullCalcOnLoad="1"
+    final wbRoot = _workbookDoc.rootElement;
+    wbRoot.children.removeWhere(
+      (n) => n is XmlElement && n.localName == 'externalReferences',
+    );
+    for (final dnParent in wbRoot.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'definedNames')
+        .toList()) {
+      dnParent.children.removeWhere((n) {
+        if (n is! XmlElement) return false;
+        final txt = n.innerText;
+        return txt.contains('[') || txt.contains('#REF!');
+      });
+      if (dnParent.children.whereType<XmlElement>().isEmpty) {
+        wbRoot.children.remove(dnParent);
+      }
+    }
+
+    var calcPr = wbRoot.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'calcPr')
+        .firstOrNull;
+    if (calcPr == null) {
+      calcPr = XmlElement(XmlName('calcPr'));
+      wbRoot.children.add(calcPr);
+    }
+    calcPr.setAttribute('fullCalcOnLoad', '1');
+  }
+
+  /// Lists all worksheet names currently registered in `xl/workbook.xml`.
+  List<String> get sheetNames {
+    final sheetsEl = _sheetsElement;
+    return sheetsEl.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'sheet')
+        .map((e) => e.getAttribute('name') ?? '')
+        .where((n) => n.isNotEmpty)
+        .toList();
+  }
+
+  XmlElement get _sheetsElement => _workbookDoc.rootElement.children
+      .whereType<XmlElement>()
+      .firstWhere((e) => e.localName == 'sheets');
+
+  Map<String, String> _relIdToTarget() {
+    final map = <String, String>{};
+    for (final rel in _workbookRelsDoc.rootElement.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'Relationship')) {
+      final id = rel.getAttribute('Id') ?? '';
+      final tgt = (rel.getAttribute('Target') ?? '').replaceFirst(RegExp(r'^/+'), '');
+      if (id.isNotEmpty && tgt.isNotEmpty) {
+        map[id] = tgt.startsWith('xl/') ? tgt : 'xl/$tgt';
+      }
+    }
+    return map;
+  }
+
+  String? _targetForSheet(String sheetName) {
+    final relMap = _relIdToTarget();
+    for (final s in _sheetsElement.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'sheet')) {
+      if (s.getAttribute('name') == sheetName) {
+        final rid = s.getAttribute('r:id') ??
+            s.getAttribute('id', namespace: nsRelDoc) ??
+            '';
+        return relMap[rid];
+      }
+    }
+    return null;
+  }
+
+  /// Opens a worksheet by exact name for surgical editing.
+  OoxmlSheetEditor sheet(String sheetName) {
+    final existing = _openSheets[sheetName];
+    if (existing != null) return existing;
+
+    final target = _targetForSheet(sheetName);
+    if (target == null || !_entries.containsKey(target)) {
+      throw StateError('Worksheet "$sheetName" not found in template workbook.');
+    }
+    final doc = XmlDocument.parse(utf8.decode(_entries[target]!));
+    final editor = OoxmlSheetEditor._(
+      name: sheetName,
+      archivePath: target,
+      doc: doc,
+    );
+    _openSheets[sheetName] = editor;
+    return editor;
+  }
+
+  /// Clones an existing worksheet (preserving 100% of its XML layout, styles,
+  /// column widths, row heights, borders, merged cells, and formulas) under a
+  /// new unique tab name and returns its editor.
+  OoxmlSheetEditor cloneSheet({
+    required String sourceSheetName,
+    required String desiredNewName,
+  }) {
+    final sourceTarget = _targetForSheet(sourceSheetName);
+    if (sourceTarget == null || !_entries.containsKey(sourceTarget)) {
+      throw StateError('Source worksheet "$sourceSheetName" not found.');
+    }
+
+    // Flush any edits made to sourceSheet before cloning
+    final sourceBytes = _openSheets.containsKey(sourceSheetName)
+        ? Uint8List.fromList(utf8.encode(_openSheets[sourceSheetName]!.toXmlString()))
+        : _entries[sourceTarget]!;
+
+    final safeName = makeUniqueSheetName(desiredNewName, sheetNames.toSet());
+
+    // Allocate next sheet file path (`xl/worksheets/sheet<N>.xml`)
+    var maxSheetNum = 0;
+    for (final key in _entries.keys) {
+      final m = RegExp(r'^xl/worksheets/sheet(\d+)\.xml$').firstMatch(key);
+      if (m != null) {
+        final n = int.parse(m.group(1)!);
+        if (n > maxSheetNum) maxSheetNum = n;
+      }
+    }
+    final nextSheetNum = maxSheetNum + 1;
+    final newRelTarget = 'worksheets/sheet$nextSheetNum.xml';
+    final newArchivePath = 'xl/$newRelTarget';
+
+    // Allocate next rId
+    var maxRId = 0;
+    for (final rel in _workbookRelsDoc.rootElement.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'Relationship')) {
+      final id = rel.getAttribute('Id') ?? '';
+      final m = RegExp(r'^rId(\d+)$').firstMatch(id);
+      if (m != null) {
+        final n = int.parse(m.group(1)!);
+        if (n > maxRId) maxRId = n;
+      }
+    }
+    final newRId = 'rId${maxRId + 1}';
+
+    // Allocate next sheetId
+    var maxSheetId = 0;
+    for (final s in _sheetsElement.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'sheet')) {
+      final sid = int.tryParse(s.getAttribute('sheetId') ?? '') ?? 0;
+      if (sid > maxSheetId) maxSheetId = sid;
+    }
+    final newSheetId = maxSheetId + 1;
+
+    // 1. Copy XML bytes & clear tabSelected so only first tab is selected
+    final clonedDoc = XmlDocument.parse(utf8.decode(sourceBytes));
+    for (final sv in clonedDoc.findAllElements('sheetView')) {
+      sv.removeAttribute('tabSelected');
+    }
+    _entries[newArchivePath] = Uint8List.fromList(
+      utf8.encode(clonedDoc.toXmlString(pretty: false)),
+    );
+
+    // 2. Register Relationship in xl/_rels/workbook.xml.rels
+    _workbookRelsDoc.rootElement.children.add(
+      XmlElement(
+        XmlName('Relationship'),
+        [
+          XmlAttribute(XmlName('Id'), newRId),
+          XmlAttribute(XmlName('Type'), nsWorksheetRel),
+          XmlAttribute(XmlName('Target'), newRelTarget),
+        ],
+      ),
+    );
+
+    // 3. Register <sheet> in xl/workbook.xml
+    _sheetsElement.children.add(
+      XmlElement(
+        XmlName('sheet'),
+        [
+          XmlAttribute(XmlName('name'), safeName),
+          XmlAttribute(XmlName('sheetId'), '$newSheetId'),
+          XmlAttribute(XmlName('id', 'r'), newRId),
+        ],
+      ),
+    );
+
+    // 4. Register Override in [Content_Types].xml
+    _contentTypesDoc.rootElement.children.add(
+      XmlElement(
+        XmlName('Override'),
+        [
+          XmlAttribute(XmlName('PartName'), '/$newArchivePath'),
+          XmlAttribute(XmlName('ContentType'), ctWorksheet),
+        ],
+      ),
+    );
+
+    final editor = OoxmlSheetEditor._(
+      name: safeName,
+      archivePath: newArchivePath,
+      doc: clonedDoc,
+    );
+    _openSheets[safeName] = editor;
+    return editor;
+  }
+
+  /// Removes a worksheet cleanly from `workbook.xml`, `workbook.xml.rels`,
+  /// `[Content_Types].xml`, and the archive map.
+  void deleteSheet(String sheetName) {
+    final target = _targetForSheet(sheetName);
+    String? ridToRemove;
+    for (final s in _sheetsElement.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'sheet')
+        .toList()) {
+      if (s.getAttribute('name') == sheetName) {
+        ridToRemove = s.getAttribute('r:id') ??
+            s.getAttribute('id', namespace: nsRelDoc);
+        _sheetsElement.children.remove(s);
+        break;
+      }
+    }
+    if (ridToRemove != null) {
+      _workbookRelsDoc.rootElement.children.removeWhere(
+        (n) => n is XmlElement && n.getAttribute('Id') == ridToRemove,
+      );
+    }
+    if (target != null) {
+      _entries.remove(target);
+      _contentTypesDoc.rootElement.children.removeWhere(
+        (n) =>
+            n is XmlElement &&
+            (n.getAttribute('PartName') ?? '') == '/$target',
+      );
+    }
+    _openSheets.remove(sheetName);
+  }
+
+  /// Creates a new hidden (default `veryHidden`) worksheet inside the workbook
+  /// — ideal for backing unlimited Excel dropdown validation lists without
+  /// hitting Excel's 255-character inline list limit.
+  OoxmlSheetEditor addHiddenSheet({
+    required String name,
+    String state = 'veryHidden',
+    String? protectionPassword,
+  }) {
+    final safeName = makeUniqueSheetName(name, sheetNames.toSet());
+
+    var maxSheetNum = 0;
+    for (final key in _entries.keys) {
+      final m = RegExp(r'^xl/worksheets/sheet(\d+)\.xml$').firstMatch(key);
+      if (m != null) {
+        final n = int.parse(m.group(1)!);
+        if (n > maxSheetNum) maxSheetNum = n;
+      }
+    }
+    final nextSheetNum = maxSheetNum + 1;
+    final newRelTarget = 'worksheets/sheet$nextSheetNum.xml';
+    final newArchivePath = 'xl/$newRelTarget';
+
+    var maxRId = 0;
+    for (final rel in _workbookRelsDoc.rootElement.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'Relationship')) {
+      final id = rel.getAttribute('Id') ?? '';
+      final m = RegExp(r'^rId(\d+)$').firstMatch(id);
+      if (m != null) {
+        final n = int.parse(m.group(1)!);
+        if (n > maxRId) maxRId = n;
+      }
+    }
+    final newRId = 'rId${maxRId + 1}';
+
+    var maxSheetId = 0;
+    for (final s in _sheetsElement.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'sheet')) {
+      final sid = int.tryParse(s.getAttribute('sheetId') ?? '') ?? 0;
+      if (sid > maxSheetId) maxSheetId = sid;
+    }
+    final newSheetId = maxSheetId + 1;
+
+    final protXml = protectionPassword != null
+        ? '<sheetProtection password="${computeExcelPasswordHash(protectionPassword)}" sheet="1" objects="1" scenarios="1"/>'
+        : '';
+    final doc = XmlDocument.parse(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+      '<worksheet xmlns="$nsMain"><sheetData/>$protXml</worksheet>',
+    );
+
+    _entries[newArchivePath] = Uint8List.fromList(
+      utf8.encode(doc.toXmlString(pretty: false)),
+    );
+
+    _workbookRelsDoc.rootElement.children.add(
+      XmlElement(
+        XmlName('Relationship'),
+        [
+          XmlAttribute(XmlName('Id'), newRId),
+          XmlAttribute(XmlName('Type'), nsWorksheetRel),
+          XmlAttribute(XmlName('Target'), newRelTarget),
+        ],
+      ),
+    );
+
+    _sheetsElement.children.add(
+      XmlElement(
+        XmlName('sheet'),
+        [
+          XmlAttribute(XmlName('name'), safeName),
+          XmlAttribute(XmlName('sheetId'), '$newSheetId'),
+          XmlAttribute(XmlName('state'), state),
+          XmlAttribute(XmlName('id', 'r'), newRId),
+        ],
+      ),
+    );
+
+    _contentTypesDoc.rootElement.children.add(
+      XmlElement(
+        XmlName('Override'),
+        [
+          XmlAttribute(XmlName('PartName'), '/$newArchivePath'),
+          XmlAttribute(XmlName('ContentType'), ctWorksheet),
+        ],
+      ),
+    );
+
+    final editor = OoxmlSheetEditor._(
+      name: safeName,
+      archivePath: newArchivePath,
+      doc: doc,
+    );
+    _openSheets[safeName] = editor;
+    return editor;
+  }
+
+  /// Computes the standard ECMA-376 16-bit XOR sheet-protection password hash
+  /// (e.g. `"12345678"` -> `"E491"`).
+  static String computeExcelPasswordHash(String password) {
+    var h = 0;
+    for (var i = password.length - 1; i >= 0; i--) {
+      h = ((h >> 14) & 1) | ((h << 1) & 0x7FFF);
+      h ^= password.codeUnitAt(i);
+    }
+    h = ((h >> 14) & 1) | ((h << 1) & 0x7FFF);
+    h ^= password.length;
+    h ^= 0xCE4B;
+    return h.toRadixString(16).toUpperCase().padLeft(4, '0');
+  }
+
+  static String _withXmlHeader(String xml) {
+    final trimmed = xml.trimLeft();
+    if (trimmed.startsWith('<?xml')) return trimmed;
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n$trimmed';
+  }
+
+  /// Encodes the patched OOXML archive into valid `.xlsx` bytes.
+  Uint8List encode() {
+    for (final editor in _openSheets.values) {
+      _entries[editor.archivePath] = Uint8List.fromList(
+        utf8.encode(_withXmlHeader(editor.toXmlString())),
+      );
+    }
+    _entries['xl/workbook.xml'] = Uint8List.fromList(
+      utf8.encode(_withXmlHeader(_workbookDoc.toXmlString(pretty: false))),
+    );
+    _entries['xl/_rels/workbook.xml.rels'] = Uint8List.fromList(
+      utf8.encode(_withXmlHeader(_workbookRelsDoc.toXmlString(pretty: false))),
+    );
+    _entries['[Content_Types].xml'] = Uint8List.fromList(
+      utf8.encode(_withXmlHeader(_contentTypesDoc.toXmlString(pretty: false))),
+    );
+
+    final outArchive = Archive();
+    for (final entry in _entries.entries) {
+      final bytes = entry.value;
+      outArchive.addFile(ArchiveFile(entry.key, bytes.length, bytes));
+    }
+    final zipped = ZipEncoder().encode(outArchive);
+    return Uint8List.fromList(zipped ?? const []);
+  }
+
+  /// Produces an Excel-safe unique worksheet tab name (<= 31 chars, no illegal
+  /// characters `:\/*?[]'`).
+  static String makeUniqueSheetName(String raw, Set<String> existing) {
+    final existingUpper = existing.map((e) => e.toUpperCase()).toSet();
+    var clean = raw
+        .replaceAll(RegExp(r"[:\\/?*\[\]']"), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (clean.isEmpty) clean = 'TEACHER';
+    if (clean.length > 31) {
+      clean = clean.substring(0, 31).trim();
+    }
+    if (!existingUpper.contains(clean.toUpperCase())) return clean;
+
+    var suffix = 2;
+    while (true) {
+      final tag = ' $suffix';
+      final maxBase = 31 - tag.length;
+      final base =
+          clean.length > maxBase ? clean.substring(0, maxBase).trim() : clean;
+      final candidate = '$base$tag';
+      if (!existingUpper.contains(candidate.toUpperCase())) {
+        return candidate;
+      }
+      suffix++;
+    }
+  }
+
+  /// Quotes a worksheet name for use in Excel formulas (`'SHEET NAME'!A1`).
+  static String quoteSheetName(String sheetName) {
+    final escaped = sheetName.replaceAll("'", "''");
+    return "'$escaped'";
+  }
+}
+
+/// Surgical XML editor for a single worksheet inside [OoxmlTemplateWorkbook].
+class OoxmlSheetEditor {
+  OoxmlSheetEditor._({
+    required this.name,
+    required this.archivePath,
+    required XmlDocument doc,
+  }) : _doc = doc;
+
+  final String name;
+  final String archivePath;
+  final XmlDocument _doc;
+
+  XmlElement get _worksheet => _doc.rootElement;
+
+  XmlElement get sheetData => _worksheet.children
+      .whereType<XmlElement>()
+      .firstWhere((e) => e.localName == 'sheetData');
+
+  /// Finds existing `<row r="rowNum">` or returns null.
+  XmlElement? findRow(int rowNum) {
+    for (final r in sheetData.children.whereType<XmlElement>()) {
+      if (r.localName == 'row' &&
+          int.tryParse(r.getAttribute('r') ?? '') == rowNum) {
+        return r;
+      }
+    }
+    return null;
+  }
+
+  /// Ensures `<row r="rowNum">` exists in exact ascending row order.
+  XmlElement ensureRow(int rowNum, {XmlElement? styleSourceRow}) {
+    final existing = findRow(rowNum);
+    if (existing != null) return existing;
+
+    final newRow = XmlElement(
+      XmlName('row'),
+      [
+        XmlAttribute(XmlName('r'), '$rowNum'),
+        if (styleSourceRow != null) ...[
+          if (styleSourceRow.getAttribute('ht') != null)
+            XmlAttribute(XmlName('ht'), styleSourceRow.getAttribute('ht')!),
+          if (styleSourceRow.getAttribute('customHeight') != null)
+            XmlAttribute(
+              XmlName('customHeight'),
+              styleSourceRow.getAttribute('customHeight')!,
+            ),
+          if (styleSourceRow.getAttribute('s') != null)
+            XmlAttribute(XmlName('s'), styleSourceRow.getAttribute('s')!),
+          if (styleSourceRow.getAttribute('customFormat') != null)
+            XmlAttribute(
+              XmlName('customFormat'),
+              styleSourceRow.getAttribute('customFormat')!,
+            ),
+        ],
+      ],
+    );
+
+    final children = sheetData.children;
+    var insertIdx = children.length;
+    for (var i = 0; i < children.length; i++) {
+      final node = children[i];
+      if (node is XmlElement && node.localName == 'row') {
+        final rn = int.tryParse(node.getAttribute('r') ?? '') ?? 0;
+        if (rn > rowNum) {
+          insertIdx = i;
+          break;
+        }
+      }
+    }
+    children.insert(insertIdx, newRow);
+    return newRow;
+  }
+
+  /// Deep-clones an existing row to serve as a visual style blueprint (retaining
+  /// exact cell styles `s="..."`, row height `ht`, borders, fills, fonts).
+  XmlElement? captureRowTemplate(int rowNum) {
+    final row = findRow(rowNum);
+    if (row == null) return null;
+    return row.copy();
+  }
+
+  /// Stamps a clean copy of [templateRow] at [targetRowNum] (preserving 100% of
+  /// cell style indices `s="..."` and row height while optionally clearing values).
+  XmlElement stampRowTemplate(
+    XmlElement templateRow,
+    int targetRowNum, {
+    bool clearValues = true,
+  }) {
+    final clone = templateRow.copy();
+    clone.setAttribute('r', '$targetRowNum');
+    for (final c in clone.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'c')) {
+      final oldRef = c.getAttribute('r') ?? '';
+      final col = OoxmlCoords.columnOf(oldRef);
+      c.setAttribute('r', '$col$targetRowNum');
+      if (clearValues) {
+        final sAttr = c.getAttribute('s');
+        c.attributes.clear();
+        c.setAttribute('r', '$col$targetRowNum');
+        if (sAttr != null) c.setAttribute('s', sAttr);
+        c.children.clear();
+      }
+    }
+
+    // Replace existing row or insert in sorted order
+    final existing = findRow(targetRowNum);
+    if (existing != null) {
+      final idx = sheetData.children.indexOf(existing);
+      sheetData.children[idx] = clone;
+      return clone;
+    }
+
+    var insertIdx = sheetData.children.length;
+    for (var i = 0; i < sheetData.children.length; i++) {
+      final node = sheetData.children[i];
+      if (node is XmlElement && node.localName == 'row') {
+        final rn = int.tryParse(node.getAttribute('r') ?? '') ?? 0;
+        if (rn > targetRowNum) {
+          insertIdx = i;
+          break;
+        }
+      }
+    }
+    sheetData.children.insert(insertIdx, clone);
+    return clone;
+  }
+
+  /// Removes all rows with row number >= [fromRow] (and <= [toRow] if given).
+  void removeRows({required int fromRow, int? toRow}) {
+    sheetData.children.removeWhere((node) {
+      if (node is! XmlElement || node.localName != 'row') return false;
+      final rn = int.tryParse(node.getAttribute('r') ?? '') ?? 0;
+      if (rn < fromRow) return false;
+      if (toRow != null && rn > toRow) return false;
+      return true;
+    });
+  }
+
+  /// Ensures cell [cellRef] (e.g. `D8`) exists in exact column order,
+  /// preserving its existing `s` style index if present.
+  XmlElement _ensureCell(String cellRef, {String? fallbackStyle}) {
+    final (col, rowNum) = OoxmlCoords.splitRef(cellRef);
+    final targetColIdx = OoxmlCoords.colToIndex(col);
+    final rowEl = ensureRow(rowNum);
+
+    for (final c in rowEl.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'c')) {
+      if (c.getAttribute('r') == cellRef) {
+        if (c.getAttribute('s') == null && fallbackStyle != null) {
+          c.setAttribute('s', fallbackStyle);
+        }
+        return c;
+      }
+    }
+
+    final newCell = XmlElement(
+      XmlName('c'),
+      [
+        XmlAttribute(XmlName('r'), cellRef),
+        if (fallbackStyle != null) XmlAttribute(XmlName('s'), fallbackStyle),
+      ],
+    );
+
+    var insertIdx = rowEl.children.length;
+    for (var i = 0; i < rowEl.children.length; i++) {
+      final node = rowEl.children[i];
+      if (node is XmlElement && node.localName == 'c') {
+        final cIdx = OoxmlCoords.colToIndex(
+          OoxmlCoords.columnOf(node.getAttribute('r') ?? ''),
+        );
+        if (cIdx > targetColIdx) {
+          insertIdx = i;
+          break;
+        }
+      }
+    }
+    rowEl.children.insert(insertIdx, newCell);
+    return newCell;
+  }
+
+  /// Writes a string value using `inlineStr` while keeping the cell's exact
+  /// template style `s="..."`.
+  void setString(String cellRef, String value, {String? fallbackStyle}) {
+    final c = _ensureCell(cellRef, fallbackStyle: fallbackStyle);
+    final style = c.getAttribute('s');
+    c.attributes.clear();
+    c.setAttribute('r', cellRef);
+    if (style != null) c.setAttribute('s', style);
+    c.setAttribute('t', 'inlineStr');
+    c.children
+      ..clear()
+      ..add(
+        XmlElement(
+          XmlName('is'),
+          const [],
+          [
+            XmlElement(
+              XmlName('t'),
+              [
+                if (value.startsWith(' ') || value.endsWith(' '))
+                  XmlAttribute(XmlName('space', 'xml'), 'preserve'),
+              ],
+              [XmlText(value)],
+            ),
+          ],
+        ),
+      );
+  }
+
+  /// Writes a numeric value (int or double) while keeping the cell's exact
+  /// template style `s="..."`.
+  void setNumber(String cellRef, num value, {String? fallbackStyle}) {
+    if (value is double && (value.isNaN || value.isInfinite)) {
+      clearCell(cellRef);
+      return;
+    }
+    final c = _ensureCell(cellRef, fallbackStyle: fallbackStyle);
+    final style = c.getAttribute('s');
+    c.attributes.clear();
+    c.setAttribute('r', cellRef);
+    if (style != null) c.setAttribute('s', style);
+    final formatted = value is int
+        ? value.toString()
+        : (value == value.roundToDouble() && value.abs() < 1e12
+            ? value.toInt().toString()
+            : value.toString());
+    c.children
+      ..clear()
+      ..add(XmlElement(XmlName('v'), const [], [XmlText(formatted)]));
+  }
+
+  /// Writes an Excel serial date (days since 1899-12-30) as a number, keeping
+  /// the cell's existing Excel date number-format style!
+  void setExcelDate(String cellRef, DateTime date, {String? fallbackStyle}) {
+    final serial = OoxmlCoords.toExcelDateSerial(date);
+    setNumber(cellRef, serial, fallbackStyle: fallbackStyle);
+  }
+
+  /// Writes an Excel formula (without leading `=`) while keeping the cell's
+  /// exact template style `s="..."`. Cached `<v>` is omitted so Excel
+  /// recalculates cleanly on load.
+  void setFormula(String cellRef, String formula, {String? fallbackStyle}) {
+    final clean = formula.startsWith('=') ? formula.substring(1) : formula;
+    final c = _ensureCell(cellRef, fallbackStyle: fallbackStyle);
+    final style = c.getAttribute('s');
+    c.attributes.clear();
+    c.setAttribute('r', cellRef);
+    if (style != null) c.setAttribute('s', style);
+    c.children
+      ..clear()
+      ..add(XmlElement(XmlName('f'), const [], [XmlText(clean)]));
+  }
+
+  /// Clears a cell's value/formula while keeping its style `s="..."`.
+  void clearCell(String cellRef) {
+    final (_, rowNum) = OoxmlCoords.splitRef(cellRef);
+    final rowEl = findRow(rowNum);
+    if (rowEl == null) return;
+    for (final c in rowEl.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'c')) {
+      if (c.getAttribute('r') == cellRef) {
+        final style = c.getAttribute('s');
+        c.attributes.clear();
+        c.setAttribute('r', cellRef);
+        if (style != null) c.setAttribute('s', style);
+        c.children.clear();
+        return;
+      }
+    }
+  }
+
+  /// Removes cached `<v>` values from formula cells in [rowNum] (or whole sheet)
+  /// so Excel refreshes formulas using the new numbers.
+  void clearFormulaCachedValues({int? rowNum}) {
+    for (final r in sheetData.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'row')) {
+      if (rowNum != null && int.tryParse(r.getAttribute('r') ?? '') != rowNum) {
+        continue;
+      }
+      for (final c in r.children
+          .whereType<XmlElement>()
+          .where((e) => e.localName == 'c')) {
+        final hasFormula = c.children
+            .whereType<XmlElement>()
+            .any((e) => e.localName == 'f');
+        if (!hasFormula) continue;
+        c.children.removeWhere(
+          (n) => n is XmlElement && n.localName == 'v',
+        );
+        if (c.getAttribute('t') == 'e' || c.getAttribute('t') == 'str') {
+          c.removeAttribute('t');
+        }
+      }
+    }
+  }
+
+  /// Replaces `<mergeCells>` in exact ECMA-376 child-element order.
+  void setMergedCells(List<String> refs) {
+    _worksheet.children.removeWhere(
+      (n) => n is XmlElement && n.localName == 'mergeCells',
+    );
+    if (refs.isEmpty) return;
+
+    final mergeParent = XmlElement(
+      XmlName('mergeCells'),
+      [XmlAttribute(XmlName('count'), '${refs.length}')],
+      refs
+          .map(
+            (ref) => XmlElement(
+              XmlName('mergeCell'),
+              [XmlAttribute(XmlName('ref'), ref)],
+            ),
+          )
+          .toList(),
+    );
+
+    // Per ECMA-376 §18.3.1.99, mergeCells goes right after sheetData/autoFilter/sortState
+    // and before phoneticPr, conditionalFormatting, dataValidations, hyperlinks,
+    // printOptions, pageMargins, pageSetup, headerFooter, drawing, extLst.
+    const afterMerge = {
+      'phoneticPr',
+      'conditionalFormatting',
+      'dataValidations',
+      'hyperlinks',
+      'printOptions',
+      'pageMargins',
+      'pageSetup',
+      'headerFooter',
+      'rowBreaks',
+      'colBreaks',
+      'customProperties',
+      'cellWatches',
+      'ignoredErrors',
+      'smartTags',
+      'drawing',
+      'legacyDrawing',
+      'legacyDrawingHF',
+      'picture',
+      'oleObjects',
+      'controls',
+      'webPublishItems',
+      'tableParts',
+      'extLst',
+    };
+    var insertIdx = _worksheet.children.length;
+    for (var i = 0; i < _worksheet.children.length; i++) {
+      final n = _worksheet.children[i];
+      if (n is XmlElement && afterMerge.contains(n.localName)) {
+        insertIdx = i;
+        break;
+      }
+    }
+    _worksheet.children.insert(insertIdx, mergeParent);
+  }
+
+  /// Updates `<dimension ref="..."/>` if present.
+  void setDimension(String ref) {
+    final dim = _worksheet.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'dimension')
+        .firstOrNull;
+    if (dim != null) {
+      dim.setAttribute('ref', ref);
+    }
+  }
+
+  /// Adds an Excel Dropdown List `<dataValidation type="list">` backed by a
+  /// formula range (e.g. `'_LISTS'!$A$2:$A$15`) without disturbing any existing
+  /// score validations on the sheet.
+  void addListDataValidation({
+    required String sqref,
+    required String formulaRange,
+    String? promptTitle,
+    String? prompt,
+    String? errorTitle,
+    String? error,
+  }) {
+    var dvParent = _worksheet.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'dataValidations')
+        .firstOrNull;
+
+    if (dvParent == null) {
+      dvParent = XmlElement(
+        XmlName('dataValidations'),
+        [XmlAttribute(XmlName('count'), '0')],
+      );
+      const afterDv = {
+        'hyperlinks',
+        'printOptions',
+        'pageMargins',
+        'pageSetup',
+        'headerFooter',
+        'rowBreaks',
+        'colBreaks',
+        'customProperties',
+        'cellWatches',
+        'ignoredErrors',
+        'smartTags',
+        'drawing',
+        'legacyDrawing',
+        'legacyDrawingHF',
+        'picture',
+        'oleObjects',
+        'controls',
+        'webPublishItems',
+        'tableParts',
+        'extLst',
+      };
+      var insertIdx = _worksheet.children.length;
+      for (var i = 0; i < _worksheet.children.length; i++) {
+        final n = _worksheet.children[i];
+        if (n is XmlElement && afterDv.contains(n.localName)) {
+          insertIdx = i;
+          break;
+        }
+      }
+      _worksheet.children.insert(insertIdx, dvParent);
+    }
+
+    final attrs = <XmlAttribute>[
+      XmlAttribute(XmlName('type'), 'list'),
+      XmlAttribute(XmlName('allowBlank'), '1'),
+      XmlAttribute(XmlName('showInputMessage'), '1'),
+      XmlAttribute(XmlName('showErrorMessage'), '1'),
+      XmlAttribute(XmlName('errorStyle'), 'stop'),
+      if (errorTitle != null) XmlAttribute(XmlName('errorTitle'), errorTitle),
+      if (error != null) XmlAttribute(XmlName('error'), error),
+      if (promptTitle != null)
+        XmlAttribute(XmlName('promptTitle'), promptTitle),
+      if (prompt != null) XmlAttribute(XmlName('prompt'), prompt),
+      XmlAttribute(XmlName('sqref'), sqref),
+    ];
+
+    dvParent.children.add(
+      XmlElement(
+        XmlName('dataValidation'),
+        attrs,
+        [
+          XmlElement(XmlName('formula1'), const [], [XmlText(formulaRange)]),
+        ],
+      ),
+    );
+
+    final count = dvParent.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'dataValidation')
+        .length;
+    dvParent.setAttribute('count', '$count');
+  }
+
+  /// Sets the sheet protection password hash (ECMA-376) on `<sheetProtection>`.
+  void setSheetProtectionPassword(String password) {
+    final hash = OoxmlTemplateWorkbook.computeExcelPasswordHash(password);
+    var prot = _worksheet.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'sheetProtection')
+        .firstOrNull;
+    if (prot != null) {
+      prot.setAttribute('password', hash);
+      prot.setAttribute('sheet', '1');
+      return;
+    }
+    prot = XmlElement(
+      XmlName('sheetProtection'),
+      [
+        XmlAttribute(XmlName('password'), hash),
+        XmlAttribute(XmlName('sheet'), '1'),
+        XmlAttribute(XmlName('objects'), '1'),
+        XmlAttribute(XmlName('scenarios'), '1'),
+      ],
+    );
+    // Insert right after sheetData / sheetCalcPr
+    var insertIdx = _worksheet.children.length;
+    for (var i = 0; i < _worksheet.children.length; i++) {
+      final n = _worksheet.children[i];
+      if (n is XmlElement &&
+          (n.localName == 'sheetData' || n.localName == 'sheetCalcPr')) {
+        insertIdx = i + 1;
+      }
+    }
+    _worksheet.children.insert(insertIdx, prot);
+  }
+
+  String toXmlString() => _doc.toXmlString(pretty: false);
+}
+
+/// Lightweight, 100% spec-compliant OOXML `.xlsx` cell reader (handles
+/// `sharedStrings`, `inlineStr`, numbers, booleans, formulas, and Excel serial
+/// dates reliably across all workbooks).
+class OoxmlWorkbookReader {
+  OoxmlWorkbookReader._({
+    required this.sheets,
+    required this.sheetOrder,
+  });
+
+  final Map<String, OoxmlSheetData> sheets;
+  final List<String> sheetOrder;
+
+  factory OoxmlWorkbookReader.fromBytes(Uint8List bytes) {
+    final archive = ZipDecoder().decodeBytes(bytes);
+    final entries = <String, Uint8List>{};
+    for (final file in archive) {
+      if (!file.isFile) continue;
+      final content = file.content;
+      entries[file.name] = content is Uint8List
+          ? content
+          : Uint8List.fromList(content as List<int>);
+    }
+
+    if (!entries.containsKey('xl/workbook.xml') ||
+        !entries.containsKey('xl/_rels/workbook.xml.rels')) {
+      throw const FormatException(
+        'Invalid .xlsx file: missing xl/workbook.xml or relationships.',
+      );
+    }
+
+    // Parse sharedStrings.xml if present
+    final sst = <String>[];
+    if (entries.containsKey('xl/sharedStrings.xml')) {
+      final sstDoc = XmlDocument.parse(
+        utf8.decode(entries['xl/sharedStrings.xml']!),
+      );
+      for (final si in sstDoc.rootElement.children
+          .whereType<XmlElement>()
+          .where((e) => e.localName == 'si')) {
+        final buf = StringBuffer();
+        for (final t in si.findAllElements('t')) {
+          buf.write(t.innerText);
+        }
+        sst.add(buf.toString());
+      }
+    }
+
+    // Parse workbook rels
+    final relsDoc = XmlDocument.parse(
+      utf8.decode(entries['xl/_rels/workbook.xml.rels']!),
+    );
+    final relMap = <String, String>{};
+    for (final rel in relsDoc.rootElement.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'Relationship')) {
+      final id = rel.getAttribute('Id') ?? '';
+      final tgt =
+          (rel.getAttribute('Target') ?? '').replaceFirst(RegExp(r'^/+'), '');
+      if (id.isNotEmpty && tgt.isNotEmpty) {
+        relMap[id] = tgt.startsWith('xl/') ? tgt : 'xl/$tgt';
+      }
+    }
+
+    final wbDoc = XmlDocument.parse(utf8.decode(entries['xl/workbook.xml']!));
+    final sheetsEl = wbDoc.rootElement.children
+        .whereType<XmlElement>()
+        .firstWhere((e) => e.localName == 'sheets');
+
+    final sheets = <String, OoxmlSheetData>{};
+    final order = <String>[];
+
+    for (final s in sheetsEl.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'sheet')) {
+      final name = s.getAttribute('name') ?? '';
+      final rid = s.getAttribute('r:id') ??
+          s.getAttribute('id', namespace: OoxmlTemplateWorkbook.nsRelDoc) ??
+          '';
+      final target = relMap[rid];
+      if (name.isEmpty || target == null || !entries.containsKey(target)) {
+        continue;
+      }
+
+      final doc = XmlDocument.parse(utf8.decode(entries[target]!));
+      final cells = <String, OoxmlReadCell>{};
+      final sd = doc.rootElement.children
+          .whereType<XmlElement>()
+          .where((e) => e.localName == 'sheetData')
+          .firstOrNull;
+      var maxRow = 0;
+      var maxCol = 0;
+
+      if (sd != null) {
+        for (final row in sd.children
+            .whereType<XmlElement>()
+            .where((e) => e.localName == 'row')) {
+          final rNum = int.tryParse(row.getAttribute('r') ?? '') ?? 0;
+          if (rNum > maxRow) maxRow = rNum;
+          for (final c in row.children
+              .whereType<XmlElement>()
+              .where((e) => e.localName == 'c')) {
+            final ref = c.getAttribute('r') ?? '';
+            if (ref.isEmpty) continue;
+            final (colStr, rowIdx) = OoxmlCoords.splitRef(ref);
+            final colIdx = OoxmlCoords.colToIndex(colStr);
+            if (colIdx > maxCol) maxCol = colIdx;
+            if (rowIdx > maxRow) maxRow = rowIdx;
+
+            final type = c.getAttribute('t') ?? '';
+            final fEl = c.children
+                .whereType<XmlElement>()
+                .where((e) => e.localName == 'f')
+                .firstOrNull;
+            final vEl = c.children
+                .whereType<XmlElement>()
+                .where((e) => e.localName == 'v')
+                .firstOrNull;
+
+            String text = '';
+            double? numeric;
+
+            if (type == 'inlineStr') {
+              final isEl = c.children
+                  .whereType<XmlElement>()
+                  .where((e) => e.localName == 'is')
+                  .firstOrNull;
+              if (isEl != null) {
+                text = isEl.findAllElements('t').map((e) => e.innerText).join();
+              }
+            } else if (type == 's') {
+              final idx = int.tryParse(vEl?.innerText ?? '');
+              if (idx != null && idx >= 0 && idx < sst.length) {
+                text = sst[idx];
+              }
+            } else if (type == 'b') {
+              text = vEl?.innerText == '1' ? 'TRUE' : 'FALSE';
+            } else if (type == 'str' || type == 'e') {
+              text = vEl?.innerText ?? '';
+            } else {
+              final raw = vEl?.innerText ?? '';
+              text = raw;
+              numeric = double.tryParse(raw);
+            }
+
+            if (text.isNotEmpty || fEl != null) {
+              cells[ref] = OoxmlReadCell(
+                ref: ref,
+                row: rowIdx,
+                colIndex: colIdx,
+                colLetter: colStr,
+                text: text,
+                numericValue: numeric,
+                formula: fEl?.innerText,
+              );
+            }
+          }
+        }
+      }
+
+      sheets[name] = OoxmlSheetData(
+        name: name,
+        cells: cells,
+        maxRow: maxRow,
+        maxCol: maxCol,
+      );
+      order.add(name);
+    }
+
+    return OoxmlWorkbookReader._(sheets: sheets, sheetOrder: order);
+  }
+}
+
+class OoxmlSheetData {
+  const OoxmlSheetData({
+    required this.name,
+    required this.cells,
+    required this.maxRow,
+    required this.maxCol,
+  });
+
+  final String name;
+  final Map<String, OoxmlReadCell> cells;
+  final int maxRow;
+  final int maxCol;
+
+  OoxmlReadCell? cell(String ref) => cells[ref];
+
+  OoxmlReadCell? cellAt(int colIndex, int row) =>
+      cells['${OoxmlCoords.indexToCol(colIndex)}$row'];
+
+  String textAt(int colIndex, int row) => (cellAt(colIndex, row)?.text ?? '').trim();
+
+  String textOf(String ref) => (cells[ref]?.text ?? '').trim();
+}
+
+class OoxmlReadCell {
+  const OoxmlReadCell({
+    required this.ref,
+    required this.row,
+    required this.colIndex,
+    required this.colLetter,
+    required this.text,
+    this.numericValue,
+    this.formula,
+  });
+
+  final String ref;
+  final int row;
+  final int colIndex; // 0-based (A=0, B=1, ...)
+  final String colLetter;
+  final String text;
+  final double? numericValue;
+  final String? formula;
+}
+
+/// Column/row coordinate & Excel serial date utilities.
+class OoxmlCoords {
+  const OoxmlCoords._();
+
+  static final DateTime _excelEpoch = DateTime.utc(1899, 12, 30);
+
+  static String indexToCol(int colIndex) {
+    var n = colIndex + 1;
+    final buf = StringBuffer();
+    while (n > 0) {
+      final rem = (n - 1) % 26;
+      buf.writeCharCode(65 + rem);
+      n = (n - 1) ~/ 26;
+    }
+    return buf.toString().split('').reversed.join();
+  }
+
+  static int colToIndex(String col) {
+    var result = 0;
+    for (var i = 0; i < col.length; i++) {
+      final code = col.codeUnitAt(i);
+      if (code >= 65 && code <= 90) {
+        result = result * 26 + (code - 64);
+      }
+    }
+    return result - 1;
+  }
+
+  static String columnOf(String cellRef) {
+    final m = RegExp(r'^([A-Z]+)').firstMatch(cellRef.toUpperCase());
+    return m?.group(1) ?? 'A';
+  }
+
+  static (String col, int row) splitRef(String cellRef) {
+    final m = RegExp(r'^([A-Z]+)(\d+)$').firstMatch(cellRef.toUpperCase());
+    if (m == null) {
+      throw FormatException('Invalid cell reference: "$cellRef"');
+    }
+    return (m.group(1)!, int.parse(m.group(2)!));
+  }
+
+  static int toExcelDateSerial(DateTime dt) {
+    final utcDay = DateTime.utc(dt.year, dt.month, dt.day);
+    return utcDay.difference(_excelEpoch).inDays;
+  }
+
+  static DateTime? fromExcelDateSerial(num serial) {
+    if (serial < 25000 || serial > 90000) return null;
+    final utc = _excelEpoch.add(Duration(days: serial.round()));
+    return DateTime(utc.year, utc.month, utc.day);
+  }
+}

@@ -10,6 +10,22 @@ import 'scoring_engine.dart';
 class AnalyticsEngine {
   const AnalyticsEngine._();
 
+  static bool isControlRoomSubmission(
+    AssessmentSubmission s,
+    List<AllocationSlot> allocations,
+  ) {
+    if (s.isControlRoom) return true;
+    if (s.allocationId != null) {
+      for (final slot in allocations) {
+        if (slot.id == s.allocationId) {
+          return slot.dutyMode == DutyMode.controlRoom ||
+              slot.positionLabel.toUpperCase().contains('CONTROL');
+        }
+      }
+    }
+    return false;
+  }
+
   static List<TeacherProfile> buildCanonicalTeachers({
     required List<StaffMember> staffRegistry,
     required List<AssessmentSubmission> submissions,
@@ -25,6 +41,9 @@ class AnalyticsEngine {
         category: s.inferCategory(),
         department: s.effectiveDepartment(),
         subjectHint: s.subjects,
+        leadershipRole: s.leadershipRole.dbValue,
+        isHod: s.isHod,
+        isHeadStaff: s.isHeadStaff,
       );
     }
 
@@ -117,15 +136,35 @@ class AnalyticsEngine {
       var overMax = 0;
       var durSum = 0;
       var durCount = 0;
+      var classCount = 0;
+      var classDurSum = 0;
+      var classDurCount = 0;
+      var ctrlCount = 0;
+      var ctrlDurSum = 0;
+      var ctrlDurCount = 0;
       for (final s in officerSubs) {
-        final comp = s.durationCompliance;
-        if (comp == DurationCompliance.underMin) underMin++;
-        if (comp == DurationCompliance.onTarget) onTarget++;
-        if (comp == DurationCompliance.overMax) overMax++;
+        final isCtrl = isControlRoomSubmission(s, allocations);
         final secs = s.effectiveDurationSeconds;
         if (secs > 0) {
           durSum += secs;
           durCount++;
+        }
+        if (isCtrl) {
+          ctrlCount++;
+          if (secs > 0) {
+            ctrlDurSum += secs;
+            ctrlDurCount++;
+          }
+        } else {
+          classCount++;
+          final comp = s.durationCompliance;
+          if (comp == DurationCompliance.underMin) underMin++;
+          if (comp == DurationCompliance.onTarget) onTarget++;
+          if (comp == DurationCompliance.overMax) overMax++;
+          if (secs > 0) {
+            classDurSum += secs;
+            classDurCount++;
+          }
         }
       }
 
@@ -146,6 +185,12 @@ class AnalyticsEngine {
         onTargetCount: onTarget,
         overMaxCount: overMax,
         averageDurationSeconds: durCount == 0 ? 0 : (durSum / durCount).round(),
+        classAssessments: classCount,
+        classAvgDurationSeconds:
+            classDurCount == 0 ? 0 : (classDurSum / classDurCount).round(),
+        controlRoomAssessments: ctrlCount,
+        controlRoomAvgDurationSeconds:
+            ctrlDurCount == 0 ? 0 : (ctrlDurSum / ctrlDurCount).round(),
       );
     }).toList();
   }
@@ -210,7 +255,13 @@ class AnalyticsEngine {
           : (b.finalAverage / 4.9);
       return sb.compareTo(sa);
     });
-    final top10Overall = allResults.take(10).toList();
+    final topCount = allResults.length <= 1
+        ? allResults.length
+        : (allResults.length <= 10 ? (allResults.length / 2).ceil() : 10);
+    final top10Overall = allResults.take(topCount).toList();
+    final topIds = top10Overall
+        .map((e) => '${e.teacher.id}__${e.teacher.category.name}')
+        .toSet();
     final lowestSorted = List<TeacherAppraisalResult>.from(allResults)
       ..sort((a, b) {
         final sa = a.teacher.category.isWeighted
@@ -221,7 +272,10 @@ class AnalyticsEngine {
             : (b.finalAverage / 4.9);
         return sa.compareTo(sb);
       });
-    final lowestOverall = lowestSorted.take(10).toList();
+    final lowestOverall = lowestSorted
+        .where((e) => !topIds.contains('${e.teacher.id}__${e.teacher.category.name}'))
+        .take(10)
+        .toList();
 
     final top5ByDepartment = <String, List<TeacherAppraisalResult>>{};
     for (final rep in deptReports) {
@@ -274,15 +328,35 @@ class AnalyticsEngine {
     var overMax = 0;
     var durSum = 0;
     var durCount = 0;
+    var classCount = 0;
+    var classDurSum = 0;
+    var classDurCount = 0;
+    var ctrlCount = 0;
+    var ctrlDurSum = 0;
+    var ctrlDurCount = 0;
     for (final s in filtered) {
-      final comp = s.durationCompliance;
-      if (comp == DurationCompliance.underMin) underMin++;
-      if (comp == DurationCompliance.onTarget) onTarget++;
-      if (comp == DurationCompliance.overMax) overMax++;
+      final isCtrl = isControlRoomSubmission(s, allocations);
       final secs = s.effectiveDurationSeconds;
       if (secs > 0) {
         durSum += secs;
         durCount++;
+      }
+      if (isCtrl) {
+        ctrlCount++;
+        if (secs > 0) {
+          ctrlDurSum += secs;
+          ctrlDurCount++;
+        }
+      } else {
+        classCount++;
+        final comp = s.durationCompliance;
+        if (comp == DurationCompliance.underMin) underMin++;
+        if (comp == DurationCompliance.onTarget) onTarget++;
+        if (comp == DurationCompliance.overMax) overMax++;
+        if (secs > 0) {
+          classDurSum += secs;
+          classDurCount++;
+        }
       }
     }
 
@@ -301,6 +375,12 @@ class AnalyticsEngine {
       onTargetCount: onTarget,
       overMaxCount: overMax,
       averageDurationSeconds: durCount == 0 ? 0 : (durSum / durCount).round(),
+      classAssessmentsCount: classCount,
+      classAverageDurationSeconds:
+          classDurCount == 0 ? 0 : (classDurSum / classDurCount).round(),
+      controlRoomAssessmentsCount: ctrlCount,
+      controlRoomAverageDurationSeconds:
+          ctrlDurCount == 0 ? 0 : (ctrlDurSum / ctrlDurCount).round(),
     );
   }
 
@@ -347,13 +427,25 @@ class AnalyticsEngine {
     final lowest = List<TeacherAppraisalResult>.from(myResults)
       ..sort((a, b) => normScore(a).compareTo(normScore(b)));
 
+    final topCount = highest.length <= 1
+        ? highest.length
+        : (highest.length <= 5 ? (highest.length / 2).ceil() : 5);
+    final top5Highest = highest.take(topCount).toList();
+    final topIds = top5Highest
+        .map((e) => '${e.teacher.id}__${e.teacher.category.name}')
+        .toSet();
+    final top4Lowest = lowest
+        .where((e) => !topIds.contains('${e.teacher.id}__${e.teacher.category.name}'))
+        .take(4)
+        .toList();
+
     return OfficerPersonalAnalytics(
       completedToday: completedToday,
       completedThisWeek: completedThisWeek,
       completedTotal: mySubmissions.length,
       offlineDraftsCount: offlineDraftsCount,
-      top5Highest: highest.take(5).toList(),
-      top4Lowest: lowest.take(4).toList(),
+      top5Highest: top5Highest,
+      top4Lowest: top4Lowest,
       recentAssessments: mySubmissions.take(12).toList(),
     );
   }

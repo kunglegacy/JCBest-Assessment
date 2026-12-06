@@ -7,12 +7,39 @@ import '../state/appraisal_store.dart';
 import '../theme/glass_theme.dart';
 import '../widgets/glass_widgets.dart';
 
+enum _OfficerTimeFilter {
+  allTerm,
+  today,
+  thisWeek,
+  twoWeeks,
+  thisMonth,
+  custom,
+}
+
+extension _OfficerTimeFilterX on _OfficerTimeFilter {
+  String get label {
+    switch (this) {
+      case _OfficerTimeFilter.allTerm:
+        return 'All Term';
+      case _OfficerTimeFilter.today:
+        return 'Today';
+      case _OfficerTimeFilter.thisWeek:
+        return 'This Week';
+      case _OfficerTimeFilter.twoWeeks:
+        return '2 Weeks';
+      case _OfficerTimeFilter.thisMonth:
+        return 'This Month';
+      case _OfficerTimeFilter.custom:
+        return 'Custom';
+    }
+  }
+}
+
 /// Admin Panel -> Officers:
-/// - Manage Auth Users / Directorate Officers (Add, Edit Name/Role/Duty/Status, Delete).
-/// - Regular users cannot edit their own name; ONLY Admin edits names here.
-/// - Tap any Officer -> view daily/term assessment completion (e.g. `3/5`) and exact
-///   time duration per teacher (`MM:SS` + 15-30m compliance).
-/// - Tap any assessment row -> inspect all 10 parameter scores for that teacher.
+/// - Manage Auth Users / Directorate Officers (Add, Edit Name/Role/Status, Delete from Auth & DB).
+/// - Time Filters (`Today`, `This Week`, `2 Weeks`, `This Month`, `All Term`, `Custom`)
+///   for both the general officers list AND when tapping a specific officer.
+/// - No Duty Mode or Phone fields.
 class AdminOfficersScreen extends StatefulWidget {
   const AdminOfficersScreen({super.key, required this.store});
 
@@ -24,12 +51,54 @@ class AdminOfficersScreen extends StatefulWidget {
 
 class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
+  _OfficerTimeFilter _timeFilter = _OfficerTimeFilter.today;
+  DateTime _customStart = DateGuardrail.dateOnly(
+    DateTime.now().subtract(const Duration(days: 7)),
+  );
+  DateTime _customEnd = DateGuardrail.dateOnly(DateTime.now());
   bool _busy = false;
 
   @override
   void dispose() {
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  ({DateTime? specificDay, DateTime? startDate, DateTime? endDate})
+      _rangeForFilter(
+    _OfficerTimeFilter filter,
+    DateTime customStart,
+    DateTime customEnd,
+  ) {
+    final today = DateGuardrail.dateOnly(DateTime.now());
+    switch (filter) {
+      case _OfficerTimeFilter.allTerm:
+        return (specificDay: null, startDate: null, endDate: null);
+      case _OfficerTimeFilter.today:
+        return (specificDay: today, startDate: null, endDate: null);
+      case _OfficerTimeFilter.thisWeek:
+        final weekStart =
+            today.subtract(Duration(days: today.weekday - DateTime.monday));
+        return (specificDay: null, startDate: weekStart, endDate: today);
+      case _OfficerTimeFilter.twoWeeks:
+        return (
+          specificDay: null,
+          startDate: today.subtract(const Duration(days: 13)),
+          endDate: today,
+        );
+      case _OfficerTimeFilter.thisMonth:
+        return (
+          specificDay: null,
+          startDate: DateTime(today.year, today.month, 1),
+          endDate: today,
+        );
+      case _OfficerTimeFilter.custom:
+        return (
+          specificDay: null,
+          startDate: customStart,
+          endDate: customEnd,
+        );
+    }
   }
 
   @override
@@ -42,9 +111,12 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
           p.email.toLowerCase().contains(query);
     }).toList();
 
-    final today = DateGuardrail.dateOnly(DateTime.now());
-    final todayActivities = store.computeOfficerActivity(specificDay: today);
-    final termActivities = store.computeOfficerActivity();
+    final range = _rangeForFilter(_timeFilter, _customStart, _customEnd);
+    final activities = store.computeOfficerActivity(
+      specificDay: range.specificDay,
+      startDate: range.startDate,
+      endDate: range.endDate,
+    );
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 110),
@@ -54,6 +126,7 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
           tintAlpha: 0.11,
           borderColor: GlassPalette.violet.withValues(alpha: 0.30),
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -87,6 +160,79 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                 prefixIcon: Icons.search_rounded,
                 onChanged: (_) => setState(() {}),
               ),
+              const SizedBox(height: 10),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: _OfficerTimeFilter.values.map((f) {
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: GlassPill(
+                        label: f.label,
+                        color: GlassPalette.cyan,
+                        selected: _timeFilter == f,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        fontSize: 11,
+                        onTap: () => setState(() => _timeFilter = f),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+              if (_timeFilter == _OfficerTimeFilter.custom) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    GlassPill(
+                      label:
+                          'From: ${_customStart.toIso8601String().split('T').first}',
+                      icon: Icons.date_range_rounded,
+                      color: GlassPalette.cyan,
+                      selected: true,
+                      fontSize: 11,
+                      onTap: () async {
+                        final p = await showDatePicker(
+                          context: context,
+                          initialDate: _customStart,
+                          firstDate: DateTime(2024),
+                          lastDate: DateTime(2032),
+                        );
+                        if (p != null) {
+                          setState(
+                            () => _customStart = DateGuardrail.dateOnly(p),
+                          );
+                        }
+                      },
+                    ),
+                    GlassPill(
+                      label:
+                          'To: ${_customEnd.toIso8601String().split('T').first}',
+                      icon: Icons.date_range_rounded,
+                      color: GlassPalette.violet,
+                      selected: true,
+                      fontSize: 11,
+                      onTap: () async {
+                        final p = await showDatePicker(
+                          context: context,
+                          initialDate: _customEnd,
+                          firstDate: DateTime(2024),
+                          lastDate: DateTime(2032),
+                        );
+                        if (p != null) {
+                          setState(
+                            () => _customEnd = DateGuardrail.dateOnly(p),
+                          );
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
@@ -104,22 +250,22 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
             final isProtected = user.id == store.currentUser?.id || user.isOwner;
             final statusColor =
                 user.isSuspended ? GlassPalette.rose : GlassPalette.emerald;
-            final todayAct = todayActivities.cast<OfficerActivitySummary?>().firstWhere(
-                  (a) => a?.officer.id == user.id,
-                  orElse: () => null,
-                );
-            final termAct = termActivities.cast<OfficerActivitySummary?>().firstWhere(
+            final act = activities.cast<OfficerActivitySummary?>().firstWhere(
                   (a) => a?.officer.id == user.id,
                   orElse: () => null,
                 );
 
-            final todayRatio = todayAct == null
+            final ratioStr = act == null
                 ? '0/0'
-                : '${todayAct.completedAssessments}/${todayAct.allocatedCodes}';
-            final termAvgSecs = termAct?.averageDurationSeconds ?? 0;
-            final termAvgStr = termAvgSecs == 0
+                : '${act.completedAssessments}/${act.allocatedCodes}';
+            final classAvgSecs = act?.classAvgDurationSeconds ?? 0;
+            final classAvgStr = (act?.classAssessments ?? 0) == 0 || classAvgSecs == 0
                 ? '—'
-                : '${termAvgSecs ~/ 60}m ${(termAvgSecs % 60).toString().padLeft(2, '0')}s';
+                : '${classAvgSecs ~/ 60}m ${(classAvgSecs % 60).toString().padLeft(2, '0')}s';
+            final ctrlAvgSecs = act?.controlRoomAvgDurationSeconds ?? 0;
+            final ctrlAvgStr = ctrlAvgSecs == 0
+                ? '—'
+                : '${ctrlAvgSecs ~/ 60}m ${(ctrlAvgSecs % 60).toString().padLeft(2, '0')}s';
 
             return GlassCard(
               margin: const EdgeInsets.only(bottom: 10),
@@ -176,25 +322,27 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                             : GlassPalette.cyan,
                         fontSize: 10.5,
                       ),
-                      GlassPill(
-                        label: user.dutyMode.label,
-                        color: GlassPalette.violet,
-                        fontSize: 10.5,
-                      ),
                       if (!user.isAdmin) ...[
                         GlassPill(
-                          label: 'Today: $todayRatio',
-                          icon: Icons.today_rounded,
+                          label: '${_timeFilter.label}: $ratioStr',
+                          icon: Icons.fact_check_rounded,
                           color: GlassPalette.emerald,
                           selected: true,
                           fontSize: 10.5,
                         ),
                         GlassPill(
-                          label: 'Avg Time: $termAvgStr',
-                          icon: Icons.timer_outlined,
+                          label: 'Class Avg: $classAvgStr',
+                          icon: Icons.class_rounded,
                           color: GlassPalette.cyan,
                           fontSize: 10.5,
                         ),
+                        if ((act?.controlRoomAssessments ?? 0) > 0)
+                          GlassPill(
+                            label: 'Ctrl Room Avg: $ctrlAvgStr',
+                            icon: Icons.videocam_rounded,
+                            color: GlassPalette.violet,
+                            fontSize: 10.5,
+                          ),
                       ],
                     ],
                   ),
@@ -260,18 +408,18 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
     );
   }
 
-  /// Opens the Officer Compliance & Daily Assessment Sheet:
-  /// - Shows completion ratio e.g. `3/5` for selected day / all days
-  /// - Shows exact time taken for each assessed teacher (`MM:SS` + 15-30m flag)
-  /// - Clicking any assessment opens the 10-Parameter Scores Breakdown!
+  /// Opens the Officer Assessment Sheet with its own time-period filters
+  /// (`Today`, `This Week`, `2 Weeks`, `This Month`, `All Term`, `Custom`).
   Future<void> _openOfficerMonitorSheet(
     BuildContext context,
     UserProfile officer,
   ) async {
     final store = widget.store;
     final officerUpper = officer.fullName.trim().toUpperCase();
-    var selectedDate = DateGuardrail.dateOnly(DateTime.now());
-    var allTermMode = false;
+    var sheetFilter = _timeFilter;
+    var sheetStart = _customStart;
+    var sheetEnd = _customEnd;
+    var showNotAssessed = false;
 
     await showModalBottomSheet<void>(
       context: context,
@@ -282,23 +430,30 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
           bool matchesOfficer(String oid, String oname) =>
               oid == officer.id || oname.trim().toUpperCase() == officerUpper;
 
+          final range = _rangeForFilter(sheetFilter, sheetStart, sheetEnd);
+          bool matchesDate(DateTime dt) {
+            final d = DateGuardrail.dateOnly(dt);
+            if (range.specificDay != null && d != range.specificDay) {
+              return false;
+            }
+            if (range.startDate != null && d.isBefore(range.startDate!)) {
+              return false;
+            }
+            if (range.endDate != null && d.isAfter(range.endDate!)) {
+              return false;
+            }
+            return true;
+          }
+
           final officerSubs = store.submissions
               .where((s) => matchesOfficer(s.officerId, s.officerName))
-              .where(
-                (s) =>
-                    allTermMode ||
-                    DateGuardrail.dateOnly(s.date) == selectedDate,
-              )
+              .where((s) => matchesDate(s.date))
               .toList()
             ..sort((a, b) => b.date.compareTo(a.date));
 
           final officerAllocs = store.allocations
               .where((a) => matchesOfficer(a.officerId ?? '', a.officerName))
-              .where(
-                (a) =>
-                    allTermMode ||
-                    DateGuardrail.dateOnly(a.scheduledDate) == selectedDate,
-              )
+              .where((a) => matchesDate(a.scheduledDate))
               .toList();
 
           final allocatedCount = officerAllocs.fold<int>(
@@ -306,7 +461,32 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
             (sum, s) => sum + s.staffCodes.length,
           );
           final submittedCount = officerSubs.length;
-          final dateLabel = selectedDate.toIso8601String().split('T').first;
+
+          final notAssessedItems =
+              <({AllocationSlot slot, String code, StaffMember? staff})>[];
+          for (final slot in officerAllocs) {
+            for (final rawCode in slot.staffCodes) {
+              final codeUpper = rawCode.trim().toUpperCase();
+              final done = officerSubs.any((s) {
+                final subCode = s.teacherCode.trim().toUpperCase();
+                if (subCode != codeUpper) return false;
+                if (s.allocationId != null && s.allocationId == slot.id) {
+                  return true;
+                }
+                return s.weekNumber == slot.weekNumber &&
+                    s.dayOfWeek.trim().toLowerCase() ==
+                        slot.dayOfWeek.trim().toLowerCase();
+              });
+              if (!done) {
+                final matched = store.staffRegistry
+                    .where((st) => st.staffCode.trim().toUpperCase() == codeUpper)
+                    .firstOrNull;
+                notAssessedItems.add(
+                  (slot: slot, code: codeUpper, staff: matched),
+                );
+              }
+            }
+          }
 
           return DraggableScrollableSheet(
             initialChildSize: 0.85,
@@ -334,7 +514,7 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                               ),
                             ),
                             Text(
-                              '${officer.dutyMode.label} • Completed $submittedCount/$allocatedCount',
+                              'Completed $submittedCount/$allocatedCount (${sheetFilter.label})',
                               style: const TextStyle(
                                 fontSize: 12,
                                 color: GlassPalette.cyan,
@@ -344,49 +524,199 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                           ],
                         ),
                       ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: _OfficerTimeFilter.values.map((f) {
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: GlassPill(
+                            label: f.label,
+                            color: GlassPalette.cyan,
+                            selected: sheetFilter == f,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            fontSize: 11,
+                            onTap: () => setModalState(() => sheetFilter = f),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                  if (sheetFilter == _OfficerTimeFilter.custom) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        GlassPill(
+                          label:
+                              'From: ${sheetStart.toIso8601String().split('T').first}',
+                          icon: Icons.date_range_rounded,
+                          color: GlassPalette.cyan,
+                          selected: true,
+                          fontSize: 11,
+                          onTap: () async {
+                            final p = await showDatePicker(
+                              context: ctx,
+                              initialDate: sheetStart,
+                              firstDate: DateTime(2024),
+                              lastDate: DateTime(2032),
+                            );
+                            if (p != null) {
+                              setModalState(
+                                () => sheetStart = DateGuardrail.dateOnly(p),
+                              );
+                            }
+                          },
+                        ),
+                        GlassPill(
+                          label:
+                              'To: ${sheetEnd.toIso8601String().split('T').first}',
+                          icon: Icons.date_range_rounded,
+                          color: GlassPalette.violet,
+                          selected: true,
+                          fontSize: 11,
+                          onTap: () async {
+                            final p = await showDatePicker(
+                              context: ctx,
+                              initialDate: sheetEnd,
+                              firstDate: DateTime(2024),
+                              lastDate: DateTime(2032),
+                            );
+                            if (p != null) {
+                              setModalState(
+                                () => sheetEnd = DateGuardrail.dateOnly(p),
+                              );
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
                       GlassPill(
-                        label: allTermMode ? 'All Term' : dateLabel,
-                        icon: Icons.calendar_today_rounded,
-                        color: GlassPalette.violet,
-                        selected: true,
-                        fontSize: 11,
-                        onTap: () async {
-                          final picked = await showDatePicker(
-                            context: ctx,
-                            initialDate: selectedDate,
-                            firstDate: DateTime(2024),
-                            lastDate: DateTime(2032),
-                          );
-                          if (picked != null) {
-                            setModalState(() {
-                              allTermMode = false;
-                              selectedDate = DateGuardrail.dateOnly(picked);
-                            });
-                          }
-                        },
+                        label: 'Assessed (${officerSubs.length})',
+                        icon: Icons.check_circle_outline_rounded,
+                        color: GlassPalette.emerald,
+                        selected: !showNotAssessed,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        fontSize: 11.5,
+                        onTap: () => setModalState(() => showNotAssessed = false),
                       ),
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 8),
                       GlassPill(
-                        label: allTermMode ? 'Today' : 'All',
-                        color: GlassPalette.cyan,
-                        selected: allTermMode,
-                        fontSize: 11,
-                        onTap: () => setModalState(() {
-                          allTermMode = !allTermMode;
-                          if (!allTermMode) {
-                            selectedDate = DateGuardrail.dateOnly(DateTime.now());
-                          }
-                        }),
+                        label: 'Not Assessed (${notAssessedItems.length})',
+                        icon: Icons.pending_actions_rounded,
+                        color: GlassPalette.rose,
+                        selected: showNotAssessed,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        fontSize: 11.5,
+                        onTap: () => setModalState(() => showNotAssessed = true),
                       ),
                     ],
                   ),
                   const SizedBox(height: 12),
 
                   Expanded(
-                    child: officerSubs.isEmpty
+                    child: showNotAssessed
+                        ? (notAssessedItems.isEmpty
+                            ? Center(
+                                child: Text(
+                                  'All allocated codes assessed for ${sheetFilter.label}.',
+                                  style: const TextStyle(
+                                    color: GlassPalette.emerald,
+                                  ),
+                                ),
+                              )
+                            : ListView.builder(
+                                controller: scrollCtrl,
+                                itemCount: notAssessedItems.length,
+                                itemBuilder: (_, idx) {
+                                  final item = notAssessedItems[idx];
+                                  return GlassCard(
+                                    margin: const EdgeInsets.only(bottom: 8),
+                                    tintColor: GlassPalette.rose,
+                                    tintAlpha: 0.08,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 10,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 4,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                            color: GlassPalette.rose
+                                                .withValues(alpha: 0.18),
+                                          ),
+                                          child: Text(
+                                            item.code,
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w800,
+                                              color: GlassPalette.rose,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                item.staff?.name ??
+                                                    'Code ${item.code}',
+                                                style: const TextStyle(
+                                                  fontSize: 13.5,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: Colors.white,
+                                                ),
+                                              ),
+                                              Text(
+                                                '${item.staff?.effectiveDepartment() ?? item.slot.category.label} • Wk ${item.slot.weekNumber} ${item.slot.dayOfWeek}',
+                                                style: const TextStyle(
+                                                  fontSize: 11,
+                                                  color: GlassPalette.textMuted,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const GlassPill(
+                                          label: 'Pending',
+                                          color: GlassPalette.rose,
+                                          selected: true,
+                                          fontSize: 10.5,
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ))
+                        : (officerSubs.isEmpty
                         ? Center(
                             child: Text(
-                              'No submitted assessments for ${allTermMode ? 'this term' : dateLabel}.',
+                              'No submitted assessments for ${sheetFilter.label}.',
                               style: const TextStyle(color: GlassPalette.textMuted),
                             ),
                           )
@@ -468,7 +798,7 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                                               ),
                                               const SizedBox(width: 4),
                                               Text(
-                                                '${sub.formattedDuration} (${comp.label})',
+                                                sub.formattedDuration,
                                                 style: TextStyle(
                                                   fontSize: 11.5,
                                                   fontWeight: FontWeight.w800,
@@ -496,20 +826,13 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                                                 : GlassPalette.emerald,
                                           ),
                                         ),
-                                        const Text(
-                                          '10 Params ↗',
-                                          style: TextStyle(
-                                            fontSize: 10,
-                                            color: GlassPalette.cyan,
-                                          ),
-                                        ),
                                       ],
                                     ),
                                   ],
                                 ),
                               );
                             },
-                          ),
+                          )),
                   ),
                 ],
               ),
@@ -520,7 +843,6 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
     );
   }
 
-  /// Opens the full 10-Parameter Score Breakdown for an officer's assessment.
   Future<void> _openTenParameterSheet(
     BuildContext context,
     AssessmentSubmission sub,
@@ -670,7 +992,6 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
     final emailCtrl = TextEditingController();
     final passCtrl = TextEditingController();
     var role = UserRole.directorate;
-    var duty = DutyMode.classAssessment;
     String? errorMsg;
 
     await showDialog<void>(
@@ -727,26 +1048,6 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                       if (v != null) setDlgState(() => role = v);
                     },
                   ),
-                  const SizedBox(height: 10),
-                  DropdownButtonFormField<DutyMode>(
-                    initialValue: duty,
-                    dropdownColor: GlassPalette.bgMid,
-                    style: const TextStyle(color: Colors.white),
-                    decoration: const InputDecoration(labelText: 'Duty Mode'),
-                    items: const [
-                      DropdownMenuItem(
-                        value: DutyMode.controlRoom,
-                        child: Text('Control Room (7–8/day)'),
-                      ),
-                      DropdownMenuItem(
-                        value: DutyMode.classAssessment,
-                        child: Text('Class Assessment (5–6/day)'),
-                      ),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) setDlgState(() => duty = v);
-                    },
-                  ),
                   if (errorMsg != null) ...[
                     const SizedBox(height: 10),
                     Text(
@@ -777,13 +1078,25 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                       final name = nameCtrl.text.trim();
                       final email = emailCtrl.text.trim();
                       final pass = passCtrl.text;
-                      if (name.isEmpty || !email.contains('@') || pass.length < 6) {
+                      if (name.isEmpty ||
+                          !email.contains('@') ||
+                          pass.length < 6) {
                         setDlgState(() {
                           errorMsg =
                               'Enter valid name, email, and 6+ char password.';
                         });
                         return;
                       }
+                      final confirmed = await showGlassConfirmDialog(
+                        ctx,
+                        title: 'Confirm Create User',
+                        message:
+                            'Create ${role.label} account for $name ($email)?',
+                        confirmLabel: 'Create User',
+                        confirmColor: GlassPalette.cyan,
+                        icon: Icons.person_add_alt_1_rounded,
+                      );
+                      if (!confirmed || !ctx.mounted) return;
                       setState(() => _busy = true);
                       try {
                         await widget.store.createUser(
@@ -791,11 +1104,18 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                           email: email,
                           password: pass,
                           role: role,
-                          dutyMode: duty,
+                          dutyMode: DutyMode.classAssessment,
                         );
                         if (ctx.mounted) Navigator.of(ctx).pop();
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('Successful: Created $name.'),
+                            ),
+                          );
+                        }
                       } catch (e) {
-                        setDlgState(() => errorMsg = e.toString());
+                        setDlgState(() => errorMsg = 'Failed: $e');
                       } finally {
                         if (mounted) setState(() => _busy = false);
                       }
@@ -813,9 +1133,7 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
     UserProfile user,
   ) async {
     final nameCtrl = TextEditingController(text: user.fullName);
-    final phoneCtrl = TextEditingController(text: user.phone);
     var role = user.role;
-    var duty = user.dutyMode;
     var status = user.status;
     var saving = false;
 
@@ -840,13 +1158,6 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                     prefixIcon: Icons.person_outline_rounded,
                   ),
                   const SizedBox(height: 10),
-                  GlassTextField(
-                    controller: phoneCtrl,
-                    hint: 'Phone',
-                    prefixIcon: Icons.phone_outlined,
-                    keyboardType: TextInputType.phone,
-                  ),
-                  const SizedBox(height: 10),
                   if (!user.isOwner) ...[
                     DropdownButtonFormField<UserRole>(
                       initialValue: role == UserRole.superAdmin
@@ -869,28 +1180,6 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                         if (v != null) setDlgState(() => role = v);
                       },
                     ),
-                    const SizedBox(height: 10),
-                  ],
-                  DropdownButtonFormField<DutyMode>(
-                    initialValue: duty,
-                    dropdownColor: GlassPalette.bgMid,
-                    style: const TextStyle(color: Colors.white),
-                    decoration: const InputDecoration(labelText: 'Duty Mode'),
-                    items: const [
-                      DropdownMenuItem(
-                        value: DutyMode.controlRoom,
-                        child: Text('Control Room'),
-                      ),
-                      DropdownMenuItem(
-                        value: DutyMode.classAssessment,
-                        child: Text('Class Assessment'),
-                      ),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) setDlgState(() => duty = v);
-                    },
-                  ),
-                  if (!user.isOwner) ...[
                     const SizedBox(height: 6),
                     SwitchListTile.adaptive(
                       contentPadding: EdgeInsets.zero,
@@ -905,6 +1194,63 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                       }),
                     ),
                   ],
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: GlassPalette.amber,
+                        side: BorderSide(
+                          color: GlassPalette.amber.withValues(alpha: 0.55),
+                        ),
+                      ),
+                      onPressed: saving
+                          ? null
+                          : () async {
+                              final ok = await showGlassConfirmDialog(
+                                ctx,
+                                title: 'Reset Password to 12345678?',
+                                message:
+                                    'Reset ${user.fullName}\'s login password to default "12345678"? They will need to sign in with 12345678 afterwards.',
+                                confirmLabel: 'Reset Password',
+                                confirmColor: GlassPalette.amber,
+                                icon: Icons.lock_reset_rounded,
+                              );
+                              if (!ok || !ctx.mounted) return;
+                              setDlgState(() => saving = true);
+                              try {
+                                await widget.store
+                                    .resetUserPasswordToDefault(user);
+                                if (ctx.mounted) {
+                                  setDlgState(() => saving = false);
+                                }
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'Successful: Password for ${user.fullName} reset to 12345678.',
+                                      ),
+                                    ),
+                                  );
+                                }
+                              } catch (e) {
+                                if (ctx.mounted) {
+                                  setDlgState(() => saving = false);
+                                }
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text('Failed: $e')),
+                                  );
+                                }
+                              }
+                            },
+                      icon: const Icon(Icons.lock_reset_rounded, size: 18),
+                      label: const Text(
+                        'Reset Password (12345678)',
+                        style: TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -923,22 +1269,41 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                   ? null
                   : () async {
                       if (nameCtrl.text.trim().isEmpty) return;
+                      final confirmed = await showGlassConfirmDialog(
+                        ctx,
+                        title: 'Confirm Update User',
+                        message:
+                            'Save profile updates for ${nameCtrl.text.trim()} (${role.label})?',
+                        confirmLabel: 'Save Changes',
+                        confirmColor: GlassPalette.cyan,
+                        icon: Icons.manage_accounts_rounded,
+                      );
+                      if (!confirmed || !ctx.mounted) return;
                       setDlgState(() => saving = true);
                       try {
                         await widget.store.updateUserByAdmin(
                           userId: user.id,
                           fullName: nameCtrl.text.trim(),
                           role: role,
-                          dutyMode: duty,
+                          dutyMode: user.dutyMode,
                           status: status,
-                          phone: phoneCtrl.text.trim(),
+                          phone: '',
                         );
                         if (ctx.mounted) Navigator.of(ctx).pop();
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                'Successful: Updated ${nameCtrl.text.trim()}.',
+                              ),
+                            ),
+                          );
+                        }
                       } catch (e) {
                         setDlgState(() => saving = false);
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('Update failed: $e')),
+                            SnackBar(content: Text('Failed: $e')),
                           );
                         }
                       }
@@ -952,9 +1317,29 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
   }
 
   Future<void> _toggleStatus(UserProfile user) async {
+    final actionVerb = user.isActive ? 'Suspend' : 'Activate';
+    final confirmed = await showGlassConfirmDialog(
+      context,
+      title: '$actionVerb User?',
+      message:
+          'Are you sure you want to ${actionVerb.toLowerCase()} ${user.fullName}?',
+      confirmLabel: actionVerb,
+      confirmColor: user.isActive ? GlassPalette.amber : GlassPalette.emerald,
+      icon: user.isActive ? Icons.pause_circle_rounded : Icons.play_circle_rounded,
+    );
+    if (!confirmed || !mounted) return;
     setState(() => _busy = true);
     try {
       await widget.store.toggleUserStatus(user);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Successful: ${user.fullName} ${user.isActive ? 'suspended' : 'activated'}.',
+            ),
+          ),
+        );
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -972,11 +1357,11 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
       builder: (ctx) => AlertDialog(
         backgroundColor: GlassPalette.bgMid,
         title: const Text(
-          'Remove User?',
+          'Delete Directorate Member?',
           style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
         ),
         content: Text(
-          'Remove ${user.fullName} from the Appraisal portal?',
+          'Are you sure you want to permanently remove ${user.fullName} from Auth and all school access?',
           style: const TextStyle(color: GlassPalette.textSecondary),
         ),
         actions: [
@@ -990,7 +1375,7 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
               foregroundColor: Colors.white,
             ),
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Remove'),
+            child: const Text('Delete'),
           ),
         ],
       ),
@@ -999,6 +1384,17 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
       setState(() => _busy = true);
       try {
         await widget.store.deleteUser(user);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Successful: Deleted ${user.fullName}.')),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Failed: $e')),
+          );
+        }
       } finally {
         if (mounted) setState(() => _busy = false);
       }

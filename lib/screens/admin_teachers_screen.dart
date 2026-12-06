@@ -43,7 +43,7 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
           s.staffGroup.toLowerCase().contains(query) ||
           s.department.toLowerCase().contains(query);
     }).toList()
-      ..sort((a, b) => a.name.compareTo(b.name));
+      ..sort((a, b) => compareStaffCodesNaturally(a.staffCode, b.staffCode));
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 110),
@@ -183,14 +183,24 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                         Text(
                           [
                             staff.effectiveDepartment(),
+                            if (staff.leadershipRole !=
+                                TeacherLeadershipRole.none)
+                              staff.isHod
+                                  ? 'HOD (${staff.effectiveDepartment()}) • Head Staff'
+                                  : '${staff.leadershipRole.shortLabel} • Head Staff',
                             if (staff.assignedLocation.isNotEmpty)
                               staff.assignedLocation,
                           ].join(' • '),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 11,
-                            color: GlassPalette.textMuted,
+                            color: staff.isHeadStaff
+                                ? GlassPalette.amber
+                                : GlassPalette.textMuted,
+                            fontWeight: staff.isHeadStaff
+                                ? FontWeight.w600
+                                : FontWeight.w400,
                           ),
                         ),
                       ],
@@ -255,6 +265,15 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                     ),
                     onPressed: () => _openStaffEditor(context, staff),
                   ),
+                  IconButton(
+                    tooltip: 'Delete Teacher',
+                    icon: const Icon(
+                      Icons.delete_outline_rounded,
+                      size: 18,
+                      color: GlassPalette.rose,
+                    ),
+                    onPressed: () => _confirmDeleteStaff(context, staff),
+                  ),
                 ],
               ),
             );
@@ -277,6 +296,9 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
       category: category,
       department: staff.effectiveDepartment(),
       subjectHint: staff.subjects,
+      leadershipRole: staff.leadershipRole.dbValue,
+      isHod: staff.isHod,
+      isHeadStaff: staff.isHeadStaff,
     );
     final normalizedSubs = subs
         .map(
@@ -657,6 +679,56 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
     );
   }
 
+  Future<void> _confirmDeleteStaff(
+    BuildContext context,
+    StaffMember staff,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: GlassPalette.bgMid,
+        title: const Text(
+          'Delete Teacher?',
+          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+        ),
+        content: Text(
+          'Are you sure you want to delete ${staff.name} (${staff.staffCode})?',
+          style: const TextStyle(color: GlassPalette.textSecondary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: GlassPalette.rose,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      try {
+        await widget.store.deleteStaffMember(staff);
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Successful: Deleted ${staff.name}.')),
+          );
+        }
+      } catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Failed: $e')),
+          );
+        }
+      }
+    }
+  }
+
   Future<void> _openStaffEditor(
     BuildContext context,
     StaffMember? existing,
@@ -664,16 +736,33 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
     final isNew = existing == null;
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final codeCtrl = TextEditingController(text: existing?.staffCode ?? '');
-    final deptCtrl = TextEditingController(
-      text: existing?.department ?? 'Academic',
-    );
-    final groupCtrl = TextEditingController(
-      text: existing?.staffGroup ?? 'Physical Sciences',
-    );
-    final locCtrl = TextEditingController(
-      text: existing?.assignedLocation ?? '',
-    );
-    final subjCtrl = TextEditingController(text: existing?.subjects ?? '');
+
+    final divisionOptions = <String>[
+      ...widget.store.divisions,
+      if (existing != null &&
+          existing.department.trim().isNotEmpty &&
+          !widget.store.divisions.contains(existing.department.trim()))
+        existing.department.trim(),
+    ];
+    var selectedDivision = (existing != null &&
+            existing.department.trim().isNotEmpty)
+        ? existing.department.trim()
+        : (divisionOptions.isNotEmpty ? divisionOptions.first : 'Academic');
+
+    final deptOptions = <String>[
+      ...widget.store.disciplineGroups,
+      if (existing != null &&
+          existing.staffGroup.trim().isNotEmpty &&
+          !widget.store.disciplineGroups.contains(existing.staffGroup.trim()))
+        existing.staffGroup.trim(),
+    ];
+    var selectedDept = (existing != null &&
+            existing.staffGroup.trim().isNotEmpty)
+        ? existing.staffGroup.trim()
+        : (deptOptions.isNotEmpty ? deptOptions.first : 'Life Sciences');
+
+    var selectedLeadership =
+        existing?.leadershipRole ?? TeacherLeadershipRole.none;
     var active = existing?.active ?? true;
     var saving = false;
 
@@ -700,36 +789,106 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                     hint: 'Teacher Name',
                     prefixIcon: Icons.person_outline_rounded,
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
                   GlassTextField(
                     controller: codeCtrl,
                     hint: 'Staff Code (e.g. 12 or JCB-T-190)',
                     prefixIcon: Icons.badge_outlined,
                   ),
-                  const SizedBox(height: 8),
-                  GlassTextField(
-                    controller: groupCtrl,
-                    hint: 'Subject Group (e.g. Physical Sciences)',
-                    prefixIcon: Icons.category_outlined,
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<String>(
+                    initialValue: selectedDivision,
+                    dropdownColor: GlassPalette.bgMid,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: const InputDecoration(
+                      labelText: 'Division',
+                      prefixIcon: Icon(
+                        Icons.apartment_rounded,
+                        color: GlassPalette.textMuted,
+                      ),
+                    ),
+                    items: divisionOptions
+                        .map(
+                          (d) => DropdownMenuItem<String>(
+                            value: d,
+                            child: Text(d),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) setDlgState(() => selectedDivision = v);
+                    },
                   ),
-                  const SizedBox(height: 8),
-                  GlassTextField(
-                    controller: deptCtrl,
-                    hint: 'Department (Academic / Operations)',
-                    prefixIcon: Icons.account_tree_outlined,
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<String>(
+                    initialValue: selectedDept,
+                    dropdownColor: GlassPalette.bgMid,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: const InputDecoration(
+                      labelText: 'Department',
+                      prefixIcon: Icon(
+                        Icons.account_tree_outlined,
+                        color: GlassPalette.textMuted,
+                      ),
+                    ),
+                    items: deptOptions
+                        .map(
+                          (d) => DropdownMenuItem<String>(
+                            value: d,
+                            child: Text(d),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) setDlgState(() => selectedDept = v);
+                    },
                   ),
-                  const SizedBox(height: 8),
-                  GlassTextField(
-                    controller: locCtrl,
-                    hint: 'Classes Taught (e.g. SS1A; B9B)',
-                    prefixIcon: Icons.meeting_room_outlined,
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<TeacherLeadershipRole>(
+                    initialValue: selectedLeadership,
+                    dropdownColor: GlassPalette.bgMid,
+                    style: const TextStyle(color: Colors.white, fontSize: 13.5),
+                    decoration: const InputDecoration(
+                      labelText: 'Leadership Role',
+                      prefixIcon: Icon(
+                        Icons.workspace_premium_outlined,
+                        color: GlassPalette.amber,
+                      ),
+                    ),
+                    items: TeacherLeadershipRole.values
+                        .map(
+                          (r) => DropdownMenuItem<TeacherLeadershipRole>(
+                            value: r,
+                            child: Text(
+                              r == TeacherLeadershipRole.hod
+                                  ? 'HOD ($selectedDept)'
+                                  : r.label,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) {
+                        setDlgState(() => selectedLeadership = v);
+                      }
+                    },
                   ),
-                  const SizedBox(height: 8),
-                  GlassTextField(
-                    controller: subjCtrl,
-                    hint: 'Subjects (e.g. Mathematics)',
-                    prefixIcon: Icons.menu_book_outlined,
-                  ),
+                  if (selectedLeadership.isHeadStaff) ...[
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: GlassPill(
+                        label: selectedLeadership.isHod
+                            ? 'Head Staff • HOD of $selectedDept'
+                            : 'Head Staff • ${selectedLeadership.label}',
+                        icon: Icons.verified_user_rounded,
+                        color: GlassPalette.amber,
+                        selected: true,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 6),
                   SwitchListTile.adaptive(
                     contentPadding: EdgeInsets.zero,
@@ -761,8 +920,29 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                           codeCtrl.text.trim().isEmpty) {
                         return;
                       }
+                      final confirmed = await showGlassConfirmDialog(
+                        ctx,
+                        title: isNew ? 'Confirm Add Teacher' : 'Confirm Save Teacher',
+                        message:
+                            'Save ${nameCtrl.text.trim()} (Code ${codeCtrl.text.trim()}) in $selectedDept ($selectedDivision)?',
+                        confirmLabel: isNew ? 'Add Teacher' : 'Save Changes',
+                        confirmColor: GlassPalette.cyan,
+                        icon: Icons.badge_rounded,
+                      );
+                      if (!confirmed || !ctx.mounted) return;
                       setDlgState(() => saving = true);
                       try {
+                        final nextSection = switch (selectedLeadership) {
+                          TeacherLeadershipRole.headTeacherJuniorPrimary =>
+                            'JUNIOR_PRIMARY',
+                          TeacherLeadershipRole.headTeacherSeniorPrimary =>
+                            'SENIOR_PRIMARY',
+                          TeacherLeadershipRole.vicePrincipalJuniorSecondary =>
+                            'JUNIOR_SECONDARY',
+                          TeacherLeadershipRole.vicePrincipalSeniorSecondary =>
+                            'SENIOR_SECONDARY',
+                          _ => existing?.schoolSection ?? 'SENIOR_SECONDARY',
+                        };
                         final item = (existing ??
                                 const StaffMember(
                                   id: '',
@@ -773,19 +953,32 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                             .copyWith(
                           name: nameCtrl.text.trim(),
                           staffCode: codeCtrl.text.trim(),
-                          department: deptCtrl.text.trim(),
-                          staffGroup: groupCtrl.text.trim(),
-                          assignedLocation: locCtrl.text.trim(),
-                          subjects: subjCtrl.text.trim(),
+                          department: selectedDivision,
+                          staffGroup: selectedDept,
+                          schoolSection: nextSection,
+                          leadershipRole: selectedLeadership,
+                          isHeadStaff: selectedLeadership.isHeadStaff,
+                          role: selectedLeadership == TeacherLeadershipRole.none
+                              ? 'Staff'
+                              : selectedLeadership.label,
                           active: active,
                         );
                         await widget.store.saveStaffMember(item, isNew: isNew);
                         if (ctx.mounted) Navigator.of(ctx).pop();
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                'Successful: ${isNew ? 'Added' : 'Updated'} ${item.name}.',
+                              ),
+                            ),
+                          );
+                        }
                       } catch (e) {
                         setDlgState(() => saving = false);
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('Save failed: $e')),
+                            SnackBar(content: Text('Failed: $e')),
                           );
                         }
                       }

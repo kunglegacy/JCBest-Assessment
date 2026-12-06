@@ -24,7 +24,7 @@ class MyAllocationsScreen extends StatefulWidget {
 }
 
 class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
-  int _selectedWeek = 1;
+  int? _selectedWeek; // null = All Weeks
   String? _selectedDay; // null = All Days in week
 
   @override
@@ -37,9 +37,9 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
     );
     if (todaySlot.isNotEmpty) {
       _selectedWeek = todaySlot.first.weekNumber;
-    } else if (widget.store.config.currentWeek >= 1 &&
-        widget.store.config.currentWeek <= 9) {
-      _selectedWeek = widget.store.config.currentWeek;
+    } else {
+      // Default to All Weeks so allocations remain visible regardless of active week (e.g. Week 12)
+      _selectedWeek = null;
     }
   }
 
@@ -49,8 +49,16 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
     final user = store.currentUser;
     final mySlots = store.myAllocations;
 
+    var maxWeek = 9;
+    for (final s in mySlots) {
+      if (s.weekNumber > maxWeek) maxWeek = s.weekNumber;
+    }
+    if (store.effectiveCurrentWeek > maxWeek) {
+      maxWeek = store.effectiveCurrentWeek.clamp(1, 14);
+    }
+
     final weekSlots = mySlots
-        .where((s) => s.weekNumber == _selectedWeek)
+        .where((s) => _selectedWeek == null || s.weekNumber == _selectedWeek)
         .where(
           (s) =>
               _selectedDay == null ||
@@ -156,14 +164,6 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
                 runSpacing: 8,
                 children: [
                   GlassPill(
-                    label: user?.dutyMode.label ?? 'Directorate',
-                    icon: user?.dutyMode == DutyMode.controlRoom
-                        ? Icons.videocam_rounded
-                        : Icons.class_rounded,
-                    color: GlassPalette.violet,
-                    selected: true,
-                  ),
-                  GlassPill(
                     label: '$completedCount Completed',
                     color: GlassPalette.emerald,
                   ),
@@ -252,12 +252,12 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
         ),
         const SizedBox(height: 14),
 
-        // Week 1..9 Selector
+        // All Weeks + Week Selector
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             const Text(
-              'SELECT WEEK (1 – 9)',
+              'FILTER BY WEEK',
               style: TextStyle(
                 fontSize: 11.5,
                 fontWeight: FontWeight.w700,
@@ -279,18 +279,29 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(
-            children: List.generate(9, (i) {
-              final wk = i + 1;
-              return Padding(
+            children: [
+              Padding(
                 padding: const EdgeInsets.only(right: 7),
                 child: GlassPill(
-                  label: 'Wk $wk',
+                  label: 'All Weeks',
                   color: GlassPalette.cyan,
-                  selected: _selectedWeek == wk,
-                  onTap: () => setState(() => _selectedWeek = wk),
+                  selected: _selectedWeek == null,
+                  onTap: () => setState(() => _selectedWeek = null),
                 ),
-              );
-            }),
+              ),
+              ...List.generate(maxWeek, (i) {
+                final wk = i + 1;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 7),
+                  child: GlassPill(
+                    label: 'Wk $wk',
+                    color: GlassPalette.cyan,
+                    selected: _selectedWeek == wk,
+                    onTap: () => setState(() => _selectedWeek = wk),
+                  ),
+                );
+              }),
+            ],
           ),
         ),
         const SizedBox(height: 10),
@@ -355,8 +366,8 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
                 const SizedBox(height: 8),
                 Text(
                   mySlots.isEmpty
-                      ? 'No allocations have been published yet. Ask the Head of Assessment to generate or upload the 9-week allocation sheet.'
-                      : 'No slots assigned to you for Week $_selectedWeek${_selectedDay != null ? ' ($_selectedDay)' : ''}.',
+                      ? 'No allocations have been published yet. Ask the Head of Assessment to generate or upload the allocation sheet.'
+                      : 'No slots assigned to you for ${_selectedWeek != null ? 'Week $_selectedWeek' : 'this filter'}${_selectedDay != null ? ' ($_selectedDay)' : ''}.',
                   textAlign: TextAlign.center,
                   style: const TextStyle(
                     fontSize: 13,
