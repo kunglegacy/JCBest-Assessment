@@ -88,6 +88,26 @@ class ScoringEngine {
     );
   }
 
+  static bool submissionMatchesTeacher(
+    AssessmentSubmission s,
+    TeacherProfile teacher,
+  ) {
+    if (s.teacherId == teacher.id || s.canonicalTeacherKey == teacher.id) {
+      return true;
+    }
+    final tCode = teacher.code.trim().toUpperCase();
+    final sCode = s.teacherCode.trim().toUpperCase();
+    if (tCode.isNotEmpty && sCode.isNotEmpty && tCode == sCode) {
+      return true;
+    }
+    final tName = teacher.name.trim().toUpperCase();
+    final sName = s.matchedTeacherName.trim().toUpperCase();
+    if (tName.isNotEmpty && sName.isNotEmpty && tName == sName) {
+      return true;
+    }
+    return false;
+  }
+
   /// Computes the full term appraisal for a single teacher across all their
   /// submissions matching [teacher.category].
   static TeacherAppraisalResult computeTeacherAppraisal({
@@ -97,7 +117,9 @@ class ScoringEngine {
   }) {
     final matching = allSubmissions
         .where(
-          (s) => s.teacherId == teacher.id && s.category == teacher.category,
+          (s) =>
+              s.category == teacher.category &&
+              submissionMatchesTeacher(s, teacher),
         )
         .toList();
 

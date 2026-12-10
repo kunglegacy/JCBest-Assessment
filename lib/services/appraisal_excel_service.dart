@@ -282,9 +282,8 @@ class AppraisalExcelService {
       // Populate Evaluator names B6:B23 and Cycle 1 (C..L) / Cycle 2 (M..V) raw sums
       final tSubs = submissions
           .where((s) =>
-              (s.teacherId == teacher.id ||
-                  s.canonicalTeacherKey == teacher.id) &&
-              s.category == category)
+              s.category == category &&
+              ScoringEngine.submissionMatchesTeacher(s, teacher))
           .toList()
         ..sort((a, b) => a.date.compareTo(b.date));
 
@@ -784,9 +783,7 @@ class AppraisalExcelService {
           ga.setString('B$genRow', teacher.name.toUpperCase());
 
           final tSubs = catSubs
-              .where((s) =>
-                  s.teacherId == teacher.id ||
-                  s.canonicalTeacherKey == teacher.id)
+              .where((s) => ScoringEngine.submissionMatchesTeacher(s, teacher))
               .toList()
             ..sort((a, b) => a.date.compareTo(b.date));
 
