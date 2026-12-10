@@ -9,8 +9,17 @@ import 'package:flutter/foundation.dart';
 class WebFrontendCache {
   const WebFrontendCache._();
 
-  static const String _cacheName = 'jc-appraisal-pwa-v8';
-  static const String _flagKey = 'jc_frontend_cached_v8';
+  static const String _cacheName = 'jc-appraisal-pwa-v9';
+  static const String _flagKey = 'jc_frontend_cached_v9';
+
+  static void clearCacheFlags() {
+    try {
+      final storage = _window['localStorage'] as JSObject?;
+      if (storage == null) return;
+      storage.callMethod<JSAny?>('removeItem'.toJS, 'jc_frontend_cached_v8'.toJS);
+      storage.callMethod<JSAny?>('removeItem'.toJS, _flagKey.toJS);
+    } catch (_) {}
+  }
 
   static final ValueNotifier<bool> cachedNotifier = ValueNotifier<bool>(
     isCached(),
@@ -76,7 +85,6 @@ class WebFrontendCache {
         './AssetManifest.bin',
         './AssetManifest.bin.json',
         './FontManifest.json',
-        './version.json',
         './icons/favicon.ico',
         './icons/logo.webp',
         './assets/web/icons/logo.webp',

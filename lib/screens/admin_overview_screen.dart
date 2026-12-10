@@ -131,12 +131,12 @@ class AdminOverviewScreen extends StatelessWidget {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text(
+            Text(
               'System Overview',
               style: TextStyle(
                 fontSize: 17,
                 fontWeight: FontWeight.w800,
-                color: Colors.white,
+                color: GlassPalette.inkPrimary(context),
               ),
             ),
             GlassPill(
@@ -164,63 +164,75 @@ class AdminOverviewScreen extends StatelessWidget {
       physics: const NeverScrollableScrollPhysics(),
       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: isWide ? 4 : 2,
-        mainAxisSpacing: 10,
-        crossAxisSpacing: 10,
-        childAspectRatio: isWide ? 2.1 : 1.85,
+        mainAxisSpacing: 14,
+        crossAxisSpacing: 14,
+        childAspectRatio: isWide ? 2.05 : 1.78,
       ),
-      itemBuilder: (_, idx) {
+      itemBuilder: (ctx, idx) {
         final (label, value, icon, color, onTap) = items[idx];
-        return GlassCard(
-          tintColor: color,
-          tintAlpha: 0.10,
-          borderColor: color.withValues(alpha: onTap != null ? 0.45 : 0.28),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          onTap: onTap,
-          child: Row(
-            children: [
-              Icon(icon, color: color, size: 22),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text(
-                      value,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w800,
-                        color: Colors.white,
+        final accent = GlassPalette.accentInk(ctx, color);
+        return StaggeredEntrance(
+          index: idx,
+          child: GlassCard(
+            tintColor: color,
+            tintAlpha: 0.11,
+            borderRadius: 22,
+            borderColor: color.withValues(alpha: onTap != null ? 0.50 : 0.34),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            onTap: onTap,
+            child: Row(
+              children: [
+                SculptedIconBadge(
+                  icon: icon,
+                  color: color,
+                  size: 42,
+                  iconSize: 20,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        value,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 16.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.25,
+                          color: GlassPalette.inkPrimary(ctx),
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 2),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: GlassPalette.textSecondary,
+                      const SizedBox(height: 3),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: GlassPalette.inkSecondary(ctx),
+                              ),
                             ),
                           ),
-                        ),
-                        if (onTap != null)
-                          Icon(
-                            Icons.chevron_right_rounded,
-                            size: 14,
-                            color: color,
-                          ),
-                      ],
-                    ),
-                  ],
+                          if (onTap != null)
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 16,
+                              color: accent,
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         );
       },
@@ -249,7 +261,7 @@ class AdminOverviewScreen extends StatelessWidget {
         minChildSize: 0.4,
         builder: (_, scrollCtrl) => GlassCard(
           borderRadius: 28,
-          tintColor: GlassPalette.bgMid,
+          tintColor: GlassPalette.surfaceDialog(ctx),
           tintAlpha: 0.96,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -265,15 +277,18 @@ class AdminOverviewScreen extends StatelessWidget {
                   Expanded(
                     child: Text(
                       'Officers With Saved Drafts (${manualDrafts.length})',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 16.5,
                         fontWeight: FontWeight.w800,
-                        color: Colors.white,
+                        color: GlassPalette.inkPrimary(ctx),
                       ),
                     ),
                   ),
                   IconButton(
-                    icon: const Icon(Icons.close_rounded, color: Colors.white70),
+                    icon: Icon(
+                      Icons.close_rounded,
+                      color: GlassPalette.inkSecondary(ctx),
+                    ),
                     onPressed: () => Navigator.of(ctx).pop(),
                   ),
                 ],
@@ -281,10 +296,10 @@ class AdminOverviewScreen extends StatelessWidget {
               const SizedBox(height: 12),
               Expanded(
                 child: officers.isEmpty
-                    ? const Center(
+                    ? Center(
                         child: Text(
                           'No officers currently have saved drafts.',
-                          style: TextStyle(color: GlassPalette.textMuted),
+                          style: TextStyle(color: GlassPalette.inkMuted(ctx)),
                         ),
                       )
                     : ListView.builder(
@@ -309,10 +324,10 @@ class AdminOverviewScreen extends StatelessWidget {
                                     Expanded(
                                       child: Text(
                                         officer,
-                                        style: const TextStyle(
+                                        style: TextStyle(
                                           fontSize: 14.5,
                                           fontWeight: FontWeight.w800,
-                                          color: Colors.white,
+                                          color: GlassPalette.inkPrimary(ctx),
                                         ),
                                       ),
                                     ),
@@ -333,9 +348,9 @@ class AdminOverviewScreen extends StatelessWidget {
                                     padding: const EdgeInsets.only(bottom: 4),
                                     child: Text(
                                       '• ${d.teacherCode.isNotEmpty ? '${d.teacherCode} ' : ''}$teacher • Wk ${d.weekNumber} ${d.dayOfWeek}${d.formattedDuration != '—' ? ' • ${d.formattedDuration}' : ''}',
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontSize: 12,
-                                        color: GlassPalette.textSecondary,
+                                        color: GlassPalette.inkSecondary(ctx),
                                       ),
                                     ),
                                   );

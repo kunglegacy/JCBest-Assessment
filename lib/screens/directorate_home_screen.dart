@@ -57,20 +57,23 @@ class DirectorateHomeScreen extends StatelessWidget {
                   children: [
                     Text(
                       store.config.termTitle,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 10.5,
                         fontWeight: FontWeight.w800,
                         letterSpacing: 1.1,
-                        color: GlassPalette.cyan,
+                        color: GlassPalette.accentInk(
+                          context,
+                          GlassPalette.cyan,
+                        ),
                       ),
                     ),
                     const SizedBox(height: 2),
                     Text(
                       'Welcome, ${user?.fullName ?? 'Directorate Officer'}',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 16.5,
                         fontWeight: FontWeight.w800,
-                        color: Colors.white,
+                        color: GlassPalette.inkPrimary(context),
                       ),
                     ),
                   ],
@@ -90,15 +93,18 @@ class DirectorateHomeScreen extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             child: Row(
               children: [
-                const Icon(Icons.sync_problem_rounded,
-                    color: GlassPalette.amber, size: 20),
+                Icon(
+                  Icons.sync_problem_rounded,
+                  color: GlassPalette.accentInk(context, GlassPalette.amber),
+                  size: 20,
+                ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
                     '${store.queuedSubmissions.length} queued offline (auto-uploads when online).',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 12,
-                      color: Colors.white,
+                      color: GlassPalette.inkPrimary(context),
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -163,6 +169,7 @@ class DirectorateHomeScreen extends StatelessWidget {
             children: [
               Expanded(
                 child: _buildRankedCard(
+                  context: context,
                   title: 'My Top 5 Highest-Scoring Teachers',
                   icon: Icons.trending_up_rounded,
                   accent: GlassPalette.emerald,
@@ -174,6 +181,7 @@ class DirectorateHomeScreen extends StatelessWidget {
               const SizedBox(width: 14),
               Expanded(
                 child: _buildRankedCard(
+                  context: context,
                   title: 'My Top 4 Lowest-Scoring Teachers',
                   icon: Icons.trending_down_rounded,
                   accent: GlassPalette.rose,
@@ -186,6 +194,7 @@ class DirectorateHomeScreen extends StatelessWidget {
           )
         else ...[
           _buildRankedCard(
+            context: context,
             title: 'My Top 5 Highest-Scoring Teachers',
             icon: Icons.trending_up_rounded,
             accent: GlassPalette.emerald,
@@ -195,6 +204,7 @@ class DirectorateHomeScreen extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           _buildRankedCard(
+            context: context,
             title: 'My Top 4 Lowest-Scoring Teachers',
             icon: Icons.trending_down_rounded,
             accent: GlassPalette.rose,
@@ -210,19 +220,22 @@ class DirectorateHomeScreen extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 'Recent Assessments',
                 style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w800,
-                  color: Colors.white,
+                  color: GlassPalette.inkPrimary(context),
                 ),
               ),
               const SizedBox(height: 10),
               if (personal.recentAssessments.isEmpty)
-                const Text(
+                Text(
                   'No assessments recorded yet.',
-                  style: TextStyle(fontSize: 12.5, color: GlassPalette.textMuted),
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: GlassPalette.inkMuted(context),
+                  ),
                 )
               else
                 ...personal.recentAssessments.map((sub) {
@@ -239,6 +252,10 @@ class DirectorateHomeScreen extends StatelessWidget {
                     'Wk ${sub.weekNumber}',
                     if (sub.formattedDuration != '—') sub.formattedDuration,
                   ];
+                  final statusColor = GlassPalette.accentInk(
+                    context,
+                    sub.isAbsent ? GlassPalette.rose : GlassPalette.emerald,
+                  );
                   return Padding(
                     padding: const EdgeInsets.only(bottom: 10),
                     child: Row(
@@ -248,9 +265,7 @@ class DirectorateHomeScreen extends StatelessWidget {
                           sub.isAbsent
                               ? Icons.person_off_rounded
                               : Icons.check_circle_outline_rounded,
-                          color: sub.isAbsent
-                              ? GlassPalette.rose
-                              : GlassPalette.emerald,
+                          color: statusColor,
                           size: 18,
                         ),
                         const SizedBox(width: 10),
@@ -261,19 +276,19 @@ class DirectorateHomeScreen extends StatelessWidget {
                             children: [
                               Text(
                                 name,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 13.5,
                                   fontWeight: FontWeight.w700,
-                                  color: Colors.white,
+                                  color: GlassPalette.inkPrimary(context),
                                   height: 1.3,
                                 ),
                               ),
                               const SizedBox(height: 2),
                               Text(
                                 subtitleParts.join(' • '),
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 11.5,
-                                  color: GlassPalette.textMuted,
+                                  color: GlassPalette.inkMuted(context),
                                   height: 1.35,
                                 ),
                               ),
@@ -285,9 +300,7 @@ class DirectorateHomeScreen extends StatelessWidget {
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w800,
-                            color: sub.isAbsent
-                                ? GlassPalette.rose
-                                : GlassPalette.emerald,
+                            color: statusColor,
                           ),
                         ),
                       ],
@@ -302,12 +315,14 @@ class DirectorateHomeScreen extends StatelessWidget {
   }
 
   Widget _buildRankedCard({
+    required BuildContext context,
     required String title,
     required IconData icon,
     required Color accent,
     required List<TeacherAppraisalResult> items,
     required String emptyText,
   }) {
+    final accentInk = GlassPalette.accentInk(context, accent);
     return GlassCard(
       tintColor: accent,
       tintAlpha: 0.08,
@@ -317,15 +332,15 @@ class DirectorateHomeScreen extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(icon, color: accent, size: 20),
+              Icon(icon, color: accentInk, size: 20),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   title,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 14.5,
                     fontWeight: FontWeight.w800,
-                    color: Colors.white,
+                    color: GlassPalette.inkPrimary(context),
                   ),
                 ),
               ),
@@ -335,9 +350,9 @@ class DirectorateHomeScreen extends StatelessWidget {
           if (items.isEmpty)
             Text(
               emptyText,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12.5,
-                color: GlassPalette.textMuted,
+                color: GlassPalette.inkMuted(context),
               ),
             )
           else
@@ -360,7 +375,7 @@ class DirectorateHomeScreen extends StatelessWidget {
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w800,
-                            color: accent,
+                            color: accentInk,
                           ),
                         ),
                       ),
@@ -374,17 +389,17 @@ class DirectorateHomeScreen extends StatelessWidget {
                             r.teacher.name,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.w700,
-                              color: Colors.white,
+                              color: GlassPalette.inkPrimary(context),
                             ),
                           ),
                           Text(
                             '${r.teacher.category.shortLabel} • ${r.totalEvaluations} eval(s)',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 10.5,
-                              color: GlassPalette.textMuted,
+                              color: GlassPalette.inkMuted(context),
                             ),
                           ),
                         ],
@@ -395,7 +410,7 @@ class DirectorateHomeScreen extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w800,
-                        color: accent,
+                        color: accentInk,
                       ),
                     ),
                   ],
@@ -426,11 +441,17 @@ class _MiniStat extends StatelessWidget {
     return GlassCard(
       tintColor: color,
       tintAlpha: 0.10,
-      borderColor: color.withValues(alpha: 0.28),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      borderRadius: 20,
+      borderColor: color.withValues(alpha: 0.32),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       child: Row(
         children: [
-          Icon(icon, color: color, size: 20),
+          SculptedIconBadge(
+            icon: icon,
+            color: color,
+            size: 38,
+            iconSize: 19,
+          ),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
@@ -439,19 +460,20 @@ class _MiniStat extends StatelessWidget {
               children: [
                 Text(
                   value,
-                  style: const TextStyle(
-                    fontSize: 16,
+                  style: TextStyle(
+                    fontSize: 16.5,
                     fontWeight: FontWeight.w800,
-                    color: Colors.white,
+                    color: GlassPalette.inkPrimary(context),
                   ),
                 ),
                 Text(
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 11,
-                    color: GlassPalette.textSecondary,
+                    fontWeight: FontWeight.w600,
+                    color: GlassPalette.inkSecondary(context),
                   ),
                 ),
               ],

@@ -18,12 +18,24 @@ class OfflineStorageService {
   static const String _configKey = 'jc_cached_config_v3';
   static const String _allocationsKey = 'jc_cached_allocations_v3';
   static const String _submissionsKey = 'jc_cached_submissions_v3';
+  static const String _dailyTemplateB64Key = 'jc_cached_daily_tpl_b64_v1';
+  static const String _themeModeKey = 'jc_app_theme_mode_v1';
 
   String _draftsKeyForUser(String userId) => 'jc_offline_drafts_v3_$userId';
   String _activeSessionKeyForUser(String userId) => 'jc_active_session_v3_$userId';
   String _biometricKeyForUser(String userId) => 'jc_device_biometrics_v1_$userId';
   String _backupB64KeyForUser(String userId) => 'jc_offline_xlsx_b64_v3_$userId';
   String _backupPathKeyForUser(String userId) => 'jc_offline_xlsx_path_v3_$userId';
+
+  Future<void> saveThemeModeKey(String modeKey) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_themeModeKey, modeKey);
+  }
+
+  Future<String?> loadThemeModeKey() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_themeModeKey);
+  }
 
   Future<void> saveDeviceBiometrics(
     String userId,
@@ -183,6 +195,7 @@ class OfflineStorageService {
         'currentCycle': config.currentCycle,
         'nurPriDivisor': config.nurPriDivisor,
         'secDivisor': config.secDivisor,
+        'allocationConfig': config.toAllocationConfigJson(),
       }),
     );
   }
@@ -193,9 +206,13 @@ class OfflineStorageService {
     if (raw == null || raw.isEmpty) return null;
     try {
       final map = jsonDecode(raw) as Map<String, dynamic>;
-      return AppraisalConfig(
+      final allocCfg = map['allocationConfig'] is Map
+          ? Map<String, dynamic>.from(map['allocationConfig'] as Map)
+          : null;
+      return AppraisalConfig.fromConfigMaps(
         termTitle: (map['termTitle'] as String?) ?? 'FIRST TERM 2026/2027',
-        schoolName: (map['schoolName'] as String?) ?? 'JC-BEST SCHOOLS, INTERNATIONAL',
+        schoolName: (map['schoolName'] as String?) ??
+            'JC-BEST SCHOOLS, INTERNATIONAL',
         termStartDate: map['termStartDate'] != null
             ? DateTime.tryParse(map['termStartDate'] as String)
             : null,
@@ -203,6 +220,7 @@ class OfflineStorageService {
         currentCycle: (map['currentCycle'] as num?)?.toInt() ?? 1,
         nurPriDivisor: (map['nurPriDivisor'] as num?)?.toDouble() ?? 113.0,
         secDivisor: (map['secDivisor'] as num?)?.toDouble() ?? 115.0,
+        allocationConfig: allocCfg,
       );
     } catch (_) {
       return null;
@@ -347,6 +365,53 @@ class OfflineStorageService {
       final list = jsonDecode(raw) as List<dynamic>;
       return list
           .map((e) => ComplianceReport.fromJson(e as Map<String, dynamic>))
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> saveDailyTemplateBytes(Uint8List bytes) async {
+    if (bytes.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    try {
+      await prefs.setString(_dailyTemplateB64Key, base64Encode(bytes));
+    } catch (_) {}
+  }
+
+  Future<Uint8List?> loadDailyTemplateBytes() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_dailyTemplateB64Key);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      return base64Decode(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String _mercyUnlocksKeyForUser(String userId) =>
+      'jc_mercy_unlocks_v1_$userId';
+
+  Future<void> saveMercyUnlocks(
+    String userId,
+    List<AssessmentMercyUnlock> unlocks,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _mercyUnlocksKeyForUser(userId),
+      jsonEncode(unlocks.map((u) => u.toDbJson()).toList()),
+    );
+  }
+
+  Future<List<AssessmentMercyUnlock>> loadMercyUnlocks(String userId) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_mercyUnlocksKeyForUser(userId));
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .map((e) => AssessmentMercyUnlock.fromJson(e as Map<String, dynamic>))
           .toList();
     } catch (_) {
       return const [];

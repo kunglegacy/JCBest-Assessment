@@ -43,20 +43,20 @@ Future<void> showSecretQuestionSetupDialog(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
-                      children: const [
+                      children: [
                         Icon(
                           Icons.verified_user_rounded,
-                          color: GlassPalette.cyan,
+                          color: GlassPalette.accentInk(ctx, GlassPalette.cyan),
                           size: 24,
                         ),
-                        SizedBox(width: 10),
+                        const SizedBox(width: 10),
                         Expanded(
                           child: Text(
                             'Set Secret Question',
                             style: TextStyle(
                               fontSize: 17,
                               fontWeight: FontWeight.w800,
-                              color: Colors.white,
+                              color: GlassPalette.inkPrimary(ctx),
                             ),
                           ),
                         ),
@@ -81,12 +81,12 @@ Future<void> showSecretQuestionSetupDialog(
                       }).toList(),
                     ),
                     const SizedBox(height: 12),
-                    const Text(
+                    Text(
                       'Secret Question',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
-                        color: GlassPalette.textSecondary,
+                        color: GlassPalette.inkSecondary(ctx),
                       ),
                     ),
                     const SizedBox(height: 6),
@@ -96,12 +96,12 @@ Future<void> showSecretQuestionSetupDialog(
                       prefixIcon: Icons.help_outline_rounded,
                     ),
                     const SizedBox(height: 10),
-                    const Text(
+                    Text(
                       'Secret Answer',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
-                        color: GlassPalette.textSecondary,
+                        color: GlassPalette.inkSecondary(ctx),
                       ),
                     ),
                     const SizedBox(height: 6),
@@ -228,20 +228,20 @@ Future<void> showChangeSecretQuestionDialog(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
-                    children: const [
+                    children: [
                       Icon(
                         Icons.security_rounded,
-                        color: GlassPalette.cyan,
+                        color: GlassPalette.accentInk(ctx, GlassPalette.cyan),
                         size: 22,
                       ),
-                      SizedBox(width: 8),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: Text(
                           'Secret Question',
                           style: TextStyle(
                             fontSize: 16.5,
                             fontWeight: FontWeight.w800,
-                            color: Colors.white,
+                            color: GlassPalette.inkPrimary(ctx),
                           ),
                         ),
                       ),
@@ -251,30 +251,33 @@ Future<void> showChangeSecretQuestionDialog(
                   Container(
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(14),
-                      color: Colors.white.withValues(alpha: 0.08),
+                      color: GlassPalette.subtleTileBg(ctx),
                       border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.18),
+                        color: GlassPalette.subtleTileBorder(ctx),
                       ),
                     ),
                     child: TextField(
                       controller: passCtrl,
                       obscureText: obscure,
                       enabled: !saving,
-                      style: const TextStyle(color: Colors.white, fontSize: 14),
+                      style: TextStyle(
+                        color: GlassPalette.inkPrimary(ctx),
+                        fontSize: 14,
+                      ),
                       decoration: InputDecoration(
                         labelText: 'Current Password',
-                        labelStyle: const TextStyle(
-                          color: GlassPalette.textSecondary,
+                        labelStyle: TextStyle(
+                          color: GlassPalette.inkSecondary(ctx),
                           fontSize: 12.5,
                         ),
                         hintText: 'Enter current password',
-                        hintStyle: const TextStyle(
-                          color: GlassPalette.textMuted,
+                        hintStyle: TextStyle(
+                          color: GlassPalette.inkMuted(ctx),
                           fontSize: 13,
                         ),
-                        prefixIcon: const Icon(
+                        prefixIcon: Icon(
                           Icons.lock_outline_rounded,
-                          color: GlassPalette.textMuted,
+                          color: GlassPalette.inkMuted(ctx),
                           size: 19,
                         ),
                         suffixIcon: IconButton(
@@ -282,7 +285,7 @@ Future<void> showChangeSecretQuestionDialog(
                             obscure
                                 ? Icons.visibility_rounded
                                 : Icons.visibility_off_rounded,
-                            color: GlassPalette.textMuted,
+                            color: GlassPalette.inkMuted(ctx),
                             size: 19,
                           ),
                           onPressed: () =>
@@ -297,12 +300,12 @@ Future<void> showChangeSecretQuestionDialog(
                     ),
                   ),
                   const SizedBox(height: 10),
-                  const Text(
+                  Text(
                     'Secret Question',
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
-                      color: GlassPalette.textSecondary,
+                      color: GlassPalette.inkSecondary(ctx),
                     ),
                   ),
                   const SizedBox(height: 6),
@@ -312,12 +315,12 @@ Future<void> showChangeSecretQuestionDialog(
                     prefixIcon: Icons.help_outline_rounded,
                   ),
                   const SizedBox(height: 10),
-                  const Text(
+                  Text(
                     'Secret Answer',
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
-                      color: GlassPalette.textSecondary,
+                      color: GlassPalette.inkSecondary(ctx),
                     ),
                   ),
                   const SizedBox(height: 6),
@@ -464,47 +467,47 @@ Future<void> showForgotPasswordSecretDialog(
                 children: [
                   Row(
                     children: [
-                      const Icon(
+                      Icon(
                         Icons.lock_reset_rounded,
-                        color: GlassPalette.cyan,
+                        color: GlassPalette.accentInk(ctx, GlassPalette.cyan),
                         size: 23,
                       ),
                       const SizedBox(width: 8),
-                      const Expanded(
+                      Expanded(
                         child: Text(
                           'Reset Password via Secret Question',
                           style: TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.w800,
-                            color: Colors.white,
+                            color: GlassPalette.inkPrimary(ctx),
                           ),
                         ),
                       ),
                       IconButton(
                         onPressed: loading ? null : () => Navigator.pop(ctx),
-                        icon: const Icon(
+                        icon: Icon(
                           Icons.close_rounded,
-                          color: GlassPalette.textMuted,
+                          color: GlassPalette.inkMuted(ctx),
                         ),
                       ),
                     ],
                   ),
                   const SizedBox(height: 6),
                   if (fetchedQuestion == null) ...[
-                    const Text(
+                    Text(
                       'Enter your official email address to retrieve your security question.',
                       style: TextStyle(
                         fontSize: 12.5,
-                        color: GlassPalette.textSecondary,
+                        color: GlassPalette.inkSecondary(ctx),
                       ),
                     ),
                     const SizedBox(height: 12),
-                    const Text(
+                    Text(
                       'Official Email',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
-                        color: GlassPalette.textSecondary,
+                        color: GlassPalette.inkSecondary(ctx),
                       ),
                     ),
                     const SizedBox(height: 6),
@@ -525,31 +528,34 @@ Future<void> showForgotPasswordSecretDialog(
                         children: [
                           Text(
                             emailCtrl.text.trim().toLowerCase(),
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 11.5,
-                              color: GlassPalette.cyan,
+                              color: GlassPalette.accentInk(
+                                ctx,
+                                GlassPalette.cyan,
+                              ),
                               fontWeight: FontWeight.w700,
                             ),
                           ),
                           const SizedBox(height: 4),
                           Text(
                             fetchedQuestion!,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 14,
                               fontWeight: FontWeight.w800,
-                              color: Colors.white,
+                              color: GlassPalette.inkPrimary(ctx),
                             ),
                           ),
                         ],
                       ),
                     ),
                     const SizedBox(height: 12),
-                    const Text(
+                    Text(
                       'Secret Answer',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
-                        color: GlassPalette.textSecondary,
+                        color: GlassPalette.inkSecondary(ctx),
                       ),
                     ),
                     const SizedBox(height: 6),
@@ -559,12 +565,12 @@ Future<void> showForgotPasswordSecretDialog(
                       prefixIcon: Icons.key_rounded,
                     ),
                     const SizedBox(height: 10),
-                    const Text(
+                    Text(
                       'New Password (min 6 characters)',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
-                        color: GlassPalette.textSecondary,
+                        color: GlassPalette.inkSecondary(ctx),
                       ),
                     ),
                     const SizedBox(height: 6),
@@ -575,12 +581,12 @@ Future<void> showForgotPasswordSecretDialog(
                       enabled: !loading,
                     ),
                     const SizedBox(height: 10),
-                    const Text(
+                    Text(
                       'Confirm New Password',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
-                        color: GlassPalette.textSecondary,
+                        color: GlassPalette.inkSecondary(ctx),
                       ),
                     ),
                     const SizedBox(height: 6),
@@ -618,8 +624,8 @@ Future<void> showForgotPasswordSecretDialog(
                       ),
                       child: Text(
                         errorMsg!,
-                        style: const TextStyle(
-                          color: Colors.white,
+                        style: TextStyle(
+                          color: GlassPalette.inkPrimary(ctx),
                           fontSize: 12,
                         ),
                       ),
@@ -822,25 +828,28 @@ class _SecretPasswordField extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(14),
-        color: Colors.white.withValues(alpha: 0.08),
+        color: GlassPalette.subtleTileBg(context),
         border: Border.all(
-          color: Colors.white.withValues(alpha: 0.18),
+          color: GlassPalette.subtleTileBorder(context),
         ),
       ),
       child: TextField(
         controller: controller,
         obscureText: obscure,
         enabled: enabled,
-        style: const TextStyle(color: Colors.white, fontSize: 14),
+        style: TextStyle(
+          color: GlassPalette.inkPrimary(context),
+          fontSize: 14,
+        ),
         decoration: InputDecoration(
           hintText: hint,
-          hintStyle: const TextStyle(
-            color: GlassPalette.textMuted,
+          hintStyle: TextStyle(
+            color: GlassPalette.inkMuted(context),
             fontSize: 13.5,
           ),
-          prefixIcon: const Icon(
+          prefixIcon: Icon(
             Icons.lock_outline_rounded,
-            color: GlassPalette.textMuted,
+            color: GlassPalette.inkMuted(context),
             size: 19,
           ),
           border: InputBorder.none,

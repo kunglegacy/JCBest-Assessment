@@ -287,7 +287,7 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
       minChildSize: 0.55,
       builder: (_, scrollCtrl) => GlassCard(
         borderRadius: 28,
-        tintColor: GlassPalette.bgMid,
+        tintColor: GlassPalette.surfaceDialog(context),
         tintAlpha: 0.96,
         borderColor: GlassPalette.rose.withValues(alpha: 0.35),
         child: ListView(
@@ -305,14 +305,14 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
                     shape: BoxShape.circle,
                     color: GlassPalette.rose.withValues(alpha: 0.16),
                   ),
-                  child: const Icon(
+                  child: Icon(
                     Icons.report_problem_rounded,
-                    color: GlassPalette.rose,
+                    color: GlassPalette.accentInk(context, GlassPalette.rose),
                     size: 22,
                   ),
                 ),
                 const SizedBox(width: 12),
-                const Expanded(
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -321,14 +321,14 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
                         style: TextStyle(
                           fontSize: 16.5,
                           fontWeight: FontWeight.w800,
-                          color: Colors.white,
+                          color: GlassPalette.inkPrimary(context),
                         ),
                       ),
                       Text(
                         'Direct to Compliance Division • Separate from Appraisal',
                         style: TextStyle(
                           fontSize: 11,
-                          color: GlassPalette.textMuted,
+                          color: GlassPalette.inkMuted(context),
                         ),
                       ),
                     ],
@@ -336,7 +336,10 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
                 ),
                 IconButton(
                   onPressed: _submitting ? null : () => Navigator.pop(context),
-                  icon: const Icon(Icons.close_rounded, color: Colors.white70),
+                  icon: Icon(
+                    Icons.close_rounded,
+                    color: GlassPalette.inkSecondary(context),
+                  ),
                 ),
               ],
             ),
@@ -347,8 +350,10 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(16),
-                color: Colors.white.withValues(alpha: 0.06),
-                border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+                color: GlassPalette.subtleTileBg(context),
+                border: Border.all(
+                  color: GlassPalette.subtleTileBorder(context),
+                ),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -358,8 +363,8 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
                       Expanded(
                         child: Text(
                           teacherName,
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
+                            color: GlassPalette.inkPrimary(context),
                             fontSize: 14.5,
                             fontWeight: FontWeight.w800,
                           ),
@@ -377,9 +382,9 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
                   const SizedBox(height: 4),
                   Text(
                     'Week ${widget.weekNumber} • ${staff?.department ?? 'Academic'}${staff != null && staff.staffGroup.isNotEmpty ? ' • ${staff.staffGroup}' : ''}',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 11.5,
-                      color: GlassPalette.textSecondary,
+                      color: GlassPalette.inkSecondary(context),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -389,15 +394,17 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
                         child: DropdownButtonFormField<SchoolClass>(
                           initialValue: _cls,
                           isExpanded: true,
-                          dropdownColor: GlassPalette.bgMid,
-                          style: const TextStyle(
-                            color: Colors.white,
+                          dropdownColor: GlassPalette.surfaceDialog(context),
+                          style: TextStyle(
+                            color: GlassPalette.inkPrimary(context),
                             fontSize: 12.5,
                           ),
-                          decoration: const InputDecoration(
+                          decoration: InputDecoration(
                             labelText: 'Class',
-                            labelStyle: TextStyle(color: GlassPalette.textMuted),
-                            border: OutlineInputBorder(),
+                            labelStyle: TextStyle(
+                              color: GlassPalette.inkMuted(context),
+                            ),
+                            border: const OutlineInputBorder(),
                             isDense: true,
                           ),
                           items: classes
@@ -421,15 +428,17 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
                         child: DropdownButtonFormField<SchoolSubject>(
                           initialValue: _subj,
                           isExpanded: true,
-                          dropdownColor: GlassPalette.bgMid,
-                          style: const TextStyle(
-                            color: Colors.white,
+                          dropdownColor: GlassPalette.surfaceDialog(context),
+                          style: TextStyle(
+                            color: GlassPalette.inkPrimary(context),
                             fontSize: 12.5,
                           ),
-                          decoration: const InputDecoration(
+                          decoration: InputDecoration(
                             labelText: 'Subject',
-                            labelStyle: TextStyle(color: GlassPalette.textMuted),
-                            border: OutlineInputBorder(),
+                            labelStyle: TextStyle(
+                              color: GlassPalette.inkMuted(context),
+                            ),
+                            border: const OutlineInputBorder(),
                             isDense: true,
                           ),
                           items: subjects
@@ -456,10 +465,10 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
             const SizedBox(height: 14),
 
             // Category & Severity
-            const Text(
+            Text(
               'Category & Severity',
               style: TextStyle(
-                color: Colors.white,
+                color: GlassPalette.inkPrimary(context),
                 fontSize: 13,
                 fontWeight: FontWeight.w800,
               ),
@@ -507,10 +516,10 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
             const SizedBox(height: 14),
 
             // Exception Quick Tags & Note
-            const Text(
+            Text(
               'Exception Observed',
               style: TextStyle(
-                color: Colors.white,
+                color: GlassPalette.inkPrimary(context),
                 fontSize: 13,
                 fontWeight: FontWeight.w800,
               ),
@@ -548,10 +557,10 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
             const SizedBox(height: 14),
 
             // Effect Quick Tags & Note
-            const Text(
+            Text(
               'Operational / Classroom Effect',
               style: TextStyle(
-                color: Colors.white,
+                color: GlassPalette.inkPrimary(context),
                 fontSize: 13,
                 fontWeight: FontWeight.w800,
               ),

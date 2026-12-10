@@ -31,7 +31,7 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
   void initState() {
     super.initState();
     final mySlots = widget.store.myAllocations;
-    final today = DateGuardrail.dateOnly(DateTime.now());
+    final today = DateGuardrail.todayLagos();
     final todaySlot = mySlots.where(
       (s) => DateGuardrail.dateOnly(s.scheduledDate) == today,
     );
@@ -70,6 +70,7 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
     var completedCount = 0;
     var draftCount = 0;
     var pendingCount = 0;
+    var missedCount = 0;
     var lockedCount = 0;
     for (final slot in weekSlots) {
       for (final code in slot.staffCodes) {
@@ -79,7 +80,10 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
           case CodeAssessmentStatus.draftOffline:
             draftCount++;
           case CodeAssessmentStatus.pending:
+          case CodeAssessmentStatus.unlockedMercy:
             pendingCount++;
+          case CodeAssessmentStatus.missedPast:
+            missedCount++;
           case CodeAssessmentStatus.lockedFuture:
             lockedCount++;
         }
@@ -128,19 +132,22 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
                       children: [
                         Text(
                           store.config.termTitle,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 10.5,
                             fontWeight: FontWeight.w700,
                             letterSpacing: 1.1,
-                            color: GlassPalette.cyan,
+                            color: GlassPalette.accentInk(
+                              context,
+                              GlassPalette.cyan,
+                            ),
                           ),
                         ),
                         Text(
                           user?.fullName ?? '',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 17,
                             fontWeight: FontWeight.w800,
-                            color: Colors.white,
+                            color: GlassPalette.inkPrimary(context),
                           ),
                         ),
                       ],
@@ -177,10 +184,15 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
                     label: '$pendingCount Pending',
                     color: GlassPalette.cyan,
                   ),
+                  if (missedCount > 0)
+                    GlassPill(
+                      label: '$missedCount Missed',
+                      color: GlassPalette.rose,
+                    ),
                   if (lockedCount > 0)
                     GlassPill(
                       label: '$lockedCount Future Locked',
-                      color: GlassPalette.textMuted,
+                      color: GlassPalette.inkMuted(context),
                     ),
                 ],
               ),
@@ -196,18 +208,21 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
                   ),
                   child: Row(
                     children: [
-                      const Icon(
+                      Icon(
                         Icons.sync_problem_rounded,
-                        color: GlassPalette.amber,
+                        color: GlassPalette.accentInk(
+                          context,
+                          GlassPalette.amber,
+                        ),
                         size: 20,
                       ),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
                           '${store.offlineDrafts.length} offline draft(s) queued with Excel backup.',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 12,
-                            color: Colors.white,
+                            color: GlassPalette.inkPrimary(context),
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -256,13 +271,13 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text(
+            Text(
               'FILTER BY WEEK',
               style: TextStyle(
                 fontSize: 11.5,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 1.1,
-                color: GlassPalette.textMuted,
+                color: GlassPalette.inkMuted(context),
               ),
             ),
             GlassPill(
@@ -358,9 +373,9 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
           GlassCard(
             child: Column(
               children: [
-                const Icon(
+                Icon(
                   Icons.event_busy_rounded,
-                  color: GlassPalette.textMuted,
+                  color: GlassPalette.inkMuted(context),
                   size: 36,
                 ),
                 const SizedBox(height: 8),
@@ -369,9 +384,9 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
                       ? 'No allocations have been published yet. Ask the Head of Assessment to generate or upload the allocation sheet.'
                       : 'No slots assigned to you for ${_selectedWeek != null ? 'Week $_selectedWeek' : 'this filter'}${_selectedDay != null ? ' ($_selectedDay)' : ''}.',
                   textAlign: TextAlign.center,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 13,
-                    color: GlassPalette.textSecondary,
+                    color: GlassPalette.inkSecondary(context),
                   ),
                 ),
               ],
@@ -380,16 +395,17 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
         else
           ...weekSlots.map((slot) {
             final accent = GlassPalette.accentForCategory(slot.category);
+            final accentInk = GlassPalette.accentInk(context, accent);
             final isFuture = DateGuardrail.isFutureDate(slot.scheduledDate);
             final dateLabel =
                 slot.scheduledDate.toIso8601String().split('T').first;
 
             return GlassCard(
               margin: const EdgeInsets.only(bottom: 12),
-              tintColor: isFuture ? Colors.white : accent,
+              tintColor: isFuture ? null : accent,
               tintAlpha: isFuture ? 0.05 : 0.10,
               borderColor: isFuture
-                  ? Colors.white.withValues(alpha: 0.15)
+                  ? GlassPalette.subtleTileBorder(context)
                   : accent.withValues(alpha: 0.35),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -404,7 +420,7 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
                         ),
                         child: Icon(
                           GlassPalette.iconForCategory(slot.category),
-                          color: accent,
+                          color: accentInk,
                           size: 19,
                         ),
                       ),
@@ -415,10 +431,10 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
                           children: [
                             Text(
                               '${slot.dayOfWeek} • $dateLabel',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 14.5,
                                 fontWeight: FontWeight.w800,
-                                color: Colors.white,
+                                color: GlassPalette.inkPrimary(context),
                               ),
                             ),
                             Text(
@@ -426,7 +442,7 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
                               style: TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w600,
-                                color: accent,
+                                color: accentInk,
                               ),
                             ),
                           ],
@@ -451,9 +467,9 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
                   const SizedBox(height: 6),
                   Text(
                     slot.department,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 11.5,
-                      color: GlassPalette.textSecondary,
+                      color: GlassPalette.inkSecondary(context),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -479,24 +495,52 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
                             Icons.edit_note_rounded,
                             'Pending',
                           ),
+                        CodeAssessmentStatus.missedPast => (
+                            GlassPalette.rose,
+                            Icons.lock_clock_rounded,
+                            'Missed (Locked)',
+                          ),
+                        CodeAssessmentStatus.unlockedMercy => (
+                            GlassPalette.cyan,
+                            Icons.lock_open_rounded,
+                            'Unlocked (2-Day Mercy)',
+                          ),
                         CodeAssessmentStatus.lockedFuture => (
-                            GlassPalette.textMuted,
+                            GlassPalette.inkMuted(context),
                             Icons.lock_outline_rounded,
                             'Locked',
                           ),
                       };
+                      final badgeInk = status == CodeAssessmentStatus.lockedFuture
+                          ? badgeColor
+                          : GlassPalette.accentInk(context, badgeColor);
 
                       return InkWell(
                         borderRadius: BorderRadius.circular(14),
                         onTap: () {
                           if (status == CodeAssessmentStatus.lockedFuture) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  'Blocked: $dateLabel is a future date. You can only assess today or past dates.',
+                            ScaffoldMessenger.of(context)
+                              ..hideCurrentSnackBar()
+                              ..showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'This assessment day has not arrived yet. You can begin this assessment on '
+                                    '${DateGuardrail.formatDayAndDate(slot.scheduledDate, dayLabel: slot.dayOfWeek)}.',
+                                  ),
                                 ),
-                              ),
-                            );
+                              );
+                            return;
+                          }
+                          if (status == CodeAssessmentStatus.missedPast) {
+                            ScaffoldMessenger.of(context)
+                              ..hideCurrentSnackBar()
+                              ..showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'This assessment day has passed and is now locked. Please explain to the Admin/Head to reopen this teacher if you need to complete it.',
+                                  ),
+                                ),
+                              );
                             return;
                           }
                           widget.onSelectCodeToAssess(slot, code);
@@ -516,7 +560,7 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(badgeIcon, size: 15, color: badgeColor),
+                              Icon(badgeIcon, size: 15, color: badgeInk),
                               const SizedBox(width: 6),
                               Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -524,17 +568,17 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
                                 children: [
                                   Text(
                                     code,
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 12.5,
                                       fontWeight: FontWeight.w800,
-                                      color: Colors.white,
+                                      color: GlassPalette.inkPrimary(context),
                                     ),
                                   ),
                                   Text(
                                     statusLabel,
                                     style: TextStyle(
                                       fontSize: 10,
-                                      color: badgeColor,
+                                      color: badgeInk,
                                       fontWeight: FontWeight.w600,
                                     ),
                                   ),

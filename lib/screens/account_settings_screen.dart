@@ -35,13 +35,26 @@ Future<bool?> showBiometricSetupSheet(
   return showDialog<bool>(
     context: context,
     barrierDismissible: !isFirstLogin,
-    builder: (ctx) => StatefulBuilder(
+    builder: (ctx) => PopScope(
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop && isFirstLogin && !store.deviceBiometrics.onboarded) {
+          store.saveDeviceBiometrics(
+            const DeviceBiometricSettings(
+              onboarded: true,
+              enabled: false,
+              lockMode: BiometricLockMode.alwaysOpen,
+            ),
+          );
+        }
+      },
+      child: StatefulBuilder(
       builder: (ctx, setDlgState) {
         final needsBiometricAuth =
             selectedMode != BiometricLockMode.alwaysOpen;
 
         return Dialog(
-          backgroundColor: GlassPalette.bgMid,
+          backgroundColor: GlassPalette.surfaceDialog(ctx),
+          insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(24),
             side: BorderSide(
@@ -64,9 +77,12 @@ Future<bool?> showBiometricSetupSheet(
                           shape: BoxShape.circle,
                           color: GlassPalette.cyan.withValues(alpha: 0.16),
                         ),
-                        child: const Icon(
+                        child: Icon(
                           Icons.fingerprint_rounded,
-                          color: GlassPalette.cyan,
+                          color: GlassPalette.accentInk(
+                            context,
+                            GlassPalette.cyan,
+                          ),
                           size: 24,
                         ),
                       ),
@@ -79,17 +95,17 @@ Future<bool?> showBiometricSetupSheet(
                               isFirstLogin
                                   ? 'Set Up Device Biometrics'
                                   : 'Configure Biometrics Lock',
-                              style: const TextStyle(
-                                color: Colors.white,
+                              style: TextStyle(
+                                color: GlassPalette.inkPrimary(ctx),
                                 fontSize: 16.5,
                                 fontWeight: FontWeight.w800,
                               ),
                             ),
                             const SizedBox(height: 2),
-                            const Text(
+                            Text(
                               'Applies only to this unique device (not synced to server).',
                               style: TextStyle(
-                                color: GlassPalette.textMuted,
+                                color: GlassPalette.inkMuted(ctx),
                                 fontSize: 11.5,
                               ),
                             ),
@@ -99,10 +115,10 @@ Future<bool?> showBiometricSetupSheet(
                     ],
                   ),
                   const SizedBox(height: 14),
-                  const Text(
+                  Text(
                     'Choose Lock Policy',
                     style: TextStyle(
-                      color: GlassPalette.textSecondary,
+                      color: GlassPalette.inkSecondary(ctx),
                       fontSize: 12.5,
                       fontWeight: FontWeight.w700,
                     ),
@@ -147,18 +163,21 @@ Future<bool?> showBiometricSetupSheet(
                             borderRadius: BorderRadius.circular(14),
                             color: active
                                 ? accent.withValues(alpha: 0.16)
-                                : Colors.white.withValues(alpha: 0.05),
+                                : GlassPalette.subtleTileBg(ctx),
                             border: Border.all(
                               color: active
-                                  ? accent.withValues(alpha: 0.75)
-                                  : Colors.white.withValues(alpha: 0.12),
+                                  ? GlassPalette.accentInk(ctx, accent)
+                                      .withValues(alpha: 0.75)
+                                  : GlassPalette.subtleTileBorder(ctx),
                             ),
                           ),
                           child: Row(
                             children: [
                               Icon(
                                 icon,
-                                color: active ? accent : GlassPalette.textMuted,
+                                color: active
+                                    ? GlassPalette.accentInk(ctx, accent)
+                                    : GlassPalette.inkMuted(ctx),
                                 size: 20,
                               ),
                               const SizedBox(width: 10),
@@ -170,16 +189,16 @@ Future<bool?> showBiometricSetupSheet(
                                       mode.label,
                                       style: TextStyle(
                                         color: active
-                                            ? Colors.white
-                                            : GlassPalette.textSecondary,
+                                            ? GlassPalette.inkPrimary(ctx)
+                                            : GlassPalette.inkSecondary(ctx),
                                         fontSize: 13.5,
                                         fontWeight: FontWeight.w700,
                                       ),
                                     ),
                                     Text(
                                       desc,
-                                      style: const TextStyle(
-                                        color: GlassPalette.textMuted,
+                                      style: TextStyle(
+                                        color: GlassPalette.inkMuted(ctx),
                                         fontSize: 11,
                                       ),
                                     ),
@@ -190,7 +209,9 @@ Future<bool?> showBiometricSetupSheet(
                                 active
                                     ? Icons.radio_button_checked_rounded
                                     : Icons.radio_button_unchecked_rounded,
-                                color: active ? accent : GlassPalette.textMuted,
+                                color: active
+                                    ? GlassPalette.accentInk(ctx, accent)
+                                    : GlassPalette.inkMuted(ctx),
                                 size: 20,
                               ),
                             ],
@@ -201,10 +222,10 @@ Future<bool?> showBiometricSetupSheet(
                   }),
                   if (needsBiometricAuth) ...[
                     const SizedBox(height: 6),
-                    const Text(
+                    Text(
                       'Confirm Account Password',
                       style: TextStyle(
-                        color: GlassPalette.textSecondary,
+                        color: GlassPalette.inkSecondary(ctx),
                         fontSize: 12.5,
                         fontWeight: FontWeight.w700,
                       ),
@@ -213,25 +234,28 @@ Future<bool?> showBiometricSetupSheet(
                     Container(
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(14),
-                        color: Colors.white.withValues(alpha: 0.08),
+                        color: GlassPalette.subtleTileBg(ctx),
                         border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.18),
+                          color: GlassPalette.subtleTileBorder(ctx),
                         ),
                       ),
                       child: TextField(
                         controller: passCtrl,
                         obscureText: obscurePass,
                         enabled: !submitting,
-                        style: const TextStyle(color: Colors.white, fontSize: 14),
+                        style: TextStyle(
+                          color: GlassPalette.inkPrimary(ctx),
+                          fontSize: 14,
+                        ),
                         decoration: InputDecoration(
                           hintText: 'Enter your current password',
-                          hintStyle: const TextStyle(
-                            color: GlassPalette.textMuted,
+                          hintStyle: TextStyle(
+                            color: GlassPalette.inkMuted(ctx),
                             fontSize: 13,
                           ),
-                          prefixIcon: const Icon(
+                          prefixIcon: Icon(
                             Icons.lock_outline_rounded,
-                            color: GlassPalette.textMuted,
+                            color: GlassPalette.inkMuted(ctx),
                             size: 19,
                           ),
                           suffixIcon: IconButton(
@@ -239,7 +263,7 @@ Future<bool?> showBiometricSetupSheet(
                               obscurePass
                                   ? Icons.visibility_rounded
                                   : Icons.visibility_off_rounded,
-                              color: GlassPalette.textMuted,
+                              color: GlassPalette.inkMuted(ctx),
                               size: 19,
                             ),
                             onPressed: () =>
@@ -266,32 +290,38 @@ Future<bool?> showBiometricSetupSheet(
                     ),
                   ],
                   const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      TextButton(
-                        onPressed: submitting
-                            ? null
-                            : () async {
-                                if (isFirstLogin) {
-                                  await store.saveDeviceBiometrics(
-                                    const DeviceBiometricSettings(
-                                      onboarded: true,
-                                      enabled: false,
-                                      lockMode: BiometricLockMode.alwaysOpen,
-                                    ),
-                                  );
-                                }
-                                if (ctx.mounted) Navigator.pop(ctx, false);
-                              },
-                        child: Text(isFirstLogin ? 'Skip (Always Open)' : 'Cancel'),
-                      ),
-                      const SizedBox(width: 8),
-                      ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: GlassPalette.cyan,
-                          foregroundColor: GlassPalette.bgDeep,
+                  SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      alignment: WrapAlignment.end,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        TextButton(
+                          onPressed: submitting
+                              ? null
+                              : () async {
+                                  if (isFirstLogin) {
+                                    await store.saveDeviceBiometrics(
+                                      const DeviceBiometricSettings(
+                                        onboarded: true,
+                                        enabled: false,
+                                        lockMode: BiometricLockMode.alwaysOpen,
+                                      ),
+                                    );
+                                  }
+                                  if (ctx.mounted) Navigator.pop(ctx, false);
+                                },
+                          child: Text(
+                            isFirstLogin ? 'Skip (Always Open)' : 'Cancel',
+                          ),
                         ),
+                        ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: GlassPalette.cyan,
+                            foregroundColor: GlassPalette.bgDeep,
+                          ),
                         onPressed: submitting
                             ? null
                             : () async {
@@ -422,12 +452,14 @@ Future<bool?> showBiometricSetupSheet(
                       ),
                     ],
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
-        );
+        ),
+      );
       },
+      ),
     ),
   ).whenComplete(() => passCtrl.dispose());
 }
@@ -496,17 +528,17 @@ class AccountSettingsScreen extends StatelessWidget {
                       children: [
                         Text(
                           user?.fullName ?? '',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 16.5,
                             fontWeight: FontWeight.w800,
-                            color: Colors.white,
+                            color: GlassPalette.inkPrimary(context),
                           ),
                         ),
                         Text(
                           user?.email ?? '',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 12.5,
-                            color: GlassPalette.textSecondary,
+                            color: GlassPalette.inkSecondary(context),
                           ),
                         ),
                         const SizedBox(height: 6),
@@ -538,7 +570,10 @@ class AccountSettingsScreen extends StatelessWidget {
                       onExitAdminPanel != null
                           ? Icons.exit_to_app_rounded
                           : Icons.admin_panel_settings_rounded,
-                      color: GlassPalette.violet,
+                      color: GlassPalette.accentInk(
+                        context,
+                        GlassPalette.violet,
+                      ),
                       size: 26,
                     ),
                     const SizedBox(width: 12),
@@ -547,16 +582,16 @@ class AccountSettingsScreen extends StatelessWidget {
                         onExitAdminPanel != null
                             ? 'Exit Admin Panel'
                             : 'Open Admin Panel',
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w800,
-                          color: Colors.white,
+                          color: GlassPalette.inkPrimary(context),
                         ),
                       ),
                     ),
-                    const Icon(
+                    Icon(
                       Icons.chevron_right_rounded,
-                      color: GlassPalette.textSecondary,
+                      color: GlassPalette.inkSecondary(context),
                     ),
                   ],
                 ),
@@ -584,9 +619,9 @@ class AccountSettingsScreen extends StatelessWidget {
                       borderRadius: BorderRadius.circular(14),
                       color: GlassPalette.cyan.withValues(alpha: 0.15),
                     ),
-                    child: const Icon(
+                    child: Icon(
                       Icons.settings_rounded,
-                      color: GlassPalette.cyan,
+                      color: GlassPalette.accentInk(context, GlassPalette.cyan),
                       size: 22,
                     ),
                   ),
@@ -595,28 +630,28 @@ class AccountSettingsScreen extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
+                        Text(
                           'Settings',
                           style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w800,
-                            color: Colors.white,
+                            color: GlassPalette.inkPrimary(context),
                           ),
                         ),
                         const SizedBox(height: 2),
                         Text(
                           settingsSummary,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 11.5,
-                            color: GlassPalette.textMuted,
+                            color: GlassPalette.inkMuted(context),
                           ),
                         ),
                       ],
                     ),
                   ),
-                  const Icon(
+                  Icon(
                     Icons.chevron_right_rounded,
-                    color: GlassPalette.textSecondary,
+                    color: GlassPalette.inkSecondary(context),
                   ),
                 ],
               ),
@@ -678,7 +713,9 @@ class _AccountSettingsSubpageState extends State<AccountSettingsSubpage> {
   Widget build(BuildContext context) {
     final store = widget.store;
     return Scaffold(
-      backgroundColor: GlassPalette.bgDeep,
+      backgroundColor: GlassPalette.isLight(context)
+          ? GlassPalette.lightBgTop
+          : GlassPalette.bgDeep,
       body: GlassBackdrop(
         child: SafeArea(
           child: Column(
@@ -690,19 +727,19 @@ class _AccountSettingsSubpageState extends State<AccountSettingsSubpage> {
                   children: [
                     IconButton(
                       onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(
+                      icon: Icon(
                         Icons.arrow_back_rounded,
-                        color: Colors.white,
+                        color: GlassPalette.inkPrimary(context),
                       ),
                     ),
                     const SizedBox(width: 4),
-                    const Expanded(
+                    Expanded(
                       child: Text(
                         'Settings',
                         style: TextStyle(
                           fontSize: 19,
                           fontWeight: FontWeight.w800,
-                          color: Colors.white,
+                          color: GlassPalette.inkPrimary(context),
                         ),
                       ),
                     ),
@@ -723,12 +760,12 @@ class _AccountSettingsSubpageState extends State<AccountSettingsSubpage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Text(
+                              Text(
                                 'Account Identity',
                                 style: TextStyle(
                                   fontSize: 15,
                                   fontWeight: FontWeight.w800,
-                                  color: Colors.white,
+                                  color: GlassPalette.inkPrimary(context),
                                 ),
                               ),
                               const SizedBox(height: 10),
@@ -739,38 +776,113 @@ class _AccountSettingsSubpageState extends State<AccountSettingsSubpage> {
                                 ),
                                 decoration: BoxDecoration(
                                   borderRadius: BorderRadius.circular(14),
-                                  color: Colors.white.withValues(alpha: 0.05),
+                                  color: GlassPalette.subtleTileBg(context),
                                   border: Border.all(
-                                    color: Colors.white.withValues(alpha: 0.12),
+                                    color:
+                                        GlassPalette.subtleTileBorder(context),
                                   ),
                                 ),
                                 child: Row(
                                   children: [
-                                    const Icon(
+                                    Icon(
                                       Icons.lock_outline_rounded,
                                       size: 18,
-                                      color: GlassPalette.textMuted,
+                                      color: GlassPalette.inkMuted(context),
                                     ),
                                     const SizedBox(width: 10),
                                     Expanded(
                                       child: Text(
                                         user?.fullName ?? '',
-                                        style: const TextStyle(
-                                          color: GlassPalette.textSecondary,
+                                        style: TextStyle(
+                                          color:
+                                              GlassPalette.inkSecondary(context),
                                           fontSize: 14,
                                           fontWeight: FontWeight.w600,
                                         ),
                                       ),
                                     ),
-                                    const Text(
+                                    Text(
                                       'Locked',
                                       style: TextStyle(
                                         fontSize: 10.5,
-                                        color: GlassPalette.textMuted,
+                                        color: GlassPalette.inkMuted(context),
                                       ),
                                     ),
                                   ],
                                 ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+
+                        // Appearance: Light / System / Dark selector
+                        GlassCard(
+                          tintColor: GlassPalette.violet,
+                          tintAlpha: 0.08,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                                  Row(
+                                    children: [
+                                      Icon(
+                                        Icons.palette_rounded,
+                                        color: GlassPalette.accentInk(
+                                          context,
+                                          GlassPalette.violet,
+                                        ),
+                                        size: 20,
+                                      ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    'Appearance',
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w800,
+                                      color: GlassPalette.inkPrimary(context),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Choose soft Light Mode, match your device (System), or Dark Mode.',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: GlassPalette.inkMuted(context),
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  GlassPill(
+                                    label: 'Light',
+                                    icon: Icons.light_mode_rounded,
+                                    color: GlassPalette.amber,
+                                    selected: store.themeMode == ThemeMode.light,
+                                    onTap: () =>
+                                        store.setThemeMode(ThemeMode.light),
+                                  ),
+                                  GlassPill(
+                                    label: 'System',
+                                    icon: Icons.brightness_auto_rounded,
+                                    color: GlassPalette.cyan,
+                                    selected:
+                                        store.themeMode == ThemeMode.system,
+                                    onTap: () =>
+                                        store.setThemeMode(ThemeMode.system),
+                                  ),
+                                  GlassPill(
+                                    label: 'Dark',
+                                    icon: Icons.dark_mode_rounded,
+                                    color: GlassPalette.violet,
+                                    selected: store.themeMode == ThemeMode.dark,
+                                    onTap: () =>
+                                        store.setThemeMode(ThemeMode.dark),
+                                  ),
+                                ],
                               ),
                             ],
                           ),
@@ -786,19 +898,23 @@ class _AccountSettingsSubpageState extends State<AccountSettingsSubpage> {
                               children: [
                                 Row(
                                   children: [
-                                    const Icon(
+                                    Icon(
                                       Icons.fingerprint_rounded,
-                                      color: GlassPalette.cyan,
+                                      color: GlassPalette.accentInk(
+                                        context,
+                                        GlassPalette.cyan,
+                                      ),
                                       size: 20,
                                     ),
                                     const SizedBox(width: 8),
-                                    const Expanded(
+                                    Expanded(
                                       child: Text(
                                         'Device Biometrics & Lock',
                                         style: TextStyle(
                                           fontSize: 15,
                                           fontWeight: FontWeight.w800,
-                                          color: Colors.white,
+                                          color:
+                                              GlassPalette.inkPrimary(context),
                                         ),
                                       ),
                                     ),
@@ -815,31 +931,31 @@ class _AccountSettingsSubpageState extends State<AccountSettingsSubpage> {
                                   ],
                                 ),
                                 const SizedBox(height: 6),
-                                const Text(
+                                Text(
                                   'Saved locally on this unique device only.',
                                   style: TextStyle(
                                     fontSize: 11.5,
-                                    color: GlassPalette.textMuted,
+                                    color: GlassPalette.inkMuted(context),
                                   ),
                                 ),
                                 const SizedBox(height: 6),
                                 SwitchListTile.adaptive(
                                   contentPadding: EdgeInsets.zero,
-                                  title: const Text(
+                                  title: Text(
                                     'Biometrics Lock',
                                     style: TextStyle(
                                       fontSize: 14,
                                       fontWeight: FontWeight.w700,
-                                      color: Colors.white,
+                                      color: GlassPalette.inkPrimary(context),
                                     ),
                                   ),
                                   subtitle: Text(
                                     bio.enabled
                                         ? 'Enabled (${bio.lockMode.label})'
                                         : 'Tap to verify password & set up biometrics',
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 11.5,
-                                      color: GlassPalette.textMuted,
+                                      color: GlassPalette.inkMuted(context),
                                     ),
                                   ),
                                   value: bio.enabled,
@@ -870,13 +986,15 @@ class _AccountSettingsSubpageState extends State<AccountSettingsSubpage> {
                                     }
                                   },
                                 ),
-                                const Divider(color: Colors.white10),
-                                const Text(
+                                Divider(
+                                  color: GlassPalette.dividerColor(context),
+                                ),
+                                Text(
                                   'Lock Timing Policy',
                                   style: TextStyle(
                                     fontSize: 12.5,
                                     fontWeight: FontWeight.w700,
-                                    color: GlassPalette.textSecondary,
+                                    color: GlassPalette.inkSecondary(context),
                                   ),
                                 ),
                                 const SizedBox(height: 8),
@@ -921,19 +1039,22 @@ class _AccountSettingsSubpageState extends State<AccountSettingsSubpage> {
                             children: [
                               Row(
                                 children: [
-                                  const Icon(
+                                  Icon(
                                     Icons.security_rounded,
-                                    color: GlassPalette.cyan,
+                                    color: GlassPalette.accentInk(
+                                      context,
+                                      GlassPalette.cyan,
+                                    ),
                                     size: 20,
                                   ),
                                   const SizedBox(width: 8),
-                                  const Expanded(
+                                  Expanded(
                                     child: Text(
                                       'Secret Question & Recovery',
                                       style: TextStyle(
                                         fontSize: 15,
                                         fontWeight: FontWeight.w800,
-                                        color: Colors.white,
+                                        color: GlassPalette.inkPrimary(context),
                                       ),
                                     ),
                                   ),
@@ -954,9 +1075,9 @@ class _AccountSettingsSubpageState extends State<AccountSettingsSubpage> {
                                 (user?.hasSecretQuestion ?? false)
                                     ? 'Question: ${user!.secretQuestion}'
                                     : 'No recovery question configured yet.',
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 12.5,
-                                  color: GlassPalette.textSecondary,
+                                  color: GlassPalette.inkSecondary(context),
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
@@ -999,13 +1120,13 @@ class _AccountSettingsSubpageState extends State<AccountSettingsSubpage> {
                             children: [
                               Row(
                                 children: [
-                                  const Expanded(
+                                  Expanded(
                                     child: Text(
                                       'Change Password',
                                       style: TextStyle(
                                         fontSize: 15,
                                         fontWeight: FontWeight.w800,
-                                        color: Colors.white,
+                                        color: GlassPalette.inkPrimary(context),
                                       ),
                                     ),
                                   ),
@@ -1014,7 +1135,7 @@ class _AccountSettingsSubpageState extends State<AccountSettingsSubpage> {
                                       _obscurePass
                                           ? Icons.visibility_rounded
                                           : Icons.visibility_off_rounded,
-                                      color: GlassPalette.textMuted,
+                                      color: GlassPalette.inkMuted(context),
                                       size: 19,
                                     ),
                                     onPressed: () => setState(
@@ -1027,9 +1148,12 @@ class _AccountSettingsSubpageState extends State<AccountSettingsSubpage> {
                               if (user?.hasSecretQuestion ?? false) ...[
                                 Text(
                                   user!.secretQuestion,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 12.5,
-                                    color: GlassPalette.cyan,
+                                    color: GlassPalette.accentInk(
+                                      context,
+                                      GlassPalette.cyan,
+                                    ),
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
@@ -1099,20 +1223,24 @@ class _AccountSettingsSubpageState extends State<AccountSettingsSubpage> {
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(16),
-        color: Colors.white.withValues(alpha: 0.08),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+        color: GlassPalette.subtleTileBg(context),
+        border: Border.all(color: GlassPalette.subtleTileBorder(context)),
       ),
       child: TextField(
         controller: controller,
         obscureText: _obscurePass,
-        style: const TextStyle(color: Colors.white, fontSize: 14),
+        style: TextStyle(color: GlassPalette.inkPrimary(context), fontSize: 14),
         decoration: InputDecoration(
           hintText: hint,
-          hintStyle: const TextStyle(
-            color: GlassPalette.textMuted,
+          hintStyle: TextStyle(
+            color: GlassPalette.inkMuted(context),
             fontSize: 13.5,
           ),
-          prefixIcon: Icon(icon, color: GlassPalette.textMuted, size: 19),
+          prefixIcon: Icon(
+            icon,
+            color: GlassPalette.inkMuted(context),
+            size: 19,
+          ),
           border: InputBorder.none,
           contentPadding: const EdgeInsets.symmetric(
             horizontal: 14,

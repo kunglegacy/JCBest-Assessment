@@ -1,6 +1,5 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import '../models/phase2_models.dart';
 import '../services/daily_sheet_service.dart';
 import '../services/scoring_engine.dart';
 import '../state/appraisal_store.dart';
@@ -25,14 +24,8 @@ class OfficerSheetsScreen extends StatefulWidget {
 }
 
 class _OfficerSheetsScreenState extends State<OfficerSheetsScreen> {
-  late int _selectedWeek;
+  int? _selectedWeek;
   bool _busy = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _selectedWeek = widget.store.effectiveCurrentWeek.clamp(1, 11);
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -40,16 +33,32 @@ class _OfficerSheetsScreenState extends State<OfficerSheetsScreen> {
     final user = store.currentUser;
     final officerUpper = (user?.fullName ?? '').trim().toUpperCase();
 
-    final weekSlots = store.allocations.where((s) {
-      if (s.weekNumber != _selectedWeek) return false;
+    final myAllSlots = store.allocations.where((s) {
       return (user != null && s.officerId == user.id) ||
           s.officerName.trim().toUpperCase() == officerUpper;
     }).toList();
 
-    final totalCodes = weekSlots.fold<int>(
-      0,
-      (sum, s) => sum + s.staffCodes.length,
-    );
+    final maxVisibleWeek = store.effectiveCurrentWeek + 2;
+    final availableWeeks = myAllSlots
+        .map((s) => s.weekNumber)
+        .where((wk) => wk <= maxVisibleWeek)
+        .toSet()
+        .toList()
+      ..sort();
+
+    final activeWeek = availableWeeks.isEmpty
+        ? null
+        : (availableWeeks.contains(_selectedWeek)
+            ? _selectedWeek!
+            : (availableWeeks.contains(store.effectiveCurrentWeek)
+                ? store.effectiveCurrentWeek
+                : availableWeeks.first));
+
+    final totalCodes = activeWeek == null
+        ? 0
+        : myAllSlots
+            .where((s) => s.weekNumber == activeWeek)
+            .fold<int>(0, (sum, s) => sum + s.staffCodes.length);
 
     final uploadedCount = store.submissions.where((s) {
       final mine = (user != null && s.officerId == user.id) ||
@@ -76,20 +85,20 @@ class _OfficerSheetsScreenState extends State<OfficerSheetsScreen> {
                       borderRadius: BorderRadius.circular(14),
                       color: GlassPalette.cyan.withValues(alpha: 0.22),
                     ),
-                    child: const Icon(
+                    child: Icon(
                       Icons.download_rounded,
-                      color: GlassPalette.cyan,
+                      color: GlassPalette.accentInk(context, GlassPalette.cyan),
                       size: 22,
                     ),
                   ),
                   const SizedBox(width: 12),
-                  const Expanded(
+                  Expanded(
                     child: Text(
                       'Download Assessment Sheet',
                       style: TextStyle(
                         fontSize: 16.5,
                         fontWeight: FontWeight.w800,
-                        color: Colors.white,
+                        color: GlassPalette.inkPrimary(context),
                       ),
                     ),
                   ),
@@ -100,26 +109,31 @@ class _OfficerSheetsScreenState extends State<OfficerSheetsScreen> {
                 children: [
                   Expanded(
                     child: DropdownButtonFormField<int>(
-                      initialValue: _selectedWeek,
-                      dropdownColor: GlassPalette.bgMid,
-                      style: const TextStyle(
-                        color: Colors.white,
+                      initialValue: activeWeek,
+                      dropdownColor: GlassPalette.surfaceDialog(context),
+                      style: TextStyle(
+                        color: GlassPalette.inkPrimary(context),
                         fontWeight: FontWeight.w700,
                       ),
-                      decoration: const InputDecoration(
-                        labelText: 'Week',
-                        labelStyle: TextStyle(color: GlassPalette.textMuted),
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                      items: List.generate(
-                        11,
-                        (i) => DropdownMenuItem<int>(
-                          value: i + 1,
-                          child: Text('Week ${i + 1}'),
+                      decoration: InputDecoration(
+                        labelText: availableWeeks.isEmpty
+                            ? 'No Allocated Weeks'
+                            : 'Allocated Week',
+                        labelStyle: TextStyle(
+                          color: GlassPalette.inkMuted(context),
                         ),
+                        isDense: true,
+                        border: const OutlineInputBorder(),
                       ),
-                      onChanged: _busy
+                      items: availableWeeks
+                          .map(
+                            (wk) => DropdownMenuItem<int>(
+                              value: wk,
+                              child: Text('Week $wk'),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: _busy || availableWeeks.isEmpty
                           ? null
                           : (v) {
                               if (v != null) setState(() => _selectedWeek = v);
@@ -143,12 +157,16 @@ class _OfficerSheetsScreenState extends State<OfficerSheetsScreen> {
                     foregroundColor: GlassPalette.bgDeep,
                     padding: const EdgeInsets.symmetric(vertical: 13),
                   ),
-                  onPressed: _busy ? null : () => _downloadSheet(context),
+                  onPressed: _busy || activeWeek == null
+                      ? null
+                      : () => _downloadSheet(context, activeWeek),
                   icon: const Icon(Icons.table_view_rounded, size: 19),
                   label: Text(
                     _busy
                         ? 'Preparing Sheet...'
-                        : 'Download Week $_selectedWeek (.xlsx)',
+                        : (activeWeek == null
+                            ? 'No Allocated Weeks Available'
+                            : 'Download Week $activeWeek (.xlsx)'),
                     style: const TextStyle(fontWeight: FontWeight.w800),
                   ),
                 ),
@@ -174,9 +192,12 @@ class _OfficerSheetsScreenState extends State<OfficerSheetsScreen> {
                       borderRadius: BorderRadius.circular(14),
                       color: GlassPalette.violet.withValues(alpha: 0.22),
                     ),
-                    child: const Icon(
+                    child: Icon(
                       Icons.upload_file_rounded,
-                      color: GlassPalette.violet,
+                      color: GlassPalette.accentInk(
+                        context,
+                        GlassPalette.violet,
+                      ),
                       size: 22,
                     ),
                   ),
@@ -185,20 +206,23 @@ class _OfficerSheetsScreenState extends State<OfficerSheetsScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
+                        Text(
                           'Upload Completed Sheet',
                           style: TextStyle(
                             fontSize: 16.5,
                             fontWeight: FontWeight.w800,
-                            color: Colors.white,
+                            color: GlassPalette.inkPrimary(context),
                           ),
                         ),
                         if (uploadedCount > 0)
                           Text(
                             '$uploadedCount uploaded this term',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 11.5,
-                              color: GlassPalette.violet,
+                              color: GlassPalette.accentInk(
+                                context,
+                                GlassPalette.violet,
+                              ),
                               fontWeight: FontWeight.w700,
                             ),
                           ),
@@ -216,11 +240,15 @@ class _OfficerSheetsScreenState extends State<OfficerSheetsScreen> {
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(vertical: 13),
                   ),
-                  onPressed: _busy ? null : () => _uploadSheet(context),
+                  onPressed: _busy || (!store.isOnline && !store.offlineTestMode)
+                      ? null
+                      : () => _uploadSheet(context),
                   icon: const Icon(Icons.cloud_upload_rounded, size: 19),
-                  label: const Text(
-                    'Select Filled .xlsx File',
-                    style: TextStyle(fontWeight: FontWeight.w800),
+                  label: Text(
+                    (!store.isOnline && !store.offlineTestMode)
+                        ? 'Online Required to Upload'
+                        : 'Select Filled .xlsx File',
+                    style: const TextStyle(fontWeight: FontWeight.w800),
                   ),
                 ),
               ),
@@ -231,11 +259,11 @@ class _OfficerSheetsScreenState extends State<OfficerSheetsScreen> {
     );
   }
 
-  Future<void> _downloadSheet(BuildContext context) async {
+  Future<void> _downloadSheet(BuildContext context, int weekNumber) async {
     setState(() => _busy = true);
     try {
       final msg = await widget.store.downloadMyWeeklyDailySheet(
-        weekNumber: _selectedWeek,
+        weekNumber: weekNumber,
       );
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -277,7 +305,7 @@ class _OfficerSheetsScreenState extends State<OfficerSheetsScreen> {
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (ctx) => _UploadPreviewSheet(
+      builder: (ctx) => DailyUploadPreviewSheet(
         result: result,
         store: widget.store,
         onCommitted: (count) {
@@ -294,8 +322,12 @@ class _OfficerSheetsScreenState extends State<OfficerSheetsScreen> {
   }
 }
 
-class _UploadPreviewSheet extends StatefulWidget {
-  const _UploadPreviewSheet({
+/// Public preview modal for Daily / Saturday / Night sheet uploads, showing
+/// plain-English grouped error cards (no Excel cell coordinates) and clear
+/// Ready / Marked as Missed / Need Attention summary badges.
+class DailyUploadPreviewSheet extends StatefulWidget {
+  const DailyUploadPreviewSheet({
+    super.key,
     required this.result,
     required this.store,
     required this.onCommitted,
@@ -306,15 +338,26 @@ class _UploadPreviewSheet extends StatefulWidget {
   final void Function(int count) onCommitted;
 
   @override
-  State<_UploadPreviewSheet> createState() => _UploadPreviewSheetState();
+  State<DailyUploadPreviewSheet> createState() =>
+      _DailyUploadPreviewSheetState();
 }
 
-class _UploadPreviewSheetState extends State<_UploadPreviewSheet> {
+class _DailyUploadPreviewSheetState extends State<DailyUploadPreviewSheet> {
   bool _submitting = false;
 
   @override
   Widget build(BuildContext context) {
     final res = widget.result;
+    final errorCards = res.groupedErrorCards;
+    final missed = res.missedEntries;
+    final canSubmit = !res.hasErrors &&
+        (res.submissions.isNotEmpty || missed.isNotEmpty || res.duplicateCount > 0);
+
+    // Group missed entries cleanly by Day for a concise, reassuring summary
+    final missedByDay = <String, List<DailySheetMissedEntry>>{};
+    for (final m in missed) {
+      missedByDay.putIfAbsent(m.dayOfWeek, () => []).add(m);
+    }
 
     return DraggableScrollableSheet(
       initialChildSize: 0.78,
@@ -322,17 +365,17 @@ class _UploadPreviewSheetState extends State<_UploadPreviewSheet> {
       minChildSize: 0.45,
       builder: (_, scrollCtrl) => GlassCard(
         borderRadius: 28,
-        tintColor: GlassPalette.bgMid,
-        tintAlpha: 0.95,
+        tintColor: GlassPalette.surfaceDialog(context),
+        tintAlpha: 0.96,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'Daily Assessment Upload Preview',
+            Text(
+              'Assessment Upload Preview',
               style: TextStyle(
                 fontSize: 17,
                 fontWeight: FontWeight.w800,
-                color: Colors.white,
+                color: GlassPalette.inkPrimary(context),
               ),
             ),
             const SizedBox(height: 8),
@@ -353,13 +396,18 @@ class _UploadPreviewSheetState extends State<_UploadPreviewSheet> {
                     selected: true,
                   ),
                 GlassPill(
-                  label: '${res.submissions.length} Ready',
+                  label: '${res.submissions.length} Ready to Upload',
                   color: GlassPalette.emerald,
                   selected: true,
                 ),
-                if (res.errorIssues.isNotEmpty)
+                GlassPill(
+                  label: '${missed.length} Marked as Missed',
+                  color: GlassPalette.amber,
+                  selected: true,
+                ),
+                if (errorCards.isNotEmpty)
                   GlassPill(
-                    label: '${res.errorIssues.length} Errors',
+                    label: '${errorCards.length} Need Attention',
                     color: GlassPalette.rose,
                     selected: true,
                   ),
@@ -370,9 +418,9 @@ class _UploadPreviewSheetState extends State<_UploadPreviewSheet> {
               child: ListView(
                 controller: scrollCtrl,
                 children: [
-                  if (res.errorIssues.isNotEmpty) ...[
+                  if (errorCards.isNotEmpty) ...[
                     Text(
-                      'ERRORS (${res.errorIssues.length}):',
+                      'NEED ATTENTION (${errorCards.length}):',
                       style: const TextStyle(
                         color: GlassPalette.rose,
                         fontWeight: FontWeight.w800,
@@ -380,12 +428,14 @@ class _UploadPreviewSheetState extends State<_UploadPreviewSheet> {
                       ),
                     ),
                     const SizedBox(height: 6),
-                    ...res.errorIssues.map((i) => _SheetIssueCard(issue: i)),
+                    ...errorCards.map(
+                      (card) => _GroupedErrorCard(card: card),
+                    ),
                     const SizedBox(height: 10),
                   ],
-                  if (res.warningIssues.isNotEmpty) ...[
+                  if (missedByDay.isNotEmpty) ...[
                     Text(
-                      'WARNINGS (${res.warningIssues.length}):',
+                      'MARKED AS MISSED (${missed.length}):',
                       style: const TextStyle(
                         color: GlassPalette.amber,
                         fontWeight: FontWeight.w800,
@@ -393,7 +443,46 @@ class _UploadPreviewSheetState extends State<_UploadPreviewSheet> {
                       ),
                     ),
                     const SizedBox(height: 6),
-                    ...res.warningIssues.map((i) => _SheetIssueCard(issue: i)),
+                    ...missedByDay.entries.map((e) {
+                      final names = e.value
+                          .map(
+                            (m) => m.teacherCode.isNotEmpty
+                                ? '${m.teacherName} (${m.teacherCode})'
+                                : m.teacherName,
+                          )
+                          .join(', ');
+                      return GlassCard(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.all(10),
+                        tintColor: GlassPalette.amber,
+                        tintAlpha: 0.10,
+                        borderColor: GlassPalette.amber.withValues(alpha: 0.35),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${e.key} • ${e.value.length} teacher(s) marked as Missed',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                                color: GlassPalette.accentInk(
+                                  context,
+                                  GlassPalette.amber,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              names,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: GlassPalette.inkSecondary(context),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
                     const SizedBox(height: 10),
                   ],
                   ...res.submissions.map((sub) {
@@ -414,8 +503,8 @@ class _UploadPreviewSheetState extends State<_UploadPreviewSheet> {
                               children: [
                                 Text(
                                   '${sub.matchedTeacherName} (${sub.teacherCode})',
-                                  style: const TextStyle(
-                                    color: Colors.white,
+                                  style: TextStyle(
+                                    color: GlassPalette.inkPrimary(context),
                                     fontWeight: FontWeight.w800,
                                     fontSize: 13.5,
                                   ),
@@ -423,8 +512,8 @@ class _UploadPreviewSheetState extends State<_UploadPreviewSheet> {
                                 const SizedBox(height: 2),
                                 Text(
                                   '${sub.dayOfWeek} • ${sub.classRoom} • ${sub.subject}',
-                                  style: const TextStyle(
-                                    color: GlassPalette.textSecondary,
+                                  style: TextStyle(
+                                    color: GlassPalette.inkSecondary(context),
                                     fontSize: 11.5,
                                   ),
                                 ),
@@ -443,8 +532,11 @@ class _UploadPreviewSheetState extends State<_UploadPreviewSheet> {
                             ),
                             child: Text(
                               projected.toStringAsFixed(2),
-                              style: const TextStyle(
-                                color: GlassPalette.emerald,
+                              style: TextStyle(
+                                color: GlassPalette.accentInk(
+                                  context,
+                                  GlassPalette.emerald,
+                                ),
                                 fontWeight: FontWeight.w800,
                                 fontSize: 13,
                               ),
@@ -457,6 +549,17 @@ class _UploadPreviewSheetState extends State<_UploadPreviewSheet> {
                 ],
               ),
             ),
+            if (errorCards.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              const Text(
+                'Please fix the errors above and reupload',
+                style: TextStyle(
+                  color: GlassPalette.rose,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
             const SizedBox(height: 10),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
@@ -471,9 +574,7 @@ class _UploadPreviewSheetState extends State<_UploadPreviewSheet> {
                     backgroundColor: GlassPalette.emerald,
                     foregroundColor: Colors.white,
                   ),
-                  onPressed: _submitting ||
-                          res.hasErrors ||
-                          res.submissions.isEmpty
+                  onPressed: _submitting || !canSubmit
                       ? null
                       : () async {
                           setState(() => _submitting = true);
@@ -508,60 +609,56 @@ class _UploadPreviewSheetState extends State<_UploadPreviewSheet> {
   }
 }
 
-class _SheetIssueCard extends StatelessWidget {
-  const _SheetIssueCard({required this.issue});
+class _GroupedErrorCard extends StatelessWidget {
+  const _GroupedErrorCard({required this.card});
 
-  final AllocationImportIssue issue;
+  final DailySheetGroupedError card;
 
   @override
   Widget build(BuildContext context) {
-    final isErr = issue.severity == AllocationIssueSeverity.error;
-    final color = isErr ? GlassPalette.rose : GlassPalette.amber;
-
     return GlassCard(
       margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(10),
-      tintColor: color,
+      padding: const EdgeInsets.all(11),
+      tintColor: GlassPalette.rose,
       tintAlpha: 0.12,
-      borderColor: color.withValues(alpha: 0.42),
+      borderColor: GlassPalette.rose.withValues(alpha: 0.45),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            issue.locationLabel,
+            card.headerTitle,
             style: TextStyle(
-              fontSize: 12,
-              fontFamily: 'monospace',
+              fontSize: 13,
               fontWeight: FontWeight.w800,
-              color: color,
+              color: GlassPalette.accentInk(context, GlassPalette.rose),
             ),
           ),
-          if (issue.foundValue.isNotEmpty) ...[
-            const SizedBox(height: 3),
-            Text(
-              'Found: "${issue.foundValue}"',
-              style: const TextStyle(
-                fontSize: 11.5,
-                color: GlassPalette.textMuted,
+          const SizedBox(height: 4),
+          ...card.reasons.map(
+            (r) => Padding(
+              padding: const EdgeInsets.only(bottom: 3),
+              child: Text(
+                r,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: GlassPalette.inkPrimary(context),
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
-          ],
-          const SizedBox(height: 3),
-          Text(
-            issue.problem,
-            style: const TextStyle(
-              fontSize: 12,
-              color: Colors.white,
-              fontWeight: FontWeight.w600,
-            ),
           ),
           const SizedBox(height: 3),
-          Text(
-            'Fix: ${issue.recommendation}',
-            style: const TextStyle(
-              fontSize: 11.5,
-              color: GlassPalette.cyan,
-              fontWeight: FontWeight.w600,
+          ...card.fixes.map(
+            (f) => Padding(
+              padding: const EdgeInsets.only(bottom: 2),
+              child: Text(
+                'How to fix: $f',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: GlassPalette.accentInk(context, GlassPalette.cyan),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
             ),
           ),
         ],

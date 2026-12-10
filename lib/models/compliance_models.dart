@@ -268,6 +268,13 @@ class ComplianceReport {
     );
   }
 
+  static final RegExp _uuidPattern = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+
+  static bool isValidUuid(String? value) =>
+      value != null && _uuidPattern.hasMatch(value.trim());
+
   /// Exact snake_case payload matching `public.compliance_reports` in Postgres.
   Map<String, dynamic> toDbInsertJson() {
     final dateStr = incidentDate.toIso8601String().split('T').first;
@@ -278,7 +285,7 @@ class ComplianceReport {
     const validDivisions = {'Academic', 'CDS', 'Operation', 'Operations', 'Discipline'};
     final safeDivision = validDivisions.contains(division) ? division : 'Academic';
     return {
-      'id': id,
+      if (isValidUuid(id)) 'id': id.trim(),
       'report_number': reportNumber,
       'reporter_name': reporterName,
       'reporter_role': reporterRole,
@@ -292,19 +299,19 @@ class ComplianceReport {
       'division': safeDivision,
       'target_type': targetType,
       'violation_level': violationLevel.clamp(1, 5),
-      if (reportedBy != null && reportedBy!.isNotEmpty) 'reported_by': reportedBy,
-      if (reporterId != null && reporterId!.isNotEmpty) 'reporter_id': reporterId,
+      if (isValidUuid(reportedBy)) 'reported_by': reportedBy!.trim(),
+      if (isValidUuid(reporterId)) 'reporter_id': reporterId!.trim(),
       'reporting_officer':
           reportingOfficer.isNotEmpty ? reportingOfficer : reporterName,
       'date': dateStr,
-      if (staffId != null && staffId!.isNotEmpty) 'staff_id': staffId,
+      if (isValidUuid(staffId)) 'staff_id': staffId!.trim(),
       'staff_name': staffName,
       'staff_code': staffCode,
       if (staffCategory.isNotEmpty) 'staff_category': staffCategory,
       if (checkId != null && checkId!.isNotEmpty) 'check_id': checkId,
-      if (classId != null && classId!.isNotEmpty) 'class_id': classId,
+      if (isValidUuid(classId)) 'class_id': classId!.trim(),
       if (className.isNotEmpty) 'class_name': className,
-      if (subjectId != null && subjectId!.isNotEmpty) 'subject_id': subjectId,
+      if (isValidUuid(subjectId)) 'subject_id': subjectId!.trim(),
       if (subject.isNotEmpty) 'subject': subject,
       'exception_text': exceptionText.isNotEmpty ? exceptionText : exception,
       'exception_tags': exceptionTags,

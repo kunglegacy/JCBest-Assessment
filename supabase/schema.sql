@@ -648,3 +648,332 @@ WHERE LOWER(TRIM(email)) = 'ifeanyiof360@gmail.com';
 -- Tag assessment submission method ('app' vs 'excel_upload') in History
 ALTER TABLE public.appraisal_assessments
   ADD COLUMN IF NOT EXISTS submission_method TEXT DEFAULT 'app';
+
+-- Officer residency ('On School' = TRUE eligible for Night, 'Off School' = FALSE Saturday priority)
+ALTER TABLE public.appraisal_user_roles
+  ADD COLUMN IF NOT EXISTS is_resident BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- Directorate Leadership flag (TRUE = excluded from Weekday, Saturday, Night allocations & Excel officer dropdowns)
+ALTER TABLE public.appraisal_user_roles
+  ADD COLUMN IF NOT EXISTS is_leadership BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- Centralized Allocation Engine Configuration JSONB (Total Weeks, Active Days, CBT Day(s), Saturday ALL Weeks, Capacities)
+ALTER TABLE public.appraisal_term_config
+  ADD COLUMN IF NOT EXISTS allocation_config JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+-- Teacher Night Code, Day of Night Class & explicit Assessable Teacher flag on shared `public.staff`
+ALTER TABLE public.staff
+  ADD COLUMN IF NOT EXISTS night_code TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.staff
+  ADD COLUMN IF NOT EXISTS night_class_day TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.staff
+  ADD COLUMN IF NOT EXISTS is_assessable_teacher BOOLEAN;
+
+-- Manual pin flag for round-trip allocation preservation during rebalance
+ALTER TABLE public.appraisal_allocations
+  ADD COLUMN IF NOT EXISTS is_manually_pinned BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- ============================================================================
+-- FEATURE 1: SNAPSHOT COLUMNS & ATOMIC ADMIN CONSENT DELETE/RETENTION RPCs
+-- Ensures "Delete Teacher Only (Keep Records)" never triggers CASCADE DELETE.
+-- ============================================================================
+ALTER TABLE public.appraisal_assessments
+  ADD COLUMN IF NOT EXISTS teacher_name_snapshot TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.appraisal_assessments
+  ADD COLUMN IF NOT EXISTS teacher_code_snapshot TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE public.appraisal_drafts
+  ADD COLUMN IF NOT EXISTS teacher_name_snapshot TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.appraisal_drafts
+  ADD COLUMN IF NOT EXISTS teacher_code_snapshot TEXT NOT NULL DEFAULT '';
+
+-- Backfill any existing rows with clean snapshots
+UPDATE public.appraisal_assessments
+SET
+  teacher_name_snapshot = COALESCE(
+    NULLIF(TRIM(matched_teacher_name), ''),
+    NULLIF(TRIM(entered_teacher_name), ''),
+    ''
+  ),
+  teacher_code_snapshot = COALESCE(NULLIF(TRIM(staff_code), ''), '')
+WHERE TRIM(teacher_name_snapshot) = '' OR TRIM(teacher_code_snapshot) = '';
+
+UPDATE public.appraisal_drafts
+SET
+  teacher_name_snapshot = COALESCE(
+    NULLIF(TRIM(matched_teacher_name), ''),
+    NULLIF(TRIM(entered_teacher_name), ''),
+    ''
+  ),
+  teacher_code_snapshot = COALESCE(NULLIF(TRIM(staff_code), ''), '')
+WHERE TRIM(teacher_name_snapshot) = '' OR TRIM(teacher_code_snapshot) = '';
+
+CREATE OR REPLACE FUNCTION public.appraisal_sync_teacher_snapshot()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF TRIM(COALESCE(NEW.teacher_name_snapshot, '')) = '' THEN
+    NEW.teacher_name_snapshot := COALESCE(
+      NULLIF(TRIM(NEW.matched_teacher_name), ''),
+      NULLIF(TRIM(NEW.entered_teacher_name), ''),
+      ''
+    );
+  END IF;
+  IF TRIM(COALESCE(NEW.teacher_code_snapshot, '')) = '' THEN
+    NEW.teacher_code_snapshot := COALESCE(TRIM(NEW.staff_code), '');
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_appraisal_assess_snapshot ON public.appraisal_assessments;
+CREATE TRIGGER trg_appraisal_assess_snapshot
+  BEFORE INSERT OR UPDATE ON public.appraisal_assessments
+  FOR EACH ROW EXECUTE FUNCTION public.appraisal_sync_teacher_snapshot();
+
+DROP TRIGGER IF EXISTS trg_appraisal_drafts_snapshot ON public.appraisal_drafts;
+CREATE TRIGGER trg_appraisal_drafts_snapshot
+  BEFORE INSERT OR UPDATE ON public.appraisal_drafts
+  FOR EACH ROW EXECUTE FUNCTION public.appraisal_sync_teacher_snapshot();
+
+-- Permanent Admin Staff Delete RPC (preserves all historical assessment & compliance records)
+CREATE OR REPLACE FUNCTION public.appraisal_force_delete_staff(p_staff_ids UUID[])
+RETURNS INT
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_deleted INT := 0;
+  v_fk RECORD;
+BEGIN
+  IF NOT public.appraisal_is_admin() THEN
+    RAISE EXCEPTION 'Only Appraisal Admins can permanently delete staff.';
+  END IF;
+
+  IF p_staff_ids IS NULL OR array_length(p_staff_ids, 1) IS NULL THEN
+    RETURN 0;
+  END IF;
+
+  -- Snapshot columns + preservation trigger backfill before delete so kept records remain self-contained
+  UPDATE public.appraisal_assessments a
+  SET
+    teacher_name_snapshot = COALESCE(
+      NULLIF(TRIM(a.teacher_name_snapshot), ''),
+      NULLIF(TRIM(a.matched_teacher_name), ''),
+      NULLIF(TRIM(a.entered_teacher_name), ''),
+      s.name,
+      ''
+    ),
+    teacher_code_snapshot = COALESCE(
+      NULLIF(TRIM(a.teacher_code_snapshot), ''),
+      NULLIF(TRIM(a.staff_code), ''),
+      s.staff_code,
+      ''
+    )
+  FROM public.staff s
+  WHERE a.staff_id = s.id
+    AND a.staff_id = ANY(p_staff_ids);
+
+  UPDATE public.appraisal_drafts d
+  SET
+    teacher_name_snapshot = COALESCE(
+      NULLIF(TRIM(d.teacher_name_snapshot), ''),
+      NULLIF(TRIM(d.matched_teacher_name), ''),
+      NULLIF(TRIM(d.entered_teacher_name), ''),
+      s.name,
+      ''
+    ),
+    teacher_code_snapshot = COALESCE(
+      NULLIF(TRIM(d.teacher_code_snapshot), ''),
+      NULLIF(TRIM(d.staff_code), ''),
+      s.staff_code,
+      ''
+    )
+  FROM public.staff s
+  WHERE d.staff_id = s.id
+    AND d.staff_id = ANY(p_staff_ids);
+
+  -- Nullify any nullable FK column pointing to public.staff(id) so history rows stay intact
+  FOR v_fk IN
+    SELECT
+      tc.table_schema,
+      tc.table_name,
+      kcu.column_name
+    FROM information_schema.table_constraints tc
+    JOIN information_schema.key_column_usage kcu
+      ON tc.constraint_name = kcu.constraint_name
+     AND tc.table_schema = kcu.table_schema
+    JOIN information_schema.constraint_column_usage ccu
+      ON ccu.constraint_name = tc.constraint_name
+     AND ccu.table_schema = tc.table_schema
+    JOIN information_schema.columns col
+      ON col.table_schema = tc.table_schema
+     AND col.table_name = tc.table_name
+     AND col.column_name = kcu.column_name
+    WHERE tc.constraint_type = 'FOREIGN KEY'
+      AND ccu.table_schema = 'public'
+      AND ccu.table_name = 'staff'
+      AND ccu.column_name = 'id'
+      AND col.is_nullable = 'YES'
+  LOOP
+    EXECUTE format(
+      'UPDATE %I.%I SET %I = NULL WHERE %I = ANY($1)',
+      v_fk.table_schema, v_fk.table_name, v_fk.column_name, v_fk.column_name
+    ) USING p_staff_ids;
+  END LOOP;
+
+  -- Bypass shared governance DELETE block triggers during explicit permanent Admin delete
+  ALTER TABLE public.staff DISABLE TRIGGER USER;
+  BEGIN
+    DELETE FROM public.staff WHERE id = ANY(p_staff_ids);
+    GET DIAGNOSTICS v_deleted = ROW_COUNT;
+    ALTER TABLE public.staff ENABLE TRIGGER USER;
+  EXCEPTION WHEN OTHERS THEN
+    ALTER TABLE public.staff ENABLE TRIGGER USER;
+    RAISE;
+  END;
+
+  RETURN v_deleted;
+END;
+$$;
+
+-- Atomically remove old teacher records on confirmed teacher replacement
+CREATE OR REPLACE FUNCTION public.appraisal_remove_teacher_old_records(
+  p_assessment_ids TEXT[] DEFAULT '{}',
+  p_draft_ids TEXT[] DEFAULT '{}'
+)
+RETURNS INT
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_deleted INT := 0;
+  v_cnt INT := 0;
+BEGIN
+  IF NOT public.appraisal_is_admin() THEN
+    RAISE EXCEPTION 'Only Appraisal Admins can remove teacher appraisal records.';
+  END IF;
+
+  IF p_assessment_ids IS NOT NULL AND array_length(p_assessment_ids, 1) IS NOT NULL THEN
+    DELETE FROM public.appraisal_assessments WHERE id = ANY(p_assessment_ids);
+    GET DIAGNOSTICS v_cnt = ROW_COUNT;
+    v_deleted := v_deleted + v_cnt;
+  END IF;
+
+  IF p_draft_ids IS NOT NULL AND array_length(p_draft_ids, 1) IS NOT NULL THEN
+    DELETE FROM public.appraisal_drafts WHERE id = ANY(p_draft_ids);
+  END IF;
+
+  RETURN v_deleted;
+END;
+$$;
+
+-- Atomic consent-driven bulk/single delete: deletes consented histories AND
+-- removes staff rows cleanly while preserving kept records with intact snapshots.
+CREATE OR REPLACE FUNCTION public.appraisal_delete_staff_with_consent(
+  p_delete_staff_ids UUID[],
+  p_delete_record_staff_ids UUID[] DEFAULT '{}',
+  p_delete_assessment_ids TEXT[] DEFAULT '{}',
+  p_delete_draft_ids TEXT[] DEFAULT '{}'
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_deleted_staff INT := 0;
+  v_deleted_records INT := 0;
+  v_cnt INT := 0;
+BEGIN
+  IF NOT public.appraisal_is_admin() THEN
+    RAISE EXCEPTION 'Only Appraisal Admins can delete teachers and appraisal records.';
+  END IF;
+
+  IF p_delete_assessment_ids IS NOT NULL AND array_length(p_delete_assessment_ids, 1) IS NOT NULL THEN
+    DELETE FROM public.appraisal_assessments WHERE id = ANY(p_delete_assessment_ids);
+    GET DIAGNOSTICS v_cnt = ROW_COUNT;
+    v_deleted_records := v_deleted_records + v_cnt;
+  END IF;
+
+  IF p_delete_record_staff_ids IS NOT NULL AND array_length(p_delete_record_staff_ids, 1) IS NOT NULL THEN
+    DELETE FROM public.appraisal_assessments WHERE staff_id = ANY(p_delete_record_staff_ids);
+    GET DIAGNOSTICS v_cnt = ROW_COUNT;
+    v_deleted_records := v_deleted_records + v_cnt;
+
+    DELETE FROM public.appraisal_drafts WHERE staff_id = ANY(p_delete_record_staff_ids);
+  END IF;
+
+  IF p_delete_draft_ids IS NOT NULL AND array_length(p_delete_draft_ids, 1) IS NOT NULL THEN
+    DELETE FROM public.appraisal_drafts WHERE id = ANY(p_delete_draft_ids);
+  END IF;
+
+  IF p_delete_staff_ids IS NOT NULL AND array_length(p_delete_staff_ids, 1) IS NOT NULL THEN
+    v_deleted_staff := public.appraisal_force_delete_staff(p_delete_staff_ids);
+  END IF;
+
+  RETURN jsonb_build_object(
+    'deleted_staff', v_deleted_staff,
+    'deleted_records', v_deleted_records
+  );
+END;
+$$;
+
+-- =============================================================================
+-- 7. ADMIN-ONLY MISSED ASSESSMENT MERCY UNLOCKS (48-HOUR / 2-DAY REOPEN WINDOW)
+-- =============================================================================
+CREATE TABLE IF NOT EXISTS public.assessment_mercy_unlocks (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  term_id TEXT NOT NULL DEFAULT '',
+  week_number INT NOT NULL CHECK (week_number BETWEEN 1 AND 14),
+  assessment_date DATE NOT NULL,
+  schedule_type TEXT NOT NULL CHECK (schedule_type IN ('weekday', 'saturday', 'night')),
+  officer_id TEXT NOT NULL,
+  teacher_code TEXT NOT NULL,
+  unlocked_by_admin_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  unlocked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '48 hours'),
+  reason TEXT,
+  CONSTRAINT uq_mercy_unlock_target
+    UNIQUE (term_id, assessment_date, schedule_type, officer_id, teacher_code)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mercy_unlocks_lookup
+  ON public.assessment_mercy_unlocks (officer_id, assessment_date, expires_at);
+
+ALTER TABLE public.assessment_mercy_unlocks ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "mercy_unlocks_select" ON public.assessment_mercy_unlocks;
+CREATE POLICY "mercy_unlocks_select"
+  ON public.assessment_mercy_unlocks
+  FOR SELECT
+  TO authenticated
+  USING (
+    public.appraisal_is_admin()
+    OR officer_id = auth.uid()::text
+  );
+
+DROP POLICY IF EXISTS "mercy_unlocks_admin_insert" ON public.assessment_mercy_unlocks;
+CREATE POLICY "mercy_unlocks_admin_insert"
+  ON public.assessment_mercy_unlocks
+  FOR INSERT
+  TO authenticated
+  WITH CHECK (public.appraisal_is_admin());
+
+DROP POLICY IF EXISTS "mercy_unlocks_admin_update" ON public.assessment_mercy_unlocks;
+CREATE POLICY "mercy_unlocks_admin_update"
+  ON public.assessment_mercy_unlocks
+  FOR UPDATE
+  TO authenticated
+  USING (public.appraisal_is_admin())
+  WITH CHECK (public.appraisal_is_admin());
+
+DROP POLICY IF EXISTS "mercy_unlocks_admin_delete" ON public.assessment_mercy_unlocks;
+CREATE POLICY "mercy_unlocks_admin_delete"
+  ON public.assessment_mercy_unlocks
+  FOR DELETE
+  TO authenticated
+  USING (public.appraisal_is_admin());

@@ -4,20 +4,66 @@ import '../models/assessment_models.dart';
 class DateGuardrail {
   const DateGuardrail._();
 
-  /// Normalizes a [DateTime] to midnight local calendar date (year, month, day).
+  /// Normalizes a [DateTime] to midnight calendar date (year, month, day).
   static DateTime dateOnly(DateTime dt) => DateTime(dt.year, dt.month, dt.day);
 
+  /// Returns the current calendar date normalized to school local timezone (`Africa/Lagos`, UTC+1).
+  /// When a non-UTC test calendar [now] is provided directly, preserves its exact calendar date.
+  static DateTime todayLagos({DateTime? now}) {
+    if (now != null && !now.isUtc) {
+      return dateOnly(now);
+    }
+    final utc = (now ?? DateTime.now()).toUtc();
+    final lagos = utc.add(const Duration(hours: 1));
+    return DateTime(lagos.year, lagos.month, lagos.day);
+  }
+
   /// Returns true if [scheduledDate] is strictly in the future (tomorrow or later)
-  /// relative to [now] (defaults to `DateTime.now()`).
+  /// relative to [now] normalized to `Africa/Lagos` (`YYYY-MM-DD`).
   static bool isFutureDate(DateTime scheduledDate, {DateTime? now}) {
-    final today = dateOnly(now ?? DateTime.now());
+    final today = todayLagos(now: now);
     final target = dateOnly(scheduledDate);
     return target.isAfter(today);
+  }
+
+  /// Returns true if [scheduledDate] is strictly in the past (yesterday or earlier)
+  /// relative to [now] normalized to `Africa/Lagos` (`YYYY-MM-DD`).
+  static bool isPastDate(DateTime scheduledDate, {DateTime? now}) {
+    final today = todayLagos(now: now);
+    final target = dateOnly(scheduledDate);
+    return target.isBefore(today);
   }
 
   /// Returns true if an assessment for [scheduledDate] is permitted (today or past).
   static bool canAssessDate(DateTime scheduledDate, {DateTime? now}) {
     return !isFutureDate(scheduledDate, now: now);
+  }
+
+  static String formatYmd(DateTime dt) =>
+      '${dt.year.toString().padLeft(4, '0')}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+
+  static String formatReadableDate(DateTime dt) {
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    return '${dt.day} ${months[(dt.month - 1).clamp(0, 11)]} ${dt.year}';
+  }
+
+  static String formatDayAndDate(DateTime dt, {String? dayLabel}) {
+    const days = [
+      'Monday',
+      'Tuesday',
+      'Wednesday',
+      'Thursday',
+      'Friday',
+      'Saturday',
+      'Sunday',
+    ];
+    final dName = (dayLabel != null && dayLabel.trim().isNotEmpty)
+        ? dayLabel.trim()
+        : days[(dt.weekday - 1).clamp(0, 6)];
+    return '$dName, ${formatReadableDate(dt)}';
   }
 
   /// Computes the calendar date for a given [weekNumber] (1..9+) and [dayOfWeek]

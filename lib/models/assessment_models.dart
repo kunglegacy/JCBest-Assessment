@@ -1,6 +1,8 @@
 /// Pure-Dart domain models and the exact JC-BEST Schools 10-parameter rubric.
 library;
 
+import '../utils/duration_formatter.dart';
+
 enum AssessmentCategory {
   nurseryPrimary,
   secondary,
@@ -458,6 +460,8 @@ class AssessmentSubmission {
     this.assessmentContext = 'class_assessment',
     this.submissionMethod = 'app',
     this.photoAttachments = const [],
+    this.teacherNameSnapshot = '',
+    this.teacherCodeSnapshot = '',
   }) : subScores = {
           for (final entry in subScores.entries)
             entry.key: List<double>.unmodifiable(entry.value),
@@ -512,6 +516,61 @@ class AssessmentSubmission {
   /// Optional camera/gallery observation photos encoded as JPEG base64 strings.
   final List<String> photoAttachments;
 
+  /// Immutable teacher name/code snapshots retained even if the staff row is deleted.
+  final String teacherNameSnapshot;
+  final String teacherCodeSnapshot;
+
+  String get effectiveTeacherNameSnapshot => teacherNameSnapshot.trim().isNotEmpty
+      ? teacherNameSnapshot.trim()
+      : (matchedTeacherName.trim().isNotEmpty
+          ? matchedTeacherName.trim()
+          : enteredTeacherName.trim());
+
+  String get effectiveTeacherCodeSnapshot => teacherCodeSnapshot.trim().isNotEmpty
+      ? teacherCodeSnapshot.trim()
+      : teacherCode.trim();
+
+  AssessmentSubmission copyWithoutStaffLink() {
+    return AssessmentSubmission(
+      id: id,
+      teacherId: teacherId,
+      officerName: officerName,
+      category: category,
+      weekNumber: weekNumber,
+      cycleNumber: cycleNumber,
+      dayOfWeek: dayOfWeek,
+      date: date,
+      classRoom: classRoom,
+      subject: subject,
+      isAbsent: isAbsent,
+      subScores: subScores,
+      notes: notes,
+      teacherCode: teacherCode,
+      officerId: officerId,
+      allocationId: allocationId,
+      isDraft: isDraft,
+      synced: synced,
+      enteredTeacherName: enteredTeacherName,
+      matchedTeacherName: matchedTeacherName,
+      canonicalTeacherKey: canonicalTeacherKey,
+      staffId: null,
+      matchConfidence: matchConfidence,
+      department: department,
+      classId: classId,
+      subjectId: subjectId,
+      termTitle: termTitle,
+      startedAt: startedAt,
+      completedAt: completedAt,
+      durationSeconds: durationSeconds,
+      isQueuedOffline: isQueuedOffline,
+      assessmentContext: assessmentContext,
+      submissionMethod: submissionMethod,
+      photoAttachments: photoAttachments,
+      teacherNameSnapshot: effectiveTeacherNameSnapshot,
+      teacherCodeSnapshot: effectiveTeacherCodeSnapshot,
+    );
+  }
+
   bool get isControlRoom => assessmentContext == 'control_room';
   bool get isExcelUpload =>
       submissionMethod == 'excel_upload' ||
@@ -522,12 +581,20 @@ class AssessmentSubmission {
   static const int maxCompliantSeconds = 30 * 60;
 
   int get effectiveDurationSeconds {
-    if (durationSeconds > 0) return durationSeconds;
+    if (durationSeconds > 0) {
+      return isDraft && !isQueuedOffline
+          ? durationSeconds.clamp(0, DurationFormatter.maxDraftSessionSeconds)
+          : durationSeconds;
+    }
     if (startedAt != null && completedAt != null) {
       return completedAt!.difference(startedAt!).inSeconds.clamp(0, 86400);
     }
     if (startedAt != null && isDraft && !isQueuedOffline) {
-      return DateTime.now().toUtc().difference(startedAt!).inSeconds.clamp(0, 86400);
+      return DateTime.now()
+          .toUtc()
+          .difference(startedAt!)
+          .inSeconds
+          .clamp(0, DurationFormatter.maxDraftSessionSeconds);
     }
     return 0;
   }
@@ -535,9 +602,7 @@ class AssessmentSubmission {
   String get formattedDuration {
     final secs = effectiveDurationSeconds;
     if (secs <= 0 && startedAt == null) return '—';
-    final mins = secs ~/ 60;
-    final rem = secs % 60;
-    return '${mins}m ${rem.toString().padLeft(2, '0')}s';
+    return DurationFormatter.formatSeconds(secs);
   }
 
   DurationCompliance get durationCompliance {
@@ -678,6 +743,8 @@ class AssessmentSubmission {
         'assessmentContext': assessmentContext,
         'submissionMethod': submissionMethod,
         'photoAttachments': photoAttachments,
+        'teacherNameSnapshot': effectiveTeacherNameSnapshot,
+        'teacherCodeSnapshot': effectiveTeacherCodeSnapshot,
       };
 
   factory AssessmentSubmission.fromJson(Map<String, dynamic> json) {
@@ -735,6 +802,8 @@ class AssessmentSubmission {
       photoAttachments: ((json['photoAttachments'] as List<dynamic>?) ?? const [])
           .map((e) => e.toString())
           .toList(),
+      teacherNameSnapshot: (json['teacherNameSnapshot'] as String?) ?? '',
+      teacherCodeSnapshot: (json['teacherCodeSnapshot'] as String?) ?? '',
     );
   }
 }
@@ -748,6 +817,17 @@ class AppraisalConfig {
     this.currentCycle = 2,
     this.nurPriDivisor = 113.0,
     this.secDivisor = 115.0,
+    this.totalWeeks = 9,
+    this.activeWeekdayNames = const ['Monday', 'Tuesday', 'Wednesday', 'Thursday'],
+    this.cbtDays = const ['Monday'],
+    this.saturdayStartWeek = 2,
+    this.saturdayEndWeek = 9,
+    this.saturdayAllWeeks = const {5, 8},
+    this.nightStartWeek = 2,
+    this.nightEndWeek = 9,
+    this.nightDays = const ['Monday', 'Tuesday', 'Thursday', 'Saturday'],
+    this.locationCapacities = const {},
+    this.defaultDeleteRecordsWeekThreshold = 7,
   }) : _termStartDate = termStartDate;
 
   final String termTitle;
@@ -762,6 +842,128 @@ class AppraisalConfig {
 
   /// Exact Excel denominator for Secondary weighted formula: `4 / 115`.
   final double secDivisor;
+
+  /// Exact number of active assessment weeks configured in Admin Config (e.g., 9).
+  final int totalWeeks;
+
+  /// Active weekday assessment days (e.g. Mon..Thu).
+  final List<String> activeWeekdayNames;
+
+  /// Configured CBT day(s) (`Monday`, `Tuesday`, `Wednesday`, `Thursday`, `Friday`, `Saturday`).
+  final List<String> cbtDays;
+
+  final int saturdayStartWeek;
+  final int saturdayEndWeek;
+  final Set<int> saturdayAllWeeks;
+  final int nightStartWeek;
+  final int nightEndWeek;
+  final List<String> nightDays;
+
+  /// Optional Admin overrides for LocationCategory base capacity (`classroomSec` -> 5, etc.).
+  final Map<String, int> locationCapacities;
+
+  /// Default minimum weeks threshold used in Bulk Teacher Deletion Consent Dialog.
+  final int defaultDeleteRecordsWeekThreshold;
+
+  String get cbtDaysSummary {
+    if (cbtDays.isEmpty) return 'None';
+    String shortDay(String d) {
+      final u = d.trim().toLowerCase();
+      if (u.startsWith('mon')) return 'Mon';
+      if (u.startsWith('tue')) return 'Tue';
+      if (u.startsWith('wed')) return 'Wed';
+      if (u.startsWith('thu')) return 'Thu';
+      if (u.startsWith('fri')) return 'Fri';
+      if (u.startsWith('sat') || u.startsWith('sun')) return 'Sat/Sun';
+      return d;
+    }
+
+    return cbtDays.map(shortDay).join(', ');
+  }
+
+  Map<String, dynamic> toAllocationConfigJson() => {
+        'total_weeks': totalWeeks,
+        'active_weekday_names': activeWeekdayNames,
+        'cbt_days': cbtDays,
+        'saturday_start_week': saturdayStartWeek,
+        'saturday_end_week': saturdayEndWeek,
+        'saturday_all_weeks': saturdayAllWeeks.toList()..sort(),
+        'night_start_week': nightStartWeek,
+        'night_end_week': nightEndWeek,
+        'night_days': nightDays,
+        'location_capacities': locationCapacities,
+        'delete_records_week_threshold': defaultDeleteRecordsWeekThreshold,
+      };
+
+  static AppraisalConfig fromConfigMaps({
+    required String schoolName,
+    required String termTitle,
+    DateTime? termStartDate,
+    int currentWeek = 1,
+    int currentCycle = 1,
+    double nurPriDivisor = 113.0,
+    double secDivisor = 115.0,
+    Map<String, dynamic>? allocationConfig,
+  }) {
+    final ac = allocationConfig ?? const <String, dynamic>{};
+    final totalWks = ((ac['total_weeks'] as num?)?.toInt() ?? 9).clamp(1, 11);
+    final rawDays = (ac['active_weekday_names'] as List<dynamic>?)
+        ?.map((e) => e.toString())
+        .where((e) => e.trim().isNotEmpty)
+        .toList();
+    final rawCbt = (ac['cbt_days'] as List<dynamic>?)
+        ?.map((e) => e.toString())
+        .where((e) => e.trim().isNotEmpty)
+        .toList();
+    final rawSatAll = (ac['saturday_all_weeks'] as List<dynamic>?)
+        ?.map((e) => (e as num).toInt())
+        .where((w) => w >= 1 && w <= 11)
+        .toSet();
+    final rawNightDays = (ac['night_days'] as List<dynamic>?)
+        ?.map((e) => e.toString())
+        .where((e) => e.trim().isNotEmpty)
+        .toList();
+    final rawCaps = <String, int>{};
+    if (ac['location_capacities'] is Map) {
+      (ac['location_capacities'] as Map).forEach((k, v) {
+        if (v is num && v.toInt() > 0) {
+          rawCaps[k.toString()] = v.toInt();
+        }
+      });
+    }
+    return AppraisalConfig(
+      schoolName: schoolName,
+      termTitle: termTitle,
+      termStartDate: termStartDate,
+      currentWeek: currentWeek,
+      currentCycle: currentCycle,
+      nurPriDivisor: nurPriDivisor,
+      secDivisor: secDivisor,
+      totalWeeks: totalWks,
+      activeWeekdayNames: rawDays != null && rawDays.isNotEmpty
+          ? rawDays
+          : const ['Monday', 'Tuesday', 'Wednesday', 'Thursday'],
+      cbtDays: rawCbt ?? const ['Monday'],
+      saturdayStartWeek:
+          ((ac['saturday_start_week'] as num?)?.toInt() ?? 2).clamp(1, totalWks),
+      saturdayEndWeek:
+          ((ac['saturday_end_week'] as num?)?.toInt() ?? totalWks)
+              .clamp(1, totalWks),
+      saturdayAllWeeks: rawSatAll ?? const {5, 8},
+      nightStartWeek:
+          ((ac['night_start_week'] as num?)?.toInt() ?? 2).clamp(1, totalWks),
+      nightEndWeek:
+          ((ac['night_end_week'] as num?)?.toInt() ?? totalWks)
+              .clamp(1, totalWks),
+      nightDays: rawNightDays != null && rawNightDays.isNotEmpty
+          ? rawNightDays
+          : const ['Monday', 'Tuesday', 'Thursday', 'Saturday'],
+      locationCapacities: rawCaps,
+      defaultDeleteRecordsWeekThreshold:
+          ((ac['delete_records_week_threshold'] as num?)?.toInt() ?? 7)
+              .clamp(1, 14),
+    );
+  }
 
   double divisorFor(AssessmentCategory category) {
     switch (category) {
@@ -799,7 +1001,19 @@ class AppraisalConfig {
     int? currentCycle,
     double? nurPriDivisor,
     double? secDivisor,
+    int? totalWeeks,
+    List<String>? activeWeekdayNames,
+    List<String>? cbtDays,
+    int? saturdayStartWeek,
+    int? saturdayEndWeek,
+    Set<int>? saturdayAllWeeks,
+    int? nightStartWeek,
+    int? nightEndWeek,
+    List<String>? nightDays,
+    Map<String, int>? locationCapacities,
+    int? defaultDeleteRecordsWeekThreshold,
   }) {
+    final nextTotalWeeks = (totalWeeks ?? this.totalWeeks).clamp(1, 11);
     return AppraisalConfig(
       termTitle: termTitle ?? this.termTitle,
       schoolName: schoolName ?? this.schoolName,
@@ -808,6 +1022,23 @@ class AppraisalConfig {
       currentCycle: currentCycle ?? this.currentCycle,
       nurPriDivisor: nurPriDivisor ?? this.nurPriDivisor,
       secDivisor: secDivisor ?? this.secDivisor,
+      totalWeeks: nextTotalWeeks,
+      activeWeekdayNames: activeWeekdayNames ?? this.activeWeekdayNames,
+      cbtDays: cbtDays ?? this.cbtDays,
+      saturdayStartWeek:
+          (saturdayStartWeek ?? this.saturdayStartWeek).clamp(1, nextTotalWeeks),
+      saturdayEndWeek:
+          (saturdayEndWeek ?? this.saturdayEndWeek).clamp(1, nextTotalWeeks),
+      saturdayAllWeeks: saturdayAllWeeks ?? this.saturdayAllWeeks,
+      nightStartWeek:
+          (nightStartWeek ?? this.nightStartWeek).clamp(1, nextTotalWeeks),
+      nightEndWeek:
+          (nightEndWeek ?? this.nightEndWeek).clamp(1, nextTotalWeeks),
+      nightDays: nightDays ?? this.nightDays,
+      locationCapacities: locationCapacities ?? this.locationCapacities,
+      defaultDeleteRecordsWeekThreshold: (defaultDeleteRecordsWeekThreshold ??
+              this.defaultDeleteRecordsWeekThreshold)
+          .clamp(1, 14),
     );
   }
 }

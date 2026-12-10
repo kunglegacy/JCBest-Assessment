@@ -11,14 +11,17 @@ import 'teacher_identity_matcher.dart';
 /// Official template-backed exporter and Smart Validator / Importer for
 /// `JCBest_General_Allocations_Template.xlsx`.
 ///
-/// - **Export:** Surgically fills ONLY data cells in `WEEKDAY ASSESSMENT`,
-///   `SATURDAY ASSESSMENT`, and `NIGHT ASSESSMENT` using
-///   [OoxmlTemplateWorkbook], preserving 100% of original template colors,
-///   borders, fonts, column widths, row heights, and merged headers.
+/// - **Export:** Surgically fills `WEEKDAY ASSESSMENT`, `SATURDAY ASSESSMENT`,
+///   and `NIGHT ASSESSMENT`, dynamically expands/sizes weekday rows to any
+///   active officer count `N`, embeds a `veryHidden` `_METADATA_LISTS` sheet
+///   with native Excel Data Validation dropdowns for Officer names and
+///   chronological `CODE - TEACHER NAME` lists, and locks structural cells
+///   under sheet password `12345678`.
 /// - **Smart Import:** Reads edited workbooks with [OoxmlWorkbookReader] and
 ///   validates sheet names, structural headers, dates, code syntax, officer
-///   identities (with fuzzy "Did you mean?" suggestions), and same-day
-///   double-booking — emitting cell-exact [AllocationImportIssue] diagnostics.
+///   identities (with fuzzy "Did you mean?" suggestions), same-day double-booking,
+///   non-resident (`Off School`) Night assignment blocks, and marks edited slots
+///   as `isManuallyPinned = true`.
 class AllocationExcelService {
   const AllocationExcelService._();
 
@@ -28,6 +31,8 @@ class AllocationExcelService {
   static const String sheetWeekday = 'WEEKDAY ASSESSMENT';
   static const String sheetSaturday = 'SATURDAY ASSESSMENT';
   static const String sheetNight = 'NIGHT ASSESSMENT';
+  static const String sheetLists = '_METADATA_LISTS';
+  static const String protectionPassword = '12345678';
 
   static const List<String> expectedSheets = [
     sheetWeekday,
@@ -70,21 +75,100 @@ class AllocationExcelService {
   }
 
   // ===========================================================================
-  // EXPORT (OFFICIAL TEMPLATE ONLY — ZERO VISUAL TAMPERING)
+  // EXPORT (OFFICIAL TEMPLATE + NATIVE DROPDOWNS + SHEET PROTECTION 12345678)
   // ===========================================================================
 
   /// Exports live [slots] directly into `JCBest_General_Allocations_Template.xlsx`
-  /// across `WEEKDAY ASSESSMENT` (19 positions × Weeks 1–11 Mon–Thu),
-  /// `SATURDAY ASSESSMENT` (6 groups × Weeks 1–11), and
-  /// `NIGHT ASSESSMENT` (8 rows × Weeks 1–11 Mon/Tue/Thu/Sat-Sun).
+  /// with native Excel Officer & Chronological Teacher dropdowns and password
+  /// protection (`12345678`).
   static Future<Uint8List> exportAllocationsWorkbook({
     required List<AllocationSlot> slots,
     required List<TeacherProfile> teachers,
     required AppraisalConfig config,
+    List<UserProfile> officers = const [],
     Uint8List? templateBytes,
   }) async {
     final bytes = await _loadTemplate(templateBytes);
     final wb = OoxmlTemplateWorkbook.fromBytes(bytes);
+
+    // 1. Build `veryHidden` _METADATA_LISTS sheet for Excel List Data Validations
+    final listsSheet = wb.addHiddenSheet(
+      name: sheetLists,
+      state: 'veryHidden',
+      protectionPassword: protectionPassword,
+    );
+
+    final leadershipNames = <String>{
+      for (final o in officers)
+        if (o.isLeadership && o.fullName.trim().isNotEmpty)
+          o.fullName.trim().toUpperCase(),
+    };
+
+    final officerNames = <String>{
+      for (final o in officers)
+        if (o.isEligibleForAllocation && o.fullName.trim().isNotEmpty)
+          o.fullName.trim().toUpperCase(),
+      for (final s in slots)
+        if (s.officerName.trim().isNotEmpty &&
+            s.officerName.trim().toUpperCase() != 'ALL' &&
+            !leadershipNames.contains(s.officerName.trim().toUpperCase()))
+          s.officerName.trim().toUpperCase(),
+    }.toList()
+      ..sort();
+
+    final residentNames = <String>{
+      for (final o in officers)
+        if (o.isEligibleForAllocation &&
+            o.isResident &&
+            o.fullName.trim().isNotEmpty)
+          o.fullName.trim().toUpperCase(),
+    }.toList()
+      ..sort();
+
+    final saturdayNames = <String>['ALL', ...officerNames];
+
+    // Chronological Assessable Teacher Names with Codes (`PRI-01 - ORYA EMMANUEL`)
+    final sortedTeachers = teachers
+        .where((t) => !TeacherCode.isNonTeachingOperational(t))
+        .toList()
+      ..sort((a, b) => compareStaffCodesNaturally(a.code, b.code));
+    final seenT = <String>{};
+    final teacherDropdownLabels = <String>[
+      for (final t in sortedTeachers)
+        if (t.code.trim().isNotEmpty &&
+            seenT.add(t.code.trim().toUpperCase()))
+          TeacherCode.fromTeacherProfile(t).formattedDropdownLabel,
+    ];
+
+    listsSheet.setString('A1', 'OFFICERS');
+    for (var i = 0; i < officerNames.length; i++) {
+      listsSheet.setString('A${i + 2}', officerNames[i]);
+    }
+    listsSheet.setString('B1', 'SATURDAY_OFFICERS');
+    for (var i = 0; i < saturdayNames.length; i++) {
+      listsSheet.setString('B${i + 2}', saturdayNames[i]);
+    }
+    listsSheet.setString('C1', 'TEACHERS_CHRONOLOGICAL');
+    for (var i = 0; i < teacherDropdownLabels.length; i++) {
+      listsSheet.setString('C${i + 2}', teacherDropdownLabels[i]);
+    }
+    listsSheet.setString('D1', 'RESIDENT_OFFICERS');
+    final resSource = residentNames.isNotEmpty ? residentNames : officerNames;
+    for (var i = 0; i < resSource.length; i++) {
+      listsSheet.setString('D${i + 2}', resSource[i]);
+    }
+
+    final officerRange = officerNames.isEmpty
+        ? ''
+        : "'$sheetLists'!\$A\$2:\$A\$${officerNames.length + 1}";
+    final satRange = saturdayNames.isEmpty
+        ? ''
+        : "'$sheetLists'!\$B\$2:\$B\$${saturdayNames.length + 1}";
+    final nightRange = resSource.isEmpty
+        ? ''
+        : "'$sheetLists'!\$D\$2:\$D\$${resSource.length + 1}";
+
+    final activeWeeks = config.totalWeeks.clamp(1, AllocationEngine.totalWeeks);
 
     _populateWeekdaySheet(
       wb.sheet(sheetWeekday),
@@ -96,7 +180,10 @@ class AllocationExcelService {
           )
           .toList(),
       config: config,
+      activeWeeks: activeWeeks,
+      officerListRange: officerRange,
     );
+    wb.sheet(sheetWeekday).setSheetProtectionPassword(protectionPassword);
 
     _populateSaturdaySheet(
       wb.sheet(sheetSaturday),
@@ -104,7 +191,10 @@ class AllocationExcelService {
           .where((s) => s.category == AssessmentCategory.saturdaySchool)
           .toList(),
       config: config,
+      activeWeeks: activeWeeks,
+      saturdayOfficerRange: satRange,
     );
+    wb.sheet(sheetSaturday).setSheetProtectionPassword(protectionPassword);
 
     _populateNightSheet(
       wb.sheet(sheetNight),
@@ -112,22 +202,27 @@ class AllocationExcelService {
           .where((s) => s.category == AssessmentCategory.nightSchool)
           .toList(),
       config: config,
+      activeWeeks: activeWeeks,
+      nightOfficerRange: nightRange,
     );
+    wb.sheet(sheetNight).setSheetProtectionPassword(protectionPassword);
 
     return wb.encode();
   }
 
-  static void _populateWeekdaySheet(
+  static int _populateWeekdaySheet(
     OoxmlSheetEditor sheet, {
     required List<AllocationSlot> slots,
     required AppraisalConfig config,
+    required int activeWeeks,
+    required String officerListRange,
   }) {
     if (config.schoolName.trim().isNotEmpty) {
       sheet.setString('A1', '${config.schoolName.trim().toUpperCase()}.');
     }
 
-    // 1. Update Row 5 Excel serial dates for Weeks 1..11 (Mon..Thu => C5..AT5)
-    for (var w = 1; w <= AllocationEngine.totalWeeks; w++) {
+    // 1. Update Row 5 Excel serial dates strictly for configured Weeks 1..activeWeeks
+    for (var w = 1; w <= activeWeeks; w++) {
       for (var dIdx = 0; dIdx < AllocationEngine.weekdayNames.length; dIdx++) {
         final colIdx = 2 + (w - 1) * 4 + dIdx;
         final col = OoxmlCoords.indexToCol(colIdx);
@@ -140,90 +235,79 @@ class AllocationExcelService {
       }
     }
 
-    // 2. Clear previous template officer cells C6:AT24 (keeping styles)
-    for (var r = 6; r <= 24; r++) {
-      for (var c = 2; c < 2 + AllocationEngine.totalWeeks * 4; c++) {
+    // Collect distinct dynamic weekday buckets `(positionLabel, codes)` in EXACT
+    // engine row order (Week 1 earliest day first; NEVER re-sorted alphabetically
+    // by code so the circular diagonal shift across columns stays unbroken!).
+    final distinctGroups =
+        <({String posLabel, AssessmentCategory cat, DutyMode dutyMode, List<String> codes})>[];
+    final seenBucketKeys = <String>{};
+
+    // Stable canonical location pass preserving original list insertion order within each rank
+    final sortedSlots = List<AllocationSlot>.from(slots)
+      ..sort((a, b) {
+        final wCmp = a.weekNumber.compareTo(b.weekNumber);
+        if (wCmp != 0) return wCmp;
+        final dCmp = _weekdayIndex(a.dayOfWeek).compareTo(_weekdayIndex(b.dayOfWeek));
+        if (dCmp != 0) return dCmp;
+        return _locationOrderRank(a.positionLabel)
+            .compareTo(_locationOrderRank(b.positionLabel));
+      });
+
+    for (final s in sortedSlots) {
+      final normPos = _normalizePositionLabel(s.positionLabel);
+      final cleanCodes = _cleanCodes(s.staffCodes);
+      if (cleanCodes.isEmpty) continue;
+      final key = '$normPos|${cleanCodes.join('|')}';
+      if (seenBucketKeys.add(key)) {
+        distinctGroups.add((
+          posLabel: s.positionLabel.trim().toUpperCase(),
+          cat: s.category,
+          dutyMode: s.dutyMode,
+          codes: cleanCodes,
+        ));
+      }
+    }
+
+    final actualRows = distinctGroups.isEmpty ? 1 : distinctGroups.length;
+    final lastActiveRow = 6 + actualRows - 1;
+    final activeColCount = activeWeeks * 4;
+    final maxColIdx = 2 + activeColCount - 1;
+    final lastColLetter = OoxmlCoords.indexToCol(maxColIdx);
+
+    // Expand template dynamically ONLY if N > 19 using Row 24 styles
+    if (lastActiveRow > 24) {
+      final rowTpl = sheet.captureRowTemplate(24);
+      if (rowTpl != null) {
+        for (var r = 25; r <= lastActiveRow; r++) {
+          sheet.stampRowTemplate(rowTpl, r);
+        }
+      }
+    }
+
+    // Clear active officer cells cleanly before writing
+    for (var r = 6; r <= lastActiveRow; r++) {
+      for (var c = 2; c <= maxColIdx; c++) {
         sheet.clearCell('${OoxmlCoords.indexToCol(c)}$r');
       }
     }
 
-    if (slots.isEmpty) return;
-
-    // 3. Map distinct (positionLabel, staffCodes) groups onto the exact 19 rows
-    final rowCount = AllocationEngine.kOfficialWeekdayPositions.length;
-    final rowCanonicalCodes = List<List<String>>.generate(rowCount, (_) => []);
-
-    // Collect distinct code sets per positionLabel, ordered naturally
-    final groupsByLabel = <String, List<List<String>>>{};
-    final seenKeyByLabel = <String, Set<String>>{};
-    for (final s in slots) {
-      final label = _normalizePositionLabel(s.positionLabel);
-      final cleanCodes = _cleanCodes(s.staffCodes);
-      if (cleanCodes.isEmpty) continue;
-      final key = cleanCodes.join('|');
-      final seen = seenKeyByLabel.putIfAbsent(label, () => <String>{});
-      if (seen.add(key)) {
-        groupsByLabel.putIfAbsent(label, () => []).add(cleanCodes);
-      }
-    }
-    for (final list in groupsByLabel.values) {
-      list.sort((a, b) {
-        if (a.isEmpty && b.isEmpty) return 0;
-        if (a.isEmpty) return 1;
-        if (b.isEmpty) return -1;
-        return compareStaffCodesNaturally(a.first, b.first);
-      });
-    }
-
-    // Assign each official row 0..18 its canonical code group
-    final cursorByLabel = <String, int>{};
-    for (var i = 0; i < rowCount; i++) {
-      final pos = AllocationEngine.kOfficialWeekdayPositions[i];
-      final label = _normalizePositionLabel(pos.label);
-      final groups = groupsByLabel[label];
-      if (groups != null && groups.isNotEmpty) {
-        final idx = cursorByLabel[label] ?? 0;
-        if (idx < groups.length) {
-          rowCanonicalCodes[i] = groups[idx];
-          cursorByLabel[label] = idx + 1;
-        }
-      }
-    }
-
-    // Assign any remaining unplaced code groups to empty rows matching category
-    for (final entry in groupsByLabel.entries) {
-      final startIdx = cursorByLabel[entry.key] ?? 0;
-      for (var g = startIdx; g < entry.value.length; g++) {
-        final codes = entry.value[g];
-        final isSec = codes.any((c) => c.startsWith('SEC'));
-        final emptyRow = _findEmptyRow(
-          rowCanonicalCodes,
-          preferCategory: isSec
-              ? AssessmentCategory.secondary
-              : AssessmentCategory.nurseryPrimary,
-        );
-        if (emptyRow != -1) {
-          rowCanonicalCodes[emptyRow] = codes;
-        }
-      }
-    }
-
-    // Write B6:B24 with assigned codes (preserving template position labels A6:A24)
-    for (var i = 0; i < rowCount; i++) {
+    // Populate Col A (Position) and Col B (Assigned Codes) — both LOCKED in Excel!
+    for (var i = 0; i < distinctGroups.length; i++) {
       final excelRow = 6 + i;
-      if (rowCanonicalCodes[i].isNotEmpty) {
-        sheet.setString('B$excelRow', rowCanonicalCodes[i].join(', '));
-      } else {
-        sheet.clearCell('B$excelRow');
-      }
+      final grp = distinctGroups[i];
+      sheet.setString('A$excelRow', grp.posLabel);
+      sheet.setString('B$excelRow', grp.codes.join(', '));
     }
 
-    // 4. Populate officer names in C6:AT24
+    // Map each slot onto its matching row index & populate officer names
+    final rowCanonicalCodes = [
+      for (final g in distinctGroups) g.codes,
+    ];
     final cellOfficers = <String, List<String>>{};
     final occupiedRowForDay = <String, Set<int>>{};
 
     for (final s in slots) {
-      if (s.weekNumber < 1 || s.weekNumber > AllocationEngine.totalWeeks) {
+      if (s.weekNumber < 1 || s.weekNumber > activeWeeks) {
         continue;
       }
       final dayIdx = _weekdayIndex(s.dayOfWeek);
@@ -231,22 +315,14 @@ class AllocationExcelService {
 
       final dayKey = '${s.weekNumber}_$dayIdx';
       final usedRows = occupiedRowForDay.putIfAbsent(dayKey, () => <int>{});
-      final targetRowIdx = _matchWeekdayRowIndex(
+      final targetRowIdx = _matchDynamicWeekdayRowIndex(
         slot: s,
+        groups: distinctGroups,
         rowCanonicalCodes: rowCanonicalCodes,
         usedRowsToday: usedRows,
       );
       if (targetRowIdx == -1) continue;
       usedRows.add(targetRowIdx);
-
-      // If this row didn't have canonical codes yet, seed it now
-      if (rowCanonicalCodes[targetRowIdx].isEmpty && s.staffCodes.isNotEmpty) {
-        rowCanonicalCodes[targetRowIdx] = _cleanCodes(s.staffCodes);
-        sheet.setString(
-          'B${6 + targetRowIdx}',
-          rowCanonicalCodes[targetRowIdx].join(', '),
-        );
-      }
 
       final colIdx = 2 + (s.weekNumber - 1) * 4 + dayIdx;
       final cellRef = '${OoxmlCoords.indexToCol(colIdx)}${6 + targetRowIdx}';
@@ -259,157 +335,257 @@ class AllocationExcelService {
     cellOfficers.forEach((cellRef, officers) {
       sheet.setString(cellRef, officers.join('/'));
     });
+
+    // Unlock ONLY active Officer grid cells C6:<lastCol><lastActiveRow>;
+    // ALL headers, Positions (Col A), and Assigned Codes (Col B) remain LOCKED!
+    // No Excel list validation is attached to Assigned Codes (Col B).
+    final unlockedRefs = <String>{};
+    if (distinctGroups.isNotEmpty) {
+      for (var r = 6; r <= lastActiveRow; r++) {
+        for (var c = 2; c <= maxColIdx; c++) {
+          unlockedRefs.add('${OoxmlCoords.indexToCol(c)}$r');
+        }
+      }
+      if (officerListRange.isNotEmpty) {
+        sheet.addListDataValidation(
+          sqref: 'C6:$lastColLetter$lastActiveRow',
+          formulaRange: officerListRange,
+          errorStyle: 'stop',
+          showErrorMessage: true,
+          promptTitle: 'Directorate Officer',
+          prompt: 'Select an active non-leadership Officer from the list.',
+          errorTitle: 'Invalid Officer',
+          error: 'Select a valid non-leadership Officer from the dropdown list.',
+        );
+      }
+    }
+
+    sheet.enforceStrictSheetLocking(unlockedRefs: unlockedRefs);
+    sheet.trimSheetToBounds(maxColIdx: maxColIdx, maxRowIdx: lastActiveRow);
+    sheet.setFreezePanes(freezeColumns: 2, freezeRows: 5);
+    return lastActiveRow;
   }
 
   static void _populateSaturdaySheet(
     OoxmlSheetEditor sheet, {
     required List<AllocationSlot> slots,
     required AppraisalConfig config,
+    required int activeWeeks,
+    required String saturdayOfficerRange,
   }) {
     if (config.schoolName.trim().isNotEmpty) {
       sheet.setString('A1', '${config.schoolName.trim().toUpperCase()}.');
     }
 
-    // Clear B5:L10 and set B11:L11 = ALL (Supervision row)
-    for (var w = 1; w <= AllocationEngine.totalWeeks; w++) {
-      final col = OoxmlCoords.indexToCol(w); // B=1 .. L=11
+    for (var w = 1; w <= activeWeeks; w++) {
+      final col = OoxmlCoords.indexToCol(w); // B=1 ..
+      sheet.setString('${col}11', 'ALL');
       for (var r = 5; r <= 10; r++) {
         sheet.clearCell('$col$r');
       }
-      sheet.setString('${col}11', 'ALL');
+    }
+    for (var r = 5; r <= 10; r++) {
+      sheet.clearCell('A$r');
     }
 
-    if (slots.isEmpty) return;
+    // Dynamic SEC vs PRI group list up to 6 rows (supports 5 SEC + 1 PRI consolidation!)
+    final rowSpecs = <({bool isPri, List<String> codes})>[];
+    final validSlots = slots
+        .where((s) => s.weekNumber >= 1 && s.weekNumber <= activeWeeks)
+        .toList();
 
-    // Partition distinct Saturday code groups into 4 SEC rows (5..8) + 2 PRI rows (9..10)
-    final secGroups = <List<String>>[];
-    final priGroups = <List<String>>[];
-    final seenSec = <String>{};
-    final seenPri = <String>{};
+    if (validSlots.isNotEmpty) {
+      final secGroups = <List<String>>[];
+      final priGroups = <List<String>>[];
+      final seenSec = <String>{};
+      final seenPri = <String>{};
 
-    for (final s in slots) {
-      final clean = _cleanCodes(s.staffCodes);
-      if (clean.isEmpty) continue;
-      final key = clean.join('|');
-      final isPri = s.department.toUpperCase().contains('PRI') ||
-          s.positionLabel.toUpperCase().contains('PRI') ||
-          clean.every((c) => c.startsWith('SAT-P') || c.startsWith('PRI'));
-      if (isPri) {
-        if (seenPri.add(key)) priGroups.add(clean);
-      } else {
-        if (seenSec.add(key)) secGroups.add(clean);
-      }
-    }
-
-    secGroups.sort((a, b) => compareStaffCodesNaturally(a.first, b.first));
-    priGroups.sort((a, b) => compareStaffCodesNaturally(a.first, b.first));
-
-    final rowCodes = List<List<String>>.generate(6, (_) => []);
-    for (var i = 0; i < 4 && i < secGroups.length; i++) {
-      rowCodes[i] = secGroups[i];
-    }
-    for (var i = 0; i < 2 && i < priGroups.length; i++) {
-      rowCodes[4 + i] = priGroups[i];
-    }
-
-    for (var i = 0; i < 6; i++) {
-      final excelRow = 5 + i;
-      final prefix = i < 4 ? 'SEC' : 'PRI';
-      if (rowCodes[i].isNotEmpty) {
-        sheet.setString('A$excelRow', '$prefix (${rowCodes[i].join(', ')})');
-      } else {
-        sheet.setString('A$excelRow', '$prefix ()');
-      }
-    }
-
-    final cellOfficers = <String, List<String>>{};
-    final usedRowsByWeek = <int, Set<int>>{};
-
-    for (final s in slots) {
-      if (s.weekNumber < 1 || s.weekNumber > AllocationEngine.totalWeeks) {
-        continue;
-      }
-      final isPri = s.department.toUpperCase().contains('PRI') ||
-          s.positionLabel.toUpperCase().contains('PRI');
-      final rangeStart = isPri ? 4 : 0;
-      final rangeEnd = isPri ? 6 : 4;
-      final used = usedRowsByWeek.putIfAbsent(s.weekNumber, () => <int>{});
-      final clean = _cleanCodes(s.staffCodes).toSet();
-
-      var bestRow = -1;
-      var bestScore = -1;
-      for (var r = rangeStart; r < rangeEnd; r++) {
-        final overlap = rowCodes[r].where(clean.contains).length;
-        final freeBonus = used.contains(r) ? 0 : 1000;
-        final score = freeBonus + overlap * 10;
-        if (score > bestScore) {
-          bestScore = score;
-          bestRow = r;
+      for (final s in validSlots) {
+        final clean = _cleanCodes(s.staffCodes);
+        if (clean.isEmpty) continue;
+        final key = clean.join('|');
+        final isPri = s.department.toUpperCase().contains('PRI') ||
+            s.positionLabel.toUpperCase().contains('PRI') ||
+            clean.every((c) => c.startsWith('SAT-P') || c.startsWith('PRI'));
+        if (isPri) {
+          if (seenPri.add(key)) priGroups.add(clean);
+        } else {
+          if (seenSec.add(key)) secGroups.add(clean);
         }
       }
-      if (bestRow == -1) continue;
-      used.add(bestRow);
 
-      final col = OoxmlCoords.indexToCol(s.weekNumber);
-      final cellRef = '$col${5 + bestRow}';
-      final name = s.officerName.trim().toUpperCase();
-      if (name.isEmpty) continue;
-      final list = cellOfficers.putIfAbsent(cellRef, () => <String>[]);
-      if (!list.contains(name)) list.add(name);
+      secGroups.sort((a, b) => compareStaffCodesNaturally(a.first, b.first));
+      priGroups.sort((a, b) => compareStaffCodesNaturally(a.first, b.first));
+
+      for (final g in secGroups) {
+        if (rowSpecs.length >= 6) break;
+        rowSpecs.add((isPri: false, codes: g));
+      }
+      for (final g in priGroups) {
+        if (rowSpecs.length >= 6) break;
+        rowSpecs.add((isPri: true, codes: g));
+      }
+
+      for (var i = 0; i < rowSpecs.length; i++) {
+        final excelRow = 5 + i;
+        final spec = rowSpecs[i];
+        final prefix = spec.isPri ? 'PRI' : 'SEC';
+        sheet.setString('A$excelRow', '$prefix (${spec.codes.join(', ')})');
+      }
+
+      final cellOfficers = <String, List<String>>{};
+      final usedRowsByWeek = <int, Set<int>>{};
+
+      for (final s in validSlots) {
+        final isPri = s.department.toUpperCase().contains('PRI') ||
+            s.positionLabel.toUpperCase().contains('PRI');
+        final used = usedRowsByWeek.putIfAbsent(s.weekNumber, () => <int>{});
+        final clean = _cleanCodes(s.staffCodes).toSet();
+
+        var bestRow = -1;
+        var bestScore = -1;
+        for (var r = 0; r < rowSpecs.length; r++) {
+          if (rowSpecs[r].isPri != isPri) continue;
+          final overlap = rowSpecs[r].codes.where(clean.contains).length;
+          final freeBonus = used.contains(r) ? 0 : 1000;
+          final score = freeBonus + overlap * 10;
+          if (score > bestScore) {
+            bestScore = score;
+            bestRow = r;
+          }
+        }
+        if (bestRow == -1) continue;
+        used.add(bestRow);
+
+        final col = OoxmlCoords.indexToCol(s.weekNumber);
+        final cellRef = '$col${5 + bestRow}';
+        final name = s.officerName.trim().toUpperCase();
+        if (name.isEmpty) continue;
+        final list = cellOfficers.putIfAbsent(cellRef, () => <String>[]);
+        if (!list.contains(name)) list.add(name);
+      }
+
+      cellOfficers.forEach((cellRef, officers) {
+        sheet.setString(cellRef, officers.join('/'));
+      });
     }
 
-    cellOfficers.forEach((cellRef, officers) {
-      sheet.setString(cellRef, officers.join('/'));
-    });
+    // Unlock ONLY active Officer grid cells B5:<lastSatCol><5 + rowSpecs.length - 1>;
+    // ALL Col A Assigned Codes, headers (Rows 1..4), and footers (Rows 11..13) are LOCKED!
+    final unlockedRefs = <String>{};
+    final lastSatRow = 5 + rowSpecs.length - 1;
+    final lastSatCol = OoxmlCoords.indexToCol(activeWeeks);
+    if (rowSpecs.isNotEmpty) {
+      for (var r = 5; r <= lastSatRow; r++) {
+        for (var w = 1; w <= activeWeeks; w++) {
+          unlockedRefs.add('${OoxmlCoords.indexToCol(w)}$r');
+        }
+      }
+      if (saturdayOfficerRange.isNotEmpty) {
+        sheet.addListDataValidation(
+          sqref: 'B5:$lastSatCol$lastSatRow',
+          formulaRange: saturdayOfficerRange,
+          errorStyle: 'stop',
+          showErrorMessage: true,
+          promptTitle: 'Saturday Officer',
+          prompt: 'Select an Officer or ALL from the dropdown list.',
+          errorTitle: 'Invalid Officer',
+          error: 'Select a valid Officer or ALL from the list.',
+        );
+      }
+    }
+
+    sheet.enforceStrictSheetLocking(unlockedRefs: unlockedRefs);
+    sheet.trimSheetToBounds(maxColIdx: activeWeeks, maxRowIdx: 13);
+    sheet.setFreezePanes(freezeColumns: 1, freezeRows: 4);
   }
 
   static void _populateNightSheet(
     OoxmlSheetEditor sheet, {
     required List<AllocationSlot> slots,
     required AppraisalConfig config,
+    required int activeWeeks,
+    required String nightOfficerRange,
   }) {
     if (config.schoolName.trim().isNotEmpty) {
       sheet.setString('A1', '${config.schoolName.trim().toUpperCase()}.');
     }
 
-    // Clear C6:AT13
+    final activeColCount = activeWeeks * 4;
+    final maxColIdx = 2 + activeColCount - 1;
+    final lastColLetter = OoxmlCoords.indexToCol(maxColIdx);
+
+    // Clear all template placeholder rows 6..13 first
     for (var r = 6; r <= 13; r++) {
-      for (var c = 2; c < 2 + AllocationEngine.totalWeeks * 4; c++) {
+      sheet.clearCell('A$r');
+      sheet.clearCell('B$r');
+      for (var c = 2; c <= maxColIdx; c++) {
         sheet.clearCell('${OoxmlCoords.indexToCol(c)}$r');
       }
     }
 
-    if (slots.isEmpty) return;
+    final validSlots = slots
+        .where((s) => s.weekNumber >= 1 && s.weekNumber <= activeWeeks)
+        .toList();
 
-    final rowCodes = List<List<String>>.generate(8, (_) => []);
+    if (validSlots.isEmpty) {
+      sheet.setString('A6', 'No Night assessment codes found in database');
+      sheet.enforceStrictSheetLocking(unlockedRefs: const {});
+      sheet.trimSheetToBounds(maxColIdx: maxColIdx, maxRowIdx: 6);
+      return;
+    }
+
+    // Build dynamic adjacent rows ONLY for active Night pools (Boys, Girls, or dedicated CBT)
+    final rowSpecs = <({
+      int nightSlotIdx,
+      String wingKind,
+      String posLabel,
+      List<String> codes,
+    })>[];
+    final rowIndexByKey = <String, int>{};
+
+    String wingKindOf(AllocationSlot s) {
+      if (s.positionLabel.toUpperCase().contains('C.B.T') ||
+          s.department.toUpperCase().contains('CBT')) {
+        return 'CBT';
+      }
+      return _isFemaleNightSlot(s) ? 'G' : 'B';
+    }
+
+    int wingOrderOf(String kind) => switch (kind) {
+          'B' => 0,
+          'G' => 1,
+          _ => 2,
+        };
+
+    final sortedNight = List<AllocationSlot>.from(validSlots)
+      ..sort((a, b) {
+        final dCmp = _nightDayColumnOffset(a).compareTo(_nightDayColumnOffset(b));
+        if (dCmp != 0) return dCmp;
+        return wingOrderOf(wingKindOf(a)).compareTo(wingOrderOf(wingKindOf(b)));
+      });
+
+    for (final s in sortedNight) {
+      final nightSlotIdx = _nightDayColumnOffset(s);
+      final wKind = wingKindOf(s);
+      final key = '$nightSlotIdx|$wKind';
+      if (!rowIndexByKey.containsKey(key) && rowSpecs.length < 8) {
+        rowIndexByKey[key] = rowSpecs.length;
+        rowSpecs.add((
+          nightSlotIdx: nightSlotIdx,
+          wingKind: wKind,
+          posLabel: s.positionLabel.trim().toUpperCase(),
+          codes: _cleanCodes(s.staffCodes),
+        ));
+      }
+    }
+
     final cellOfficers = <String, List<String>>{};
-
-    for (final s in slots) {
-      if (s.weekNumber < 1 || s.weekNumber > AllocationEngine.totalWeeks) {
-        continue;
-      }
-      final nightSlotIdx = _nightDayColumnOffset(s); // 0=MON, 1=TUES, 2=THURS, 3=SAT/SUN
-      final isFemale = s.department.toUpperCase().contains('FEMALE') ||
-          s.staffCodes.any(
-            (c) =>
-                c.toUpperCase().contains('-G') || c.toUpperCase().endsWith('G'),
-          );
-
-      // Exact template row mapping (0..7 -> Excel R6..R13):
-      // MON: R6 Boys (0), R7 Girls (1)
-      // TUES: R8 Girls (2), R9 Boys (3)
-      // THURS: R10 Girls (4), R11 Boys (5)
-      // SAT/SUN: R12 Boys (6), R13 Girls (7)
-      final rowIdx = switch (nightSlotIdx) {
-        0 => isFemale ? 1 : 0,
-        1 => isFemale ? 2 : 3,
-        2 => isFemale ? 4 : 5,
-        _ => isFemale ? 7 : 6,
-      };
-
-      if (rowCodes[rowIdx].isEmpty && s.staffCodes.isNotEmpty) {
-        rowCodes[rowIdx] = _cleanCodes(s.staffCodes);
-      }
+    for (final s in validSlots) {
+      final nightSlotIdx = _nightDayColumnOffset(s);
+      final key = '$nightSlotIdx|${wingKindOf(s)}';
+      final rowIdx = rowIndexByKey[key];
+      if (rowIdx == null) continue;
 
       final colIdx = 2 + (s.weekNumber - 1) * 4 + nightSlotIdx;
       final cellRef = '${OoxmlCoords.indexToCol(colIdx)}${6 + rowIdx}';
@@ -419,26 +595,59 @@ class AllocationExcelService {
       if (!list.contains(name)) list.add(name);
     }
 
-    for (var i = 0; i < 8; i++) {
-      if (rowCodes[i].isNotEmpty) {
-        sheet.setString('B${6 + i}', rowCodes[i].join(', '));
-      } else {
-        sheet.clearCell('B${6 + i}');
-      }
+    for (var i = 0; i < rowSpecs.length; i++) {
+      final excelRow = 6 + i;
+      final spec = rowSpecs[i];
+      sheet.setString('A$excelRow', spec.posLabel);
+      sheet.setString('B$excelRow', spec.codes.join(', '));
     }
 
     cellOfficers.forEach((cellRef, officers) {
       sheet.setString(cellRef, officers.join('/'));
     });
+
+    final lastNightRow = 5 + rowSpecs.length;
+    final unlockedRefs = <String>{};
+    for (var r = 6; r <= lastNightRow; r++) {
+      for (var c = 2; c <= maxColIdx; c++) {
+        unlockedRefs.add('${OoxmlCoords.indexToCol(c)}$r');
+      }
+    }
+    if (nightOfficerRange.isNotEmpty && rowSpecs.isNotEmpty) {
+      sheet.addListDataValidation(
+        sqref: 'C6:$lastColLetter$lastNightRow',
+        formulaRange: nightOfficerRange,
+        errorStyle: 'stop',
+        showErrorMessage: true,
+        promptTitle: 'Resident Officer Only',
+        prompt: 'Only On School (Resident) non-leadership Officers may assess Night School.',
+        errorTitle: 'Invalid Night Officer',
+        error: 'Only On School (Resident) non-leadership Officers are allowed for Night School.',
+      );
+    }
+
+    sheet.enforceStrictSheetLocking(unlockedRefs: unlockedRefs);
+    sheet.trimSheetToBounds(maxColIdx: maxColIdx, maxRowIdx: lastNightRow);
+    sheet.setFreezePanes(freezeColumns: 2, freezeRows: 5);
+  }
+
+  static bool _isFemaleNightSlot(AllocationSlot s) {
+    if (s.department.toUpperCase().contains('FEMALE')) return true;
+    return s.staffCodes.any(
+      (c) =>
+          c.toUpperCase().contains('-G') ||
+          RegExp(r'^\d+G$').hasMatch(c.toUpperCase()),
+    );
   }
 
   // ===========================================================================
-  // SMART IMPORT VALIDATOR & DIFF ENGINE
+  // SMART IMPORT VALIDATOR & DIFF ENGINE (CONFLICT & RESIDENCY CHECKS)
   // ===========================================================================
 
   /// Parses an Admin-edited `JCBest_General_Allocations_Template.xlsx`, runs
-  /// comprehensive cell-level validation across all 3 sheets, and computes
-  /// exact diffs against [existingSlots].
+  /// comprehensive cell-level validation across all 3 sheets (including
+  /// non-resident Night guardrails and double-booking checks), and marks
+  /// modified/added slots as `isManuallyPinned = true`.
   static AllocationDiffResult parseAndDiffAllocationsWorkbook({
     required Uint8List bytes,
     required List<AllocationSlot> existingSlots,
@@ -473,7 +682,6 @@ class AllocationExcelService {
     final issues = <AllocationImportIssue>[];
     final parsed = <AllocationSlot>[];
 
-    // 1. Validate required worksheets exist (detect typos/renames!)
     final presentSheets = reader.sheets.keys.toSet();
     for (final expected in expectedSheets) {
       if (!presentSheets.contains(expected)) {
@@ -504,18 +712,20 @@ class AllocationExcelService {
               foundValue: presentSheets.join(', '),
               problem: 'Required worksheet tab "$expected" is missing.',
               recommendation:
-                  'Use the official General Allocations template exported from this app (must contain WEEKDAY ASSESSMENT, SATURDAY ASSESSMENT, and NIGHT ASSESSMENT).',
+                  'Use the official General Allocations template exported from this app.',
             ),
           );
         }
       }
     }
 
-    // Build lookup indexes for smart code & officer validation
     final codeIndex = _StaffCodeIndex.fromTeachers(teachers);
     final officerIndex = _OfficerLookupIndex.fromProfiles(profiles);
+    final residentById = <String, bool>{
+      for (final p in profiles) p.id: p.isResident,
+    };
+    final hasAnyResidentDefined = profiles.any((p) => p.isResident);
 
-    // 2. Parse & validate WEEKDAY ASSESSMENT
     final weekdaySheet = reader.sheets[sheetWeekday];
     if (weekdaySheet != null) {
       _parseWeekdaySheet(
@@ -528,7 +738,6 @@ class AllocationExcelService {
       );
     }
 
-    // 3. Parse & validate SATURDAY ASSESSMENT
     final satSheet = reader.sheets[sheetSaturday];
     if (satSheet != null) {
       _parseSaturdaySheet(
@@ -541,7 +750,6 @@ class AllocationExcelService {
       );
     }
 
-    // 4. Parse & validate NIGHT ASSESSMENT
     final nightSheet = reader.sheets[sheetNight];
     if (nightSheet != null) {
       _parseNightSheet(
@@ -549,12 +757,13 @@ class AllocationExcelService {
         config: config,
         codeIndex: codeIndex,
         officerIndex: officerIndex,
+        residentById: residentById,
+        hasAnyResidentDefined: hasAnyResidentDefined,
         parsed: parsed,
         issues: issues,
       );
     }
 
-    // 5. Compute exact diffs against existingSlots (matching stably by slot key)
     final (matchedParsed, diffs) = _reconcileAndDiff(
       parsedSlots: parsed,
       existingSlots: existingSlots,
@@ -586,7 +795,6 @@ class AllocationExcelService {
     required List<AllocationSlot> parsed,
     required List<AllocationImportIssue> issues,
   }) {
-    // Structural header checks
     final a5 = sheet.textOf('A5');
     if (!a5.toUpperCase().contains('POSITION')) {
       issues.add(
@@ -622,9 +830,9 @@ class AllocationExcelService {
       );
     }
 
-    // Parse & validate Week headers (R4) and Dates (R5) for Weeks 1..11
+    final activeWeeks = config.totalWeeks.clamp(1, AllocationEngine.totalWeeks);
     final colSchedule = <int, ({int week, String dayOfWeek, DateTime date})>{};
-    for (var w = 1; w <= AllocationEngine.totalWeeks; w++) {
+    for (var w = 1; w <= activeWeeks; w++) {
       final startCol = 2 + (w - 1) * 4;
       final wkColLetter = OoxmlCoords.indexToCol(startCol);
       final wkHeader = sheet.textAt(startCol, 4);
@@ -656,7 +864,9 @@ class AllocationExcelService {
           dayOfWeek: AllocationEngine.weekdayNames[dIdx],
         );
 
-        if (dateCell != null && dateCell.text.trim().isNotEmpty && parsedDate == null) {
+        if (dateCell != null &&
+            dateCell.text.trim().isNotEmpty &&
+            parsedDate == null) {
           issues.add(
             AllocationImportIssue(
               severity: AllocationIssueSeverity.error,
@@ -681,7 +891,6 @@ class AllocationExcelService {
       }
     }
 
-    // Track per-column officer double-booking: colIdx -> {officerKey -> firstCellRef}
     final dayOfficerSeen = <int, Map<String, String>>{};
     final maxDataRow = sheet.maxRow > 24 ? sheet.maxRow : 24;
 
@@ -689,9 +898,8 @@ class AllocationExcelService {
       final posText = sheet.textAt(0, row);
       final rawCodes = sheet.textAt(1, row);
 
-      // Check whether any officer is entered on this row
       final rowEntries = <({int colIdx, String rawText})>[];
-      for (var colIdx = 2; colIdx < 2 + AllocationEngine.totalWeeks * 4; colIdx++) {
+      for (var colIdx = 2; colIdx < 2 + activeWeeks * 4; colIdx++) {
         final val = sheet.textAt(colIdx, row);
         if (val.isNotEmpty) {
           rowEntries.add((colIdx: colIdx, rawText: val));
@@ -702,30 +910,6 @@ class AllocationExcelService {
         continue;
       }
 
-      // Skip extra trailing note rows beyond row 24 if no officers present
-      if (row > 24 && rowEntries.isEmpty) continue;
-
-      if (row > 24 && rowEntries.isNotEmpty) {
-        issues.add(
-          AllocationImportIssue(
-            severity: AllocationIssueSeverity.warning,
-            sheetName: sheetWeekday,
-            cellRef: 'A$row',
-            row: row,
-            columnLetter: 'A',
-            foundValue: posText,
-            problem:
-                'Extra row found below the 19 official positions (Row 24).',
-            recommendation:
-                'Keep weekday positions within Rows 6–24 so template visuals stay aligned.',
-          ),
-        );
-      }
-
-      final fallbackPos = (row >= 6 && row <= 24)
-          ? AllocationEngine.kOfficialWeekdayPositions[row - 6]
-          : null;
-
       if (posText.isEmpty && rowEntries.isNotEmpty) {
         issues.add(
           AllocationImportIssue(
@@ -735,19 +919,18 @@ class AllocationExcelService {
             row: row,
             columnLetter: 'A',
             foundValue: '',
-            problem: 'Missing Assessment Position label on a row with assigned officers.',
+            problem:
+                'Missing Assessment Position label on a row with assigned officers.',
             recommendation:
-                'Enter the position label in $sheetWeekday!A$row${fallbackPos != null ? ' (e.g. "${fallbackPos.label}")' : ''}.',
+                'Enter the position label in $sheetWeekday!A$row (e.g. CLASSROOM (SEC) or PRIMARY CONT.ROOM).',
           ),
         );
       }
 
-      final posLabel =
-          posText.isNotEmpty ? posText : (fallbackPos?.label ?? 'CLASSROOM');
-      final rowCat = _inferWeekdayCategory(posLabel, rawCodes, fallbackPos);
-      final rowDuty = _inferDutyMode(posLabel, fallbackPos);
+      final posLabel = posText.isNotEmpty ? posText : 'CLASSROOM (SEC)';
+      final rowCat = _inferWeekdayCategory(posLabel, rawCodes);
+      final rowDuty = _inferDutyMode(posLabel);
 
-      // Parse & validate codes in Col B
       final codes = _parseAndValidateCodesCell(
         sheetName: sheetWeekday,
         cellRef: 'B$row',
@@ -762,13 +945,11 @@ class AllocationExcelService {
 
       final dominantDept = codeIndex.dominantDepartment(
         codes,
-        fallbackPos?.defaultDepartment ??
-            (rowCat == AssessmentCategory.secondary
-                ? 'SECONDARY SCHOOL'
-                : 'PRIMARY SCHOOL'),
+        rowCat == AssessmentCategory.secondary
+            ? 'SECONDARY SCHOOL'
+            : 'PRIMARY SCHOOL',
       );
 
-      // Parse & validate each officer cell in C..AT
       for (final entry in rowEntries) {
         final colLetter = OoxmlCoords.indexToCol(entry.colIdx);
         final cellRef = '$colLetter$row';
@@ -856,9 +1037,9 @@ class AllocationExcelService {
       );
     }
 
-    // Validate WK 1..11 headers in B4:L4
+    final activeWeeks = config.totalWeeks.clamp(1, AllocationEngine.totalWeeks);
     final weekByCol = <int, int>{};
-    for (var w = 1; w <= AllocationEngine.totalWeeks; w++) {
+    for (var w = 1; w <= activeWeeks; w++) {
       final colIdx = w; // B=1 .. L=11
       final colLetter = OoxmlCoords.indexToCol(colIdx);
       final hdr = sheet.textAt(colIdx, 4);
@@ -873,8 +1054,7 @@ class AllocationExcelService {
             columnLetter: colLetter,
             foundValue: hdr,
             problem: 'Expected Saturday week header "WK $w" in ${colLetter}4.',
-            recommendation:
-                'Restore $sheetSaturday!${colLetter}4 to "WK $w".',
+            recommendation: 'Restore $sheetSaturday!${colLetter}4 to "WK $w".',
           ),
         );
       }
@@ -886,7 +1066,7 @@ class AllocationExcelService {
     for (var row = 5; row <= 10; row++) {
       final rawCodes = sheet.textAt(0, row);
       final rowEntries = <({int colIdx, String rawText})>[];
-      for (var colIdx = 1; colIdx <= AllocationEngine.totalWeeks; colIdx++) {
+      for (var colIdx = 1; colIdx <= activeWeeks; colIdx++) {
         final val = sheet.textAt(colIdx, row);
         if (val.isNotEmpty) {
           rowEntries.add((colIdx: colIdx, rawText: val));
@@ -894,7 +1074,8 @@ class AllocationExcelService {
       }
       if (rawCodes.isEmpty && rowEntries.isEmpty) continue;
 
-      final isPri = rawCodes.toUpperCase().startsWith('PRI') || row >= 9;
+      final isPri = rawCodes.toUpperCase().startsWith('PRI') ||
+          (!rawCodes.toUpperCase().startsWith('SEC') && row >= 9);
       final codes = _parseAndValidateCodesCell(
         sheetName: sheetSaturday,
         cellRef: 'A$row',
@@ -914,7 +1095,7 @@ class AllocationExcelService {
         final colLetter = OoxmlCoords.indexToCol(entry.colIdx);
         final cellRef = '$colLetter$row';
         final week = weekByCol[entry.colIdx] ?? entry.colIdx;
-        if (week < 1 || week > AllocationEngine.totalWeeks) continue;
+        if (week < 1 || week > activeWeeks) continue;
 
         final resolvedOfficers = _validateOfficerCell(
           sheetName: sheetSaturday,
@@ -924,11 +1105,36 @@ class AllocationExcelService {
           rawText: entry.rawText,
           codeColumnHint: 'Column A (ASSIGNED CODES)',
           officerIndex: officerIndex,
+          allowAllKeyword: true,
           issues: issues,
         );
 
         final seenThisWeek = weekOfficerSeen.putIfAbsent(week, () => {});
         for (final off in resolvedOfficers) {
+          if (off.name == 'ALL') {
+            parsed.add(
+              AllocationSlot(
+                id: _uuid.v4(),
+                termTitle: config.termTitle,
+                weekNumber: week,
+                dayOfWeek: 'Saturday',
+                scheduledDate: DateGuardrail.scheduledDateFor(
+                  termStartDate: config.termStartDate,
+                  weekNumber: week,
+                  dayOfWeek: 'Saturday',
+                ),
+                category: AssessmentCategory.saturdaySchool,
+                positionLabel: posLabel,
+                dutyMode: DutyMode.classAssessment,
+                officerId: null,
+                officerName: 'ALL',
+                department: dept,
+                staffCodes: List<String>.from(codes),
+              ),
+            );
+            continue;
+          }
+
           final officerKey = off.id ?? off.name.toUpperCase();
           final prevCell = seenThisWeek[officerKey];
           if (prevCell != null) {
@@ -980,6 +1186,8 @@ class AllocationExcelService {
     required AppraisalConfig config,
     required _StaffCodeIndex codeIndex,
     required _OfficerLookupIndex officerIndex,
+    required Map<String, bool> residentById,
+    required bool hasAnyResidentDefined,
     required List<AllocationSlot> parsed,
     required List<AllocationImportIssue> issues,
   }) {
@@ -1012,18 +1220,17 @@ class AllocationExcelService {
           foundValue: b5,
           problem:
               'Header altered or columns shifted — expected "ASSIGNED CODES" in B5.',
-          recommendation:
-              'Restore "ASSIGNED CODES" in $sheetNight!B5.',
+          recommendation: 'Restore "ASSIGNED CODES" in $sheetNight!B5.',
         ),
       );
     }
 
-    // Validate Week headers (R4) & MON/TUES/THURS/SAT/SUN headers (R5)
+    final activeWeeks = config.totalWeeks.clamp(1, AllocationEngine.totalWeeks);
     final colSchedule = <int, ({int week, String token, String calendarDay})>{};
     const expectedTokens = ['MON', 'TUES', 'THURS', 'SAT/SUN'];
     const calendarDays = ['Monday', 'Tuesday', 'Thursday', 'Saturday'];
 
-    for (var w = 1; w <= AllocationEngine.totalWeeks; w++) {
+    for (var w = 1; w <= activeWeeks; w++) {
       final startCol = 2 + (w - 1) * 4;
       final wkColLetter = OoxmlCoords.indexToCol(startCol);
       final wkHeader = sheet.textAt(startCol, 4);
@@ -1078,9 +1285,13 @@ class AllocationExcelService {
     final maxRow = sheet.maxRow > 13 ? sheet.maxRow : 13;
 
     for (var row = 6; row <= maxRow; row++) {
+      final posText = sheet.textAt(0, row).trim().toUpperCase();
+      if (posText.contains('NO NIGHT ASSESSMENT CODES')) {
+        continue;
+      }
       final rawCodes = sheet.textAt(1, row);
       final rowEntries = <({int colIdx, String rawText})>[];
-      for (var colIdx = 2; colIdx < 2 + AllocationEngine.totalWeeks * 4; colIdx++) {
+      for (var colIdx = 2; colIdx < 2 + activeWeeks * 4; colIdx++) {
         final val = sheet.textAt(colIdx, row);
         if (val.isNotEmpty) {
           rowEntries.add((colIdx: colIdx, rawText: val));
@@ -1089,13 +1300,9 @@ class AllocationExcelService {
       if (rawCodes.isEmpty && rowEntries.isEmpty) continue;
       if (row > 13 && rowEntries.isEmpty) continue;
 
-      final fallbackNight = (row >= 6 && row <= 13)
-          ? AllocationEngine.kOfficialNightRows[row - 6]
-          : null;
-
-      final isFemaleHint = fallbackNight != null
-          ? !fallbackNight.isMalePool
-          : rawCodes.toUpperCase().contains('G');
+      final isCbtRow = posText.contains('C.B.T') || posText.contains('CBT');
+      final isFemaleHint = !isCbtRow &&
+          (row == 7 || row == 8 || row == 10 || row == 13 || rawCodes.toUpperCase().contains('G'));
 
       final codes = _parseAndValidateCodesCell(
         sheetName: sheetNight,
@@ -1103,16 +1310,19 @@ class AllocationExcelService {
         row: row,
         colLetter: 'B',
         rawValue: rawCodes,
-        defaultPrefixHint: isFemaleHint ? 'NIG-G' : 'NIG-B',
+        defaultPrefixHint: isCbtRow ? 'CBT' : (isFemaleHint ? 'NIG-G' : 'NIG-B'),
         requireNonEmpty: rowEntries.isNotEmpty,
         codeIndex: codeIndex,
         issues: issues,
       );
 
-      final isFemale = codes.isNotEmpty
-          ? codes.any((c) => c.contains('-G') || c.endsWith('G'))
-          : isFemaleHint;
-      final dept = isFemale ? 'FEMALE STUDENTS TUTORS' : 'MALE STUDENT TUTOR';
+      final isFemale = !isCbtRow &&
+          (codes.isNotEmpty
+              ? codes.any((c) => c.contains('-G') || RegExp(r'^\d+G$').hasMatch(c))
+              : isFemaleHint);
+      final dept = isCbtRow
+          ? 'CBT SUPERVISION'
+          : (isFemale ? 'FEMALE STUDENTS TUTORS' : 'MALE STUDENT TUTOR');
 
       for (final entry in rowEntries) {
         final colLetter = OoxmlCoords.indexToCol(entry.colIdx);
@@ -1133,6 +1343,26 @@ class AllocationExcelService {
 
         final seenTonight = colOfficerSeen.putIfAbsent(entry.colIdx, () => {});
         for (final off in resolvedOfficers) {
+          // Strict Non-Resident (Off School) Night Assessment Check!
+          if (hasAnyResidentDefined &&
+              off.id != null &&
+              residentById[off.id] == false) {
+            issues.add(
+              AllocationImportIssue(
+                severity: AllocationIssueSeverity.error,
+                sheetName: sheetNight,
+                cellRef: cellRef,
+                row: row,
+                columnLetter: colLetter,
+                foundValue: off.name,
+                problem:
+                    'Residency violation: "${off.name}" is Off School (Non-Resident) and cannot be assigned to Night Assessment.',
+                recommendation:
+                    'Replace $sheetNight!$cellRef with an On School (Resident) officer or update Residency in Admin → Officers.',
+              ),
+            );
+          }
+
           final officerKey = off.id ?? off.name.toUpperCase();
           final prevCell = seenTonight[officerKey];
           if (prevCell != null) {
@@ -1166,7 +1396,9 @@ class AllocationExcelService {
                 dayOfWeek: sched.calendarDay,
               ),
               category: AssessmentCategory.nightSchool,
-              positionLabel: 'NIGHT CLASSROOM (${sched.token})',
+              positionLabel: isCbtRow
+                  ? 'NIGHT C.B.T (${sched.token})'
+                  : 'NIGHT CLASSROOM (${sched.token})',
               dutyMode: DutyMode.classAssessment,
               officerId: off.id,
               officerName: off.name,
@@ -1216,7 +1448,6 @@ class AllocationExcelService {
       return const [];
     }
 
-    // Check Excel error values
     final upper = trimmed.toUpperCase();
     for (final err in _excelErrorTokens) {
       if (upper.contains(err)) {
@@ -1237,7 +1468,6 @@ class AllocationExcelService {
       }
     }
 
-    // Check unbalanced parentheses
     var depth = 0;
     var unbalanced = false;
     for (var i = 0; i < trimmed.length; i++) {
@@ -1268,7 +1498,6 @@ class AllocationExcelService {
       return const [];
     }
 
-    // Check disallowed symbols
     final badSym = RegExp(r'[@$%=?!*#\[\]{}|\\<>]').firstMatch(trimmed);
     if (badSym != null) {
       issues.add(
@@ -1311,7 +1540,6 @@ class AllocationExcelService {
       return const [];
     }
 
-    // Warn on unrecognized staff codes when teacher registry is populated
     if (codeIndex.hasRegistry) {
       final unknown = <String>[];
       for (final c in parsedCodes) {
@@ -1340,9 +1568,8 @@ class AllocationExcelService {
     return parsedCodes;
   }
 
-  /// Expands both canonical DB lists (`PRI-01, PRI-02, PRI-03`) and JC-BEST
-  /// shorthand groups (`SEC (73) PRI (1, 2, 3, 4)`, `(NUR36, 37, 38) (PRI19, 20, 21)`,
-  /// `19B/20B`, `1B, 7B, C.B.T`).
+  /// Expands canonical lists (`PRI-01, PRI-02`), dropdown selections
+  /// (`PRI-01 - ORYA EMMANUEL`), and shorthand groups (`SEC (73) PRI (1,2,3)`).
   static List<String> _expandStaffCodes(
     String raw, {
     required String defaultPrefixHint,
@@ -1352,11 +1579,19 @@ class AllocationExcelService {
     final seen = <String>{};
 
     void addResolved(String token, String? groupPrefix) {
-      final t = token.trim().toUpperCase();
+      var t = token.trim().toUpperCase();
       if (t.isEmpty) return;
-      // Ignore supervision tags like C.B.T / CBT / LABS
+      // Support dropdown format `"PRI-01 - ORYA EMMANUEL"`
+      final dashMatch = RegExp(r'^([A-Z0-9\-]+)\s+-\s+.+$').firstMatch(t);
+      if (dashMatch != null) {
+        t = dashMatch.group(1)!.trim();
+      }
       final stripped = t.replaceAll('.', '');
-      if (stripped == 'CBT' || stripped == 'LAB' || stripped == 'LABS') return;
+      if (stripped == 'CBT') {
+        if (seen.add('C.B.T')) result.add('C.B.T');
+        return;
+      }
+      if (stripped == 'LAB' || stripped == 'LABS') return;
 
       final resolved = codeIndex.resolveToken(
         t,
@@ -1368,7 +1603,6 @@ class AllocationExcelService {
       }
     }
 
-    // Case 1: Contains parenthesized groups like `SEC (73) PRI (1,2,3)` or `(NUR36, 37) (PRI19, 20)`
     if (raw.contains('(')) {
       final groupPattern = RegExp(r'([A-Za-z]+)?\s*\(([^()]*)\)');
       final matches = groupPattern.allMatches(raw).toList();
@@ -1379,7 +1613,6 @@ class AllocationExcelService {
           if (inside.isEmpty) continue;
           final parts = inside.split(RegExp(r'[,;/\s]+')).where((e) => e.isNotEmpty);
           for (final p in parts) {
-            // Detect embedded prefix on first token like `(NUR36, 37, 38)`
             final embedded = RegExp(r'^([A-Za-z]+)-?(\d+[A-Za-z]?)$').firstMatch(p);
             if (embedded != null && prefix.isEmpty) {
               prefix = embedded.group(1)!.toUpperCase();
@@ -1393,12 +1626,13 @@ class AllocationExcelService {
       }
     }
 
-    // Case 2: Standard comma/semicolon/slash-separated list
     final parts = raw.split(RegExp(r'[,;/]+')).where((e) => e.trim().isNotEmpty);
     for (final p in parts) {
       final token = p.trim();
-      // Handle space-separated codes if no commas were used
-      if (token.contains(' ') && !token.contains('(')) {
+      // Handle `CODE - NAME` before checking internal spaces
+      if (RegExp(r'^[A-Za-z0-9\-]+\s+-\s+').hasMatch(token)) {
+        addResolved(token, null);
+      } else if (token.contains(' ') && !token.contains('(')) {
         for (final sub in token.split(RegExp(r'\s+'))) {
           addResolved(sub, null);
         }
@@ -1417,17 +1651,20 @@ class AllocationExcelService {
     required String rawText,
     required String codeColumnHint,
     required _OfficerLookupIndex officerIndex,
+    bool allowAllKeyword = false,
     required List<AllocationImportIssue> issues,
   }) {
     final trimmed = rawText.trim();
     if (trimmed.isEmpty) return const [];
 
     final upper = trimmed.toUpperCase();
+    if (allowAllKeyword && upper == 'ALL') {
+      return const [(id: null, name: 'ALL')];
+    }
     if (_ignoredOfficerTokens.contains(upper)) {
       return const [];
     }
 
-    // 1. Excel error tokens
     for (final err in _excelErrorTokens) {
       if (upper.contains(err)) {
         issues.add(
@@ -1447,7 +1684,6 @@ class AllocationExcelService {
       }
     }
 
-    // 2. Detect numbers or staff codes accidentally pasted into an officer cell
     final looksLikeCodesOrNumbers =
         RegExp(r'^[\d,\s\-./()]+$').hasMatch(trimmed) ||
             RegExp(r'^(NUR|PRI|SEC|NIG|SAT|JCB)[\-\s]?\d+', caseSensitive: false)
@@ -1470,7 +1706,6 @@ class AllocationExcelService {
       return const [];
     }
 
-    // Support co-assigned officers separated by `/` (e.g. `CORDELIA/EDIDIONG`)
     final parts = trimmed
         .split('/')
         .map((e) => e.trim())
@@ -1488,6 +1723,23 @@ class AllocationExcelService {
       }
 
       final match = officerIndex.lookup(part);
+      if (match.profile?.isLeadership == true) {
+        issues.add(
+          AllocationImportIssue(
+            severity: AllocationIssueSeverity.error,
+            sheetName: sheetName,
+            cellRef: cellRef,
+            row: row,
+            columnLetter: colLetter,
+            foundValue: part,
+            problem:
+                '"${match.profile!.fullName}" is marked as Directorate Leadership and is excluded from allocations.',
+            recommendation:
+                'Replace $sheetName!$cellRef with a non-leadership assessing officer, or set Leadership = No in Admin → Config.',
+          ),
+        );
+        continue;
+      }
       switch (match.kind) {
         case _OfficerMatchKind.matchedActive:
           resolved.add((id: match.profile!.id, name: match.profile!.fullName));
@@ -1507,20 +1759,6 @@ class AllocationExcelService {
             ),
           );
         case _OfficerMatchKind.matchedAdmin:
-          issues.add(
-            AllocationImportIssue(
-              severity: AllocationIssueSeverity.warning,
-              sheetName: sheetName,
-              cellRef: cellRef,
-              row: row,
-              columnLetter: colLetter,
-              foundValue: part,
-              problem:
-                  '"${match.profile!.fullName}" has an Admin role rather than Directorate Officer.',
-              recommendation:
-                  'Confirm if an Admin should assess here or replace $sheetName!$cellRef with a Directorate Officer.',
-            ),
-          );
           resolved.add((id: match.profile!.id, name: match.profile!.fullName));
         case _OfficerMatchKind.ambiguous:
           issues.add(
@@ -1573,7 +1811,7 @@ class AllocationExcelService {
   }
 
   // ===========================================================================
-  // STABLE RECONCILIATION & DIFF COMPUTATION
+  // STABLE RECONCILIATION & DIFF COMPUTATION (PINS EDITED CELLS)
   // ===========================================================================
 
   static (List<AllocationSlot>, List<AllocationDiffItem>) _reconcileAndDiff({
@@ -1593,14 +1831,17 @@ class AllocationExcelService {
       existingByBucket.putIfAbsent(bucketKey(e), () => []).add(e);
     }
 
-    // Pass 1: Exact matches (zero diff)
+    // Pass 1: Exact matches (zero diff — keep original pinned flag)
     for (var i = 0; i < resultSlots.length; i++) {
       final p = resultSlots[i];
       final candidates = existingByBucket[bucketKey(p)] ?? const [];
       for (final prev in candidates) {
         if (claimedExisting.contains(prev.id)) continue;
         if (!_slotsDiffer(prev, p)) {
-          resultSlots[i] = p.copyWith(id: prev.id);
+          resultSlots[i] = p.copyWith(
+            id: prev.id,
+            isManuallyPinned: prev.isManuallyPinned,
+          );
           claimedExisting.add(prev.id);
           matchedParsedIndices.add(i);
           break;
@@ -1608,7 +1849,7 @@ class AllocationExcelService {
       }
     }
 
-    // Pass 2: Same position + same code set (officer changed)
+    // Pass 2: Same position + same code set (officer changed -> mark pinned!)
     for (var i = 0; i < resultSlots.length; i++) {
       if (matchedParsedIndices.contains(i)) continue;
       final p = resultSlots[i];
@@ -1619,7 +1860,7 @@ class AllocationExcelService {
         if (claimedExisting.contains(prev.id)) continue;
         if (_normalizePositionLabel(prev.positionLabel) == pPos &&
             _codeSetKey(prev.staffCodes) == pCodes) {
-          final linked = p.copyWith(id: prev.id);
+          final linked = p.copyWith(id: prev.id, isManuallyPinned: true);
           resultSlots[i] = linked;
           claimedExisting.add(prev.id);
           matchedParsedIndices.add(i);
@@ -1635,7 +1876,7 @@ class AllocationExcelService {
       }
     }
 
-    // Pass 3: Same position + same officer (codes changed)
+    // Pass 3: Same position + same officer (codes changed -> mark pinned!)
     for (var i = 0; i < resultSlots.length; i++) {
       if (matchedParsedIndices.contains(i)) continue;
       final p = resultSlots[i];
@@ -1646,7 +1887,7 @@ class AllocationExcelService {
         if (claimedExisting.contains(prev.id)) continue;
         if (_normalizePositionLabel(prev.positionLabel) == pPos &&
             prev.officerName.trim().toUpperCase() == pOff) {
-          final linked = p.copyWith(id: prev.id);
+          final linked = p.copyWith(id: prev.id, isManuallyPinned: true);
           resultSlots[i] = linked;
           claimedExisting.add(prev.id);
           matchedParsedIndices.add(i);
@@ -1662,7 +1903,7 @@ class AllocationExcelService {
       }
     }
 
-    // Pass 4: Same position + highest code overlap > 0
+    // Pass 4: Same position + highest code overlap
     for (var i = 0; i < resultSlots.length; i++) {
       if (matchedParsedIndices.contains(i)) continue;
       final p = resultSlots[i];
@@ -1684,7 +1925,7 @@ class AllocationExcelService {
         }
       }
       if (best != null) {
-        final linked = p.copyWith(id: best.id);
+        final linked = p.copyWith(id: best.id, isManuallyPinned: true);
         resultSlots[i] = linked;
         claimedExisting.add(best.id);
         matchedParsedIndices.add(i);
@@ -1698,19 +1939,19 @@ class AllocationExcelService {
       }
     }
 
-    // Remaining unmatched parsed slots => added
     for (var i = 0; i < resultSlots.length; i++) {
       if (!matchedParsedIndices.contains(i)) {
+        final pinnedAdded = resultSlots[i].copyWith(isManuallyPinned: true);
+        resultSlots[i] = pinnedAdded;
         diffs.add(
           AllocationDiffItem(
             type: AllocationDiffType.added,
-            slot: resultSlots[i],
+            slot: pinnedAdded,
           ),
         );
       }
     }
 
-    // Remaining unclaimed existing slots => removed
     for (final prev in existingSlots) {
       if (!claimedExisting.contains(prev.id)) {
         diffs.add(
@@ -1768,7 +2009,9 @@ class AllocationExcelService {
     final posU = slot.positionLabel.toUpperCase();
     if (posU.contains('MON')) return 0;
     if (posU.contains('TUE')) return 1;
-    if (posU.contains('THU')) return 2;
+    if (posU.contains('THU') || posU.contains('WED') || posU.contains('FRI')) {
+      return 2;
+    }
     if (posU.contains('SAT') || posU.contains('SUN')) return 3;
     return switch (slot.scheduledDate.weekday) {
       DateTime.monday => 0,
@@ -1778,25 +2021,27 @@ class AllocationExcelService {
     };
   }
 
-  static int _findEmptyRow(
-    List<List<String>> rowCanonicalCodes, {
-    required AssessmentCategory preferCategory,
-  }) {
-    for (var i = 0; i < rowCanonicalCodes.length; i++) {
-      if (rowCanonicalCodes[i].isEmpty &&
-          AllocationEngine.kOfficialWeekdayPositions[i].category ==
-              preferCategory) {
-        return i;
-      }
-    }
-    for (var i = 0; i < rowCanonicalCodes.length; i++) {
-      if (rowCanonicalCodes[i].isEmpty) return i;
-    }
-    return -1;
+  static int _locationOrderRank(String posLabel) {
+    final u = posLabel.toUpperCase();
+    if (u.contains('NUR')) return 0;
+    if (u.contains('PRIMARY CONT')) return 1;
+    if (u.contains('PRI/SEC')) return 2;
+    if (u.contains('(PRI)')) return 3;
+    if (u.contains('SNR SEC')) return 4;
+    if (u.contains('JNR SEC')) return 5;
+    return 6;
   }
 
-  static int _matchWeekdayRowIndex({
+  static int _matchDynamicWeekdayRowIndex({
     required AllocationSlot slot,
+    required List<
+            ({
+              String posLabel,
+              AssessmentCategory cat,
+              DutyMode dutyMode,
+              List<String> codes,
+            })>
+        groups,
     required List<List<String>> rowCanonicalCodes,
     required Set<int> usedRowsToday,
   }) {
@@ -1806,16 +2051,16 @@ class AllocationExcelService {
     var bestRow = -1;
     var bestScore = -1;
 
-    for (var i = 0; i < AllocationEngine.kOfficialWeekdayPositions.length; i++) {
-      final pos = AllocationEngine.kOfficialWeekdayPositions[i];
-      final posLabel = _normalizePositionLabel(pos.label);
+    for (var i = 0; i < groups.length; i++) {
+      final grp = groups[i];
+      final posLabel = _normalizePositionLabel(grp.posLabel);
       final rowCodes = rowCanonicalCodes[i];
 
       var score = 0;
       if (!usedRowsToday.contains(i)) score += 1000;
       if (posLabel == slotLabel) score += 200;
-      if (pos.category == slot.category) score += 40;
-      if (pos.dutyMode == slot.dutyMode) score += 20;
+      if (grp.cat == slot.category) score += 40;
+      if (grp.dutyMode == slot.dutyMode) score += 20;
 
       if (rowCodes.isNotEmpty && slotCodes.isNotEmpty) {
         final overlap = rowCodes.where(slotCodes.contains).length;
@@ -1849,7 +2094,6 @@ class AllocationExcelService {
     if (txt.isEmpty) return null;
     final iso = DateTime.tryParse(txt);
     if (iso != null) return DateTime(iso.year, iso.month, iso.day);
-    // Support DD/MM/YYYY or DD-MM-YYYY
     final dmy = RegExp(r'^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$').firstMatch(txt);
     if (dmy != null) {
       final d = int.parse(dmy.group(1)!);
@@ -1877,33 +2121,23 @@ class AllocationExcelService {
   static AssessmentCategory _inferWeekdayCategory(
     String positionLabel,
     String rawCodes,
-    OfficialWeekdayPosition? fallbackPos,
   ) {
     final pU = positionLabel.toUpperCase();
     if (pU.contains('PRI/SEC') || pU.contains('NUR') || pU.contains('PRI')) {
       return AssessmentCategory.nurseryPrimary;
     }
-    if (pU.contains('SEC')) {
-      return AssessmentCategory.secondary;
-    }
-    if (fallbackPos != null) return fallbackPos.category;
+    if (pU.contains('SEC')) return AssessmentCategory.secondary;
     final cU = rawCodes.toUpperCase();
     if (cU.contains('SEC')) return AssessmentCategory.secondary;
     return AssessmentCategory.nurseryPrimary;
   }
 
-  static DutyMode _inferDutyMode(
-    String positionLabel,
-    OfficialWeekdayPosition? fallbackPos,
-  ) {
+  static DutyMode _inferDutyMode(String positionLabel) {
     final pU = positionLabel.toUpperCase();
     if (pU.contains('CONT') || pU.contains('CONTROL')) {
       return DutyMode.controlRoom;
     }
-    if (pU.contains('CLASS')) {
-      return DutyMode.classAssessment;
-    }
-    return fallbackPos?.dutyMode ?? DutyMode.classAssessment;
+    return DutyMode.classAssessment;
   }
 
   static String _prefixHintForPosition(
@@ -1931,17 +2165,21 @@ class AllocationExcelService {
   }
 }
 
-// =============================================================================
-// INTERNAL LOOKUP INDEXES FOR SMART VALIDATION
-// =============================================================================
+/// Convenience aliases matching the requested exporter/importer names.
+typedef AllocationExcelExporter = AllocationExcelService;
+typedef AllocationExcelImporter = AllocationExcelService;
 
 class _StaffCodeIndex {
-  _StaffCodeIndex._(this._byExact, this._byCompact, this._byNumericWithPrefix,
-      this._teacherByCode);
+  _StaffCodeIndex._(
+    this._byExact,
+    this._byCompact,
+    this._byNumericWithPrefix,
+    this._teacherByCode,
+  );
 
   final Set<String> _byExact;
-  final Map<String, String> _byCompact; // e.g. 'NUR36' -> 'NUR-36'
-  final Map<String, String> _byNumericWithPrefix; // e.g. 'PRI|5' -> 'PRI-05'
+  final Map<String, String> _byCompact;
+  final Map<String, String> _byNumericWithPrefix;
   final Map<String, TeacherProfile> _teacherByCode;
 
   bool get hasRegistry => _byExact.isNotEmpty;
@@ -1961,7 +2199,6 @@ class _StaffCodeIndex {
       final noSep = code.replaceAll(RegExp(r'[\-\s]'), '');
       compact.putIfAbsent(noSep, () => code);
 
-      // Index numeric suffix under prefix (e.g. PRI-05 -> PRI|5, SAT-P05 -> SAT-P|5 & PRI|5)
       final m = RegExp(r'^([A-Z]+(?:\-[A-Z])?)[\-\s]?0*(\d+[A-Z]?)$')
           .firstMatch(code);
       if (m != null) {
@@ -2004,7 +2241,6 @@ class _StaffCodeIndex {
       return _byNumericWithPrefix[defaultKey]!;
     }
 
-    // Night short form e.g. `1B` -> `NIG-B01`, `1G` -> `NIG-G01`
     final nightMatch = RegExp(r'^0*(\d+)([BG])$').firstMatch(t);
     if (nightMatch != null) {
       final nKey = 'NIG|${nightMatch.group(1)}${nightMatch.group(2)}';
@@ -2013,7 +2249,6 @@ class _StaffCodeIndex {
       }
     }
 
-    // Fallback: if purely numeric and groupPrefix supplied, synthesize clean code
     if (RegExp(r'^\d+[A-Z]?$').hasMatch(t) &&
         groupPrefix != null &&
         groupPrefix.isNotEmpty) {
@@ -2087,14 +2322,12 @@ class _OfficerLookupIndex {
       return const _OfficerLookupResult._(_OfficerMatchKind.notFound);
     }
 
-    // 1. Exact normalized full name match
     for (final p in _profiles) {
       if (_norm(p.fullName) == normQuery) {
         return _classifyProfile(p);
       }
     }
 
-    // 2. Exact first-name or token-prefix match (e.g. "GIFT" -> "GIFT ATADO")
     final queryTokens = normQuery.split(' ').where((t) => t.isNotEmpty).toList();
     if (queryTokens.length == 1) {
       final q = queryTokens.first;
@@ -2113,7 +2346,6 @@ class _OfficerLookupIndex {
       }
     }
 
-    // 3. Fuzzy / phonetic suggestion against Directorate officers
     final directorateOnly =
         _profiles.where((p) => p.role == UserRole.directorate).toList();
     final pool = directorateOnly.isNotEmpty ? directorateOnly : _profiles;

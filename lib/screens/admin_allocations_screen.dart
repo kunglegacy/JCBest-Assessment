@@ -2,6 +2,8 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import '../models/assessment_models.dart';
 import '../models/phase2_models.dart';
+import '../services/allocation_engine.dart';
+import '../services/date_guardrail.dart';
 import '../state/appraisal_store.dart';
 import '../theme/glass_theme.dart';
 import '../widgets/glass_widgets.dart';
@@ -11,9 +13,16 @@ import '../widgets/glass_widgets.dart';
 /// - Download formatted `.xlsx` official template workbook
 /// - Upload edited `.xlsx` workbook, preview cell-level validation & diffs, and live-sync
 class AdminAllocationsScreen extends StatefulWidget {
-  const AdminAllocationsScreen({super.key, required this.store});
+  const AdminAllocationsScreen({
+    super.key,
+    required this.store,
+    this.onOpenConfig,
+    this.nowOverride,
+  });
 
   final AppraisalStore store;
+  final VoidCallback? onOpenConfig;
+  final DateTime? nowOverride;
 
   @override
   State<AdminAllocationsScreen> createState() => _AdminAllocationsScreenState();
@@ -27,15 +36,15 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
   @override
   Widget build(BuildContext context) {
     final store = widget.store;
-    final termDateStr =
-        store.config.termStartDate.toIso8601String().split('T').first;
+    final totalWeeks = store.config.totalWeeks.clamp(1, 11);
+    final selectedWeek = _selectedWeek.clamp(1, totalWeeks);
 
     final activePlanSlots = store.draftAllocations.isNotEmpty
         ? store.draftAllocations
         : store.allocations;
 
     final filtered = activePlanSlots
-        .where((s) => s.weekNumber == _selectedWeek)
+        .where((s) => s.weekNumber == selectedWeek)
         .where(
           (s) =>
               _selectedDay == null ||
@@ -49,8 +58,23 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
       });
 
     final activeDirCount = store.allProfiles
-        .where((p) => p.role == UserRole.directorate && p.isActive)
+        .where((p) => p.isEligibleForAllocation)
         .length;
+
+    final assessableTeachers = store.teachers
+        .where((t) => !TeacherCode.isNonTeachingOperational(t))
+        .where((t) => t.code.trim().isNotEmpty)
+        .toList()
+      ..sort((a, b) => compareStaffCodesNaturally(a.code, b.code));
+    final teacherNameByCode = <String, String>{
+      for (final t in assessableTeachers) t.code.trim().toUpperCase(): t.name,
+      for (final s in store.staffRegistry)
+        if (s.staffCode.trim().isNotEmpty)
+          s.staffCode.trim().toUpperCase(): s.name,
+      for (final s in store.staffRegistry)
+        if (s.nightCode.trim().isNotEmpty)
+          s.nightCode.trim().toUpperCase(): s.name,
+    };
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 110),
@@ -69,19 +93,22 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          '11-Week Allocations',
+                        Text(
+                          '$totalWeeks-Week Allocations',
                           style: TextStyle(
                             fontSize: 17,
                             fontWeight: FontWeight.w800,
-                            color: Colors.white,
+                            color: GlassPalette.inkPrimary(context),
                           ),
                         ),
                         Text(
-                          '${store.config.termTitle} • Active: Week ${store.effectiveCurrentWeek}',
-                          style: const TextStyle(
+                          'Active: Week ${store.effectiveCurrentWeek}',
+                          style: TextStyle(
                             fontSize: 12,
-                            color: GlassPalette.cyan,
+                            color: GlassPalette.accentInk(
+                              context,
+                              GlassPalette.cyan,
+                            ),
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -89,7 +116,7 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                     ),
                   ),
                   GlassPill(
-                    label: '$activeDirCount Active Officers',
+                    label: '$activeDirCount Assessing Officers',
                     color: GlassPalette.emerald,
                     selected: true,
                   ),
@@ -97,72 +124,59 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
               ),
               const SizedBox(height: 12),
 
-              // Term Start Date Row (Disabled while term is active Weeks 1..13)
-              InkWell(
-                borderRadius: BorderRadius.circular(14),
-                onTap: store.isTermLocked
-                    ? null
-                    : () => _openTermSettingsDialog(context),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
+              // Compact Read-Only Config Badge + Shortcut to Admin Config Screen
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  color: GlassPalette.subtleTileBg(context),
+                  border: Border.all(
+                    color: GlassPalette.subtleTileBorder(context),
                   ),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(14),
-                    color: Colors.white.withValues(
-                      alpha: store.isTermLocked ? 0.04 : 0.08,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.settings_suggest_rounded,
+                      color: GlassPalette.accentInk(context, GlassPalette.cyan),
+                      size: 18,
                     ),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.18),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        store.isTermLocked
-                            ? Icons.lock_outline_rounded
-                            : Icons.date_range_rounded,
-                        color: store.isTermLocked
-                            ? GlassPalette.textMuted
-                            : GlassPalette.cyan,
-                        size: 19,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          store.isTermLocked
-                              ? 'Week 1 Start: $termDateStr (Locked until after Week 13)'
-                              : 'Term & Week 1 Start: $termDateStr',
-                          style: TextStyle(
-                            color: store.isTermLocked
-                                ? GlassPalette.textMuted
-                                : Colors.white,
-                            fontWeight: FontWeight.w600,
-                            fontSize: 13,
-                          ),
+                    const SizedBox(width: 9),
+                    Expanded(
+                      child: Text(
+                        '${store.config.termTitle} • $totalWeeks Weeks • CBT: ${store.config.cbtDaysSummary}',
+                        style: TextStyle(
+                          color: GlassPalette.inkPrimary(context),
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12.5,
                         ),
                       ),
-                      if (!store.isTermLocked)
-                        const Text(
-                          'Edit',
-                          style: TextStyle(
-                            color: GlassPalette.cyan,
-                            fontWeight: FontWeight.w700,
-                            fontSize: 12,
-                          ),
+                    ),
+                    if (widget.onOpenConfig != null)
+                      GlassPill(
+                        label: 'Config',
+                        icon: Icons.tune_rounded,
+                        color: GlassPalette.cyan,
+                        selected: true,
+                        fontSize: 11,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
                         ),
-                    ],
-                  ),
+                        onTap: widget.onOpenConfig,
+                      ),
+                  ],
                 ),
               ),
               const SizedBox(height: 12),
 
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  ElevatedButton.icon(
+              LayoutBuilder(
+                builder: (ctx, constraints) {
+                  final isCompact = constraints.maxWidth < 460;
+                  final autoBtn = ElevatedButton.icon(
                     style: ElevatedButton.styleFrom(
                       backgroundColor: GlassPalette.cyan,
                       foregroundColor: GlassPalette.bgDeep,
@@ -176,51 +190,83 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                           ? 'Working...'
                           : (store.draftAllocations.isNotEmpty
                               ? 'Draft Active (Push or Discard)'
-                              : 'Auto-Generate 11-Week Plan'),
+                              : 'Auto-Generate Plan'),
                       style: const TextStyle(fontWeight: FontWeight.w800),
                     ),
-                  ),
-                  GlassPill(
-                    label: 'Download Excel (.xlsx)',
-                    icon: Icons.download_rounded,
-                    color: GlassPalette.emerald,
-                    selected: true,
-                    onTap: (store.allocations.isEmpty &&
-                                store.draftAllocations.isEmpty) ||
-                            _busy
-                        ? null
-                        : () => _downloadExcel(context),
-                  ),
-                  GlassPill(
-                    label: 'Upload Edited .xlsx',
-                    icon: Icons.upload_file_rounded,
-                    color: GlassPalette.violet,
-                    selected: true,
-                    onTap: _busy ? null : () => _uploadEditedExcel(context),
-                  ),
-                  GlassPill(
-                    label: 'Move Code',
-                    icon: Icons.swap_horiz_rounded,
-                    color: GlassPalette.amber,
-                    selected: true,
-                    onTap: _busy ? null : () => _openAssignCodeDialog(context),
-                  ),
-                  GlassPill(
-                    label: store.isTermLocked
-                        ? 'New Term (After Wk 13)'
-                        : 'Start New Term',
-                    icon: store.isTermLocked
-                        ? Icons.lock_rounded
-                        : Icons.restart_alt_rounded,
-                    color: store.isTermLocked
-                        ? GlassPalette.textMuted
-                        : GlassPalette.rose,
-                    selected: !store.isTermLocked,
-                    onTap: (_busy || store.isTermLocked)
-                        ? null
-                        : () => _confirmNewTerm(context),
-                  ),
-                ],
+                  );
+                  final secondaryActions = [
+                    GlassPill(
+                      label: 'Download Excel',
+                      icon: Icons.download_rounded,
+                      color: GlassPalette.emerald,
+                      selected: true,
+                      onTap: (store.allocations.isEmpty &&
+                                  store.draftAllocations.isEmpty) ||
+                              _busy
+                          ? null
+                          : () => _downloadExcel(context),
+                    ),
+                    GlassPill(
+                      label: 'Upload .xlsx',
+                      icon: Icons.upload_file_rounded,
+                      color: GlassPalette.violet,
+                      selected: true,
+                      onTap: _busy ? null : () => _uploadEditedExcel(context),
+                    ),
+                    GlassPill(
+                      label: 'Move Code',
+                      icon: Icons.swap_horiz_rounded,
+                      color: GlassPalette.amber,
+                      selected: true,
+                      onTap: _busy ? null : () => _openAssignCodeDialog(context),
+                    ),
+                    GlassPill(
+                      label: 'Rebalance Weeks',
+                      icon: Icons.tune_rounded,
+                      color: GlassPalette.cyan,
+                      selected: true,
+                      onTap: (store.allocations.isEmpty &&
+                                  store.draftAllocations.isEmpty) ||
+                              _busy
+                          ? null
+                          : () => _openRebalanceDialog(context),
+                    ),
+                    GlassPill(
+                      label: 'Effort & Coverage',
+                      icon: Icons.analytics_outlined,
+                      color: GlassPalette.emerald,
+                      selected: true,
+                      onTap: (store.allocations.isEmpty &&
+                                  store.draftAllocations.isEmpty) ||
+                              _busy
+                          ? null
+                          : () => _openAuditSheet(context),
+                    ),
+                  ];
+
+                  if (!isCompact) {
+                    return Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [autoBtn, ...secondaryActions],
+                    );
+                  }
+                  final halfWidth = (constraints.maxWidth - 8) / 2;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      autoBtn,
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: secondaryActions
+                            .map((w) => SizedBox(width: halfWidth, child: w))
+                            .toList(),
+                      ),
+                    ],
+                  );
+                },
               ),
             ],
           ),
@@ -242,8 +288,8 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                 Expanded(
                   child: Text(
                     'Generated Draft Ready (${store.draftAllocations.length} slots) — not yet pushed to database.',
-                    style: const TextStyle(
-                      color: Colors.white,
+                    style: TextStyle(
+                      color: GlassPalette.inkPrimary(context),
                       fontSize: 12.5,
                       fontWeight: FontWeight.w700,
                     ),
@@ -274,18 +320,18 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
         ],
         const SizedBox(height: 14),
 
-        // Week 1..11 Selector
+        // Configured Active Weeks Selector (strictly 1..totalWeeks)
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(
-            children: List.generate(11, (i) {
+            children: List.generate(totalWeeks, (i) {
               final wk = i + 1;
               return Padding(
                 padding: const EdgeInsets.only(right: 7),
                 child: GlassPill(
                   label: 'Week $wk',
                   color: GlassPalette.cyan,
-                  selected: _selectedWeek == wk,
+                  selected: selectedWeek == wk,
                   onTap: () => setState(() => _selectedWeek = wk),
                 ),
               );
@@ -343,17 +389,28 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
         const SizedBox(height: 12),
 
         if (filtered.isEmpty)
-          const GlassCard(
+          GlassCard(
             child: Text(
-              'No allocation slots for this filter yet. Click "Auto-Generate 11-Week Plan" above.',
-              style: TextStyle(color: GlassPalette.textSecondary),
+              _selectedDay == 'Night' &&
+                      activePlanSlots
+                          .where(
+                            (s) => s.category == AssessmentCategory.nightSchool,
+                          )
+                          .isEmpty
+                  ? 'No Night assessment codes found in database.'
+                  : 'No allocation slots for this filter yet. Click "Auto-Generate Plan" above.',
+              style: TextStyle(color: GlassPalette.inkSecondary(context)),
             ),
           )
         else
-          ...filtered.map((slot) {
+          ...List.generate(filtered.length, (slotIndex) {
+            final slot = filtered[slotIndex];
+            final rowNumber = slotIndex + 1;
             final accent = GlassPalette.accentForCategory(slot.category);
             final dateStr =
                 slot.scheduledDate.toIso8601String().split('T').first;
+            final isAllSupervision =
+                slot.officerName.trim().toUpperCase() == 'ALL';
             return GlassCard(
               margin: const EdgeInsets.only(bottom: 10),
               tintColor: accent,
@@ -362,41 +419,123 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          '${slot.officerName} • ${slot.dayOfWeek} ($dateStr)',
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w800,
-                            color: Colors.white,
-                          ),
+                  LayoutBuilder(
+                    builder: (ctx, constraints) {
+                      final isCompact = constraints.maxWidth < 460;
+                      final titleWidget = Text(
+                        'Row $rowNumber • ${slot.officerName} • ${slot.dayOfWeek} ($dateStr)',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w800,
+                          color: GlassPalette.inkPrimary(ctx),
                         ),
-                      ),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
+                      );
+                      final pillsWidget = Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
                         children: [
+                          if (isAllSupervision)
+                            const GlassPill(
+                              label: 'ALL',
+                              color: GlassPalette.violet,
+                              selected: true,
+                              fontSize: 10,
+                            ),
+                          if (slot.isManuallyPinned)
+                            const GlassPill(
+                              label: 'Pinned',
+                              icon: Icons.push_pin_rounded,
+                              color: GlassPalette.emerald,
+                              selected: true,
+                              fontSize: 10,
+                            ),
                           GlassPill(
                             label: '${slot.staffCodes.length} codes',
                             color: GlassPalette.cyan,
                             selected: true,
                             fontSize: 10,
                           ),
-                          const SizedBox(width: 6),
-                          GlassPill(
-                            label: 'Split',
-                            icon: Icons.call_split_rounded,
-                            color: GlassPalette.amber,
-                            selected: true,
-                            fontSize: 10,
-                            onTap: slot.staffCodes.isEmpty || _busy
-                                ? null
-                                : () => _openSplitSlotDialog(context, slot),
-                          ),
+                          if (!isAllSupervision)
+                            GlassPill(
+                              label: 'Split',
+                              icon: Icons.call_split_rounded,
+                              color: GlassPalette.amber,
+                              selected: true,
+                              fontSize: 10,
+                              onTap: slot.staffCodes.isEmpty || _busy
+                                  ? null
+                                  : () => _openSplitSlotDialog(context, slot),
+                            ),
+                          if ((store.currentUser?.isAdmin ?? false) &&
+                              slot.category != AssessmentCategory.saturdaySchool &&
+                              slot.category != AssessmentCategory.nightSchool &&
+                              DateGuardrail.isPastDate(
+                                slot.scheduledDate,
+                                now: widget.nowOverride,
+                              ) &&
+                              slot.staffCodes.isNotEmpty)
+                            Builder(
+                              builder: (_) {
+                                final schedType =
+                                    AssessmentMercyUnlock.scheduleTypeForSlot(
+                                  slot,
+                                );
+                                final officerId = (slot.officerId ?? '').trim();
+                                final activeCount = slot.staffCodes.where((raw) {
+                                  final code = raw.trim().toUpperCase();
+                                  return store.mercyUnlocks.any(
+                                    (u) =>
+                                        u.isActive(now: widget.nowOverride) &&
+                                        u.matchesTarget(
+                                          officerId: officerId,
+                                          teacherCode: code,
+                                          assessmentDate: slot.scheduledDate,
+                                          scheduleType: schedType,
+                                        ),
+                                  );
+                                }).length;
+                                return GlassPill(
+                                  label: activeCount > 0
+                                      ? 'Unlock ($activeCount)'
+                                      : 'Unlock',
+                                  icon: activeCount > 0
+                                      ? Icons.lock_open_rounded
+                                      : Icons.lock_clock_rounded,
+                                  color: activeCount > 0
+                                      ? GlassPalette.emerald
+                                      : GlassPalette.rose,
+                                  selected: true,
+                                  fontSize: 10,
+                                  onTap: _busy
+                                      ? null
+                                      : () => _openUnlockSlotDialog(
+                                            context,
+                                            slot,
+                                            teacherNameByCode,
+                                          ),
+                                );
+                              },
+                            ),
                         ],
-                      ),
-                    ],
+                      );
+                      if (isCompact) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            titleWidget,
+                            const SizedBox(height: 8),
+                            pillsWidget,
+                          ],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          Expanded(child: titleWidget),
+                          const SizedBox(width: 8),
+                          pillsWidget,
+                        ],
+                      );
+                    },
                   ),
                   const SizedBox(height: 4),
                   Text(
@@ -411,19 +550,113 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                   Wrap(
                     spacing: 6,
                     runSpacing: 6,
-                    children: slot.staffCodes
-                        .map(
-                          (c) => GlassPill(
-                            label: c,
-                            color: accent,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 9,
-                              vertical: 4,
-                            ),
-                            fontSize: 11,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      ...slot.staffCodes.map(
+                        (c) => Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
                           ),
-                        )
-                        .toList(),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(20),
+                            color: accent.withValues(alpha: 0.18),
+                            border: Border.all(
+                              color: accent.withValues(alpha: 0.42),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                c,
+                                style: TextStyle(
+                                  color: GlassPalette.inkPrimary(context),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              if (!isAllSupervision && !_busy) ...[
+                                const SizedBox(width: 4),
+                                InkWell(
+                                  onTap: () => store.removeCodeFromSlot(
+                                    targetSlot: slot,
+                                    code: c,
+                                  ),
+                                  child: Icon(
+                                    Icons.close_rounded,
+                                    size: 13,
+                                    color: GlassPalette.accentInk(
+                                      context,
+                                      accent,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (!isAllSupervision && assessableTeachers.isNotEmpty)
+                        SizedBox(
+                          width: 195,
+                          child: DropdownButtonFormField<String>(
+                            key: ValueKey('add_${slot.id}_${slot.staffCodes.length}'),
+                            initialValue: null,
+                            isExpanded: true,
+                            isDense: true,
+                            dropdownColor: GlassPalette.surfaceDialog(context),
+                            hint: Text(
+                              '+ Add Code (Append)',
+                              style: TextStyle(
+                                color: GlassPalette.accentInk(
+                                  context,
+                                  GlassPalette.cyan,
+                                ),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            style: TextStyle(
+                              color: GlassPalette.inkPrimary(context),
+                              fontSize: 11.5,
+                            ),
+                            decoration: const InputDecoration(
+                              isDense: true,
+                              contentPadding: EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 6,
+                              ),
+                            ),
+                            items: assessableTeachers
+                                .map(
+                                  (t) => DropdownMenuItem<String>(
+                                    value: t.code.trim().toUpperCase(),
+                                    child: Text(
+                                      '${t.code.trim().toUpperCase()} - ${t.name}',
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: _busy
+                                ? null
+                                : (selectedCode) {
+                                    if (selectedCode == null) return;
+                                    _handleAppendCodeOnSlot(
+                                      context: context,
+                                      slot: slot,
+                                      targetRowNumber: rowNumber,
+                                      selectedCode: selectedCode,
+                                      teacherName:
+                                          teacherNameByCode[selectedCode] ??
+                                              selectedCode,
+                                      activePlanSlots: activePlanSlots,
+                                    );
+                                  },
+                          ),
+                        ),
+                    ],
                   ),
                 ],
               ),
@@ -433,291 +666,107 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
     );
   }
 
-  static const List<String> _termOptions = [
-    'FIRST TERM',
-    'SECOND TERM',
-    'THIRD TERM',
-  ];
-
-  String _extractTermPart(String fullTitle) {
-    final upper = fullTitle.toUpperCase();
-    for (final t in _termOptions) {
-      if (upper.startsWith(t)) return t;
-    }
-    return 'FIRST TERM';
-  }
-
-  String _extractSessionPart(String fullTitle) {
-    final match = RegExp(r'\d{4}/\d{4}').firstMatch(fullTitle);
-    return match?.group(0) ?? '2026/2027';
-  }
-
-  Future<void> _openTermSettingsDialog(BuildContext context) async {
-    var selectedTerm = _extractTermPart(widget.store.config.termTitle);
-    final sessionCtrl = TextEditingController(
-      text: _extractSessionPart(widget.store.config.termTitle),
+  Future<void> _handleAppendCodeOnSlot({
+    required BuildContext context,
+    required AllocationSlot slot,
+    required int targetRowNumber,
+    required String selectedCode,
+    required String teacherName,
+    required List<AllocationSlot> activePlanSlots,
+  }) async {
+    final store = widget.store;
+    final inspection = AllocationEngine.inspectCodePlacementInDay(
+      slots: activePlanSlots,
+      targetSlot: slot,
+      code: selectedCode,
     );
-    var startDate = widget.store.config.termStartDate;
 
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlgState) => AlertDialog(
-          backgroundColor: GlassPalette.bgMid,
-          title: const Text(
-            'Term & Week 1 Settings',
-            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+    if (inspection.alreadyInTarget) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Code $selectedCode is already in this row')),
+      );
+      return;
+    }
+
+    if (inspection.existingSlot != null) {
+      final oldSlot = inspection.existingSlot!;
+      final oldRowNum = inspection.rowNumber;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: GlassPalette.surfaceDialog(ctx),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+            side: BorderSide(color: GlassPalette.amber.withValues(alpha: 0.45)),
           ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          title: Row(
             children: [
-              DropdownButtonFormField<String>(
-                initialValue: selectedTerm,
-                dropdownColor: GlassPalette.bgMid,
-                style: const TextStyle(color: Colors.white),
-                decoration: const InputDecoration(labelText: 'Term'),
-                items: _termOptions
-                    .map((t) => DropdownMenuItem(value: t, child: Text(t)))
-                    .toList(),
-                onChanged: (v) {
-                  if (v != null) setDlgState(() => selectedTerm = v);
-                },
+              Icon(
+                Icons.warning_amber_rounded,
+                color: GlassPalette.accentInk(ctx, GlassPalette.amber),
               ),
-              const SizedBox(height: 10),
-              GlassTextField(
-                controller: sessionCtrl,
-                hint: 'Session (Format: 2026/2027)',
-                prefixIcon: Icons.calendar_view_week_rounded,
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                'Format: YYYY/YYYY (e.g. 2026/2027)',
-                style: TextStyle(fontSize: 11, color: GlassPalette.textMuted),
-              ),
-              const SizedBox(height: 10),
-              GlassPill(
-                label:
-                    'Week 1 Start: ${startDate.toIso8601String().split('T').first}',
-                icon: Icons.calendar_today_rounded,
-                color: GlassPalette.cyan,
-                selected: true,
-                onTap: () async {
-                  final p = await showDatePicker(
-                    context: ctx,
-                    initialDate: startDate,
-                    firstDate: DateTime(2024),
-                    lastDate: DateTime(2032),
-                  );
-                  if (p != null) setDlgState(() => startDate = p);
-                },
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Duplicate Code Detected',
+                  style: TextStyle(
+                    color: GlassPalette.inkPrimary(ctx),
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
               ),
             ],
           ),
+          content: Text(
+            'Code $selectedCode ($teacherName) is already assigned to Row $oldRowNum (${oldSlot.positionLabel}).\n\n'
+            'Do you want to add it to Row $targetRowNumber (${slot.positionLabel}) and remove it from Row $oldRowNum?',
+            style: TextStyle(
+              color: GlassPalette.inkSecondary(ctx),
+              fontSize: 13,
+              height: 1.4,
+            ),
+          ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
+              onPressed: () => Navigator.of(ctx).pop(false),
               child: const Text('Cancel'),
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: GlassPalette.cyan,
+                backgroundColor: GlassPalette.amber,
                 foregroundColor: GlassPalette.bgDeep,
               ),
-              onPressed: () async {
-                final sess = sessionCtrl.text.trim();
-                if (!RegExp(r'^\d{4}/\d{4}$').hasMatch(sess)) {
-                  ScaffoldMessenger.of(ctx).showSnackBar(
-                    const SnackBar(
-                      content: Text(
-                        'Failed: Session must follow YYYY/YYYY format (e.g. 2026/2027).',
-                      ),
-                    ),
-                  );
-                  return;
-                }
-                final confirm = await showDialog<bool>(
-                  context: ctx,
-                  builder: (c2) => AlertDialog(
-                    backgroundColor: GlassPalette.bgMid,
-                    title: const Text(
-                      'Confirm Term Settings?',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    content: Text(
-                      'Save $selectedTerm $sess with Week 1 starting ${startDate.toIso8601String().split('T').first}?',
-                      style: const TextStyle(color: GlassPalette.textSecondary),
-                    ),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.of(c2).pop(false),
-                        child: const Text('Cancel'),
-                      ),
-                      ElevatedButton(
-                        onPressed: () => Navigator.of(c2).pop(true),
-                        child: const Text('Confirm Save'),
-                      ),
-                    ],
-                  ),
-                );
-                if (confirm != true) return;
-                if (ctx.mounted) Navigator.of(ctx).pop();
-                try {
-                  await widget.store.updateConfig(
-                    widget.store.config.copyWith(
-                      termTitle: '$selectedTerm $sess',
-                      termStartDate: startDate,
-                    ),
-                  );
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          'Successful: Saved $selectedTerm $sess.',
-                        ),
-                      ),
-                    );
-                  }
-                } catch (e) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Failed: $e')),
-                    );
-                  }
-                }
-              },
-              child: const Text('Save'),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text(
+                'Move Here',
+                style: TextStyle(fontWeight: FontWeight.w800),
+              ),
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  Future<void> _confirmNewTerm(BuildContext context) async {
-    var selectedTerm = 'FIRST TERM';
-    final sessionCtrl = TextEditingController(
-      text: _extractSessionPart(widget.store.config.termTitle),
-    );
-    var startDate = DateTime.now();
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlgState) => AlertDialog(
-          backgroundColor: GlassPalette.bgMid,
-          title: const Text(
-            'Conclude Term & Start New Term',
-            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text(
-                'Concluding the term deletes all current term history, drafts, and allocations, and anchors Week 1 to the new start date.',
-                style: TextStyle(color: GlassPalette.rose, fontSize: 12),
-              ),
-              const SizedBox(height: 10),
-              DropdownButtonFormField<String>(
-                initialValue: selectedTerm,
-                dropdownColor: GlassPalette.bgMid,
-                style: const TextStyle(color: Colors.white),
-                decoration: const InputDecoration(labelText: 'Term'),
-                items: _termOptions
-                    .map((t) => DropdownMenuItem(value: t, child: Text(t)))
-                    .toList(),
-                onChanged: (v) {
-                  if (v != null) setDlgState(() => selectedTerm = v);
-                },
-              ),
-              const SizedBox(height: 10),
-              GlassTextField(
-                controller: sessionCtrl,
-                hint: 'Session (Format: 2026/2027)',
-                prefixIcon: Icons.school_outlined,
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                'Format: YYYY/YYYY (e.g. 2026/2027)',
-                style: TextStyle(fontSize: 11, color: GlassPalette.textMuted),
-              ),
-              const SizedBox(height: 10),
-              GlassPill(
-                label:
-                    'Week 1 Start: ${startDate.toIso8601String().split('T').first}',
-                icon: Icons.calendar_today_rounded,
-                color: GlassPalette.cyan,
-                selected: true,
-                onTap: () async {
-                  final p = await showDatePicker(
-                    context: ctx,
-                    initialDate: startDate,
-                    firstDate: DateTime(2024),
-                    lastDate: DateTime(2032),
-                  );
-                  if (p != null) setDlgState(() => startDate = p);
-                },
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Cancel'),
+      );
+      if (confirmed != true || !context.mounted) return;
+      await store.appendOrMoveCodeInSlot(
+        targetSlot: slot,
+        code: selectedCode,
+        moveFromConflict: true,
+      );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Moved $selectedCode from Row $oldRowNum to Row $targetRowNumber.',
             ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: GlassPalette.rose,
-                foregroundColor: Colors.white,
-              ),
-              onPressed: () async {
-                final sess = sessionCtrl.text.trim();
-                if (!RegExp(r'^\d{4}/\d{4}$').hasMatch(sess)) {
-                  ScaffoldMessenger.of(ctx).showSnackBar(
-                    const SnackBar(
-                      content: Text(
-                        'Failed: Session must follow YYYY/YYYY format (e.g. 2026/2027).',
-                      ),
-                    ),
-                  );
-                  return;
-                }
-                final title = '$selectedTerm $sess';
-                Navigator.of(ctx).pop();
-                setState(() => _busy = true);
-                try {
-                  await widget.store.concludeTermAndStartNewTerm(
-                    newTermTitle: title,
-                    newTermStart: startDate,
-                  );
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          'Successful: Started $title (Week 1).',
-                        ),
-                      ),
-                    );
-                  }
-                } catch (e) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Failed: $e')),
-                    );
-                  }
-                } finally {
-                  if (mounted) setState(() => _busy = false);
-                }
-              },
-              child: const Text('Conclude & Reset'),
-            ),
-          ],
-        ),
-      ),
+          ),
+        );
+      }
+      return;
+    }
+
+    await store.appendOrMoveCodeInSlot(
+      targetSlot: slot,
+      code: selectedCode,
     );
   }
 
@@ -739,17 +788,20 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
         context: context,
         barrierDismissible: false,
         builder: (ctx) => AlertDialog(
-          backgroundColor: GlassPalette.bgMid,
+          backgroundColor: GlassPalette.surfaceDialog(ctx),
           title: Text(
             'Generated ${slots.length} Slots (Draft)',
-            style: const TextStyle(
-              color: Colors.white,
+            style: TextStyle(
+              color: GlassPalette.inkPrimary(ctx),
               fontWeight: FontWeight.w800,
             ),
           ),
-          content: const Text(
+          content: Text(
             'Download the official Excel template to preview the 11-week plan. Saved as a draft until you click Push Allocation.',
-            style: TextStyle(color: GlassPalette.textSecondary, height: 1.4),
+            style: TextStyle(
+              color: GlassPalette.inkSecondary(ctx),
+              height: 1.4,
+            ),
           ),
           actions: [
             TextButton(
@@ -823,11 +875,11 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
         builder: (ctx, setDlgState) {
           final isExact = confirmCtrl.text.trim() == 'COMMIT CHANGES';
           return AlertDialog(
-            backgroundColor: GlassPalette.bgMid,
-            title: const Text(
+            backgroundColor: GlassPalette.surfaceDialog(ctx),
+            title: Text(
               'Confirm Push Allocation',
               style: TextStyle(
-                color: Colors.white,
+                color: GlassPalette.inkPrimary(ctx),
                 fontWeight: FontWeight.w800,
               ),
             ),
@@ -837,8 +889,8 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
               children: [
                 Text(
                   'Push ${widget.store.draftAllocations.length} allocation slots to the live database? Type COMMIT CHANGES in capital letters to confirm.',
-                  style: const TextStyle(
-                    color: GlassPalette.textSecondary,
+                  style: TextStyle(
+                    color: GlassPalette.inkSecondary(ctx),
                     fontSize: 12.5,
                     height: 1.4,
                   ),
@@ -898,9 +950,137 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
   }
 
   Future<void> _downloadExcel(BuildContext context) async {
+    final store = widget.store;
+    final source =
+        store.allocations.isNotEmpty ? store.allocations : store.draftAllocations;
+    final availableWeeks = source.map((s) => s.weekNumber).toSet().toList()
+      ..sort();
+    if (availableWeeks.isEmpty) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No allocations available to download.')),
+        );
+      }
+      return;
+    }
+
+    final selectedWeeks = Set<int>.from(availableWeeks);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final allSelected = selectedWeeks.length == availableWeeks.length;
+          return AlertDialog(
+            backgroundColor: GlassPalette.surfaceDialog(ctx),
+            title: Text(
+              'Select Weeks to Download',
+              style: TextStyle(
+                color: GlassPalette.inkPrimary(ctx),
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Only the weeks you select will be included in the exported allocations file; unselected weeks will be excluded.',
+                    style: TextStyle(
+                      color: GlassPalette.inkSecondary(ctx),
+                      fontSize: 12.5,
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      GlassPill(
+                        label: allSelected ? 'Clear All' : 'Select All',
+                        icon: allSelected
+                            ? Icons.deselect_rounded
+                            : Icons.select_all_rounded,
+                        color: GlassPalette.cyan,
+                        selected: true,
+                        fontSize: 11,
+                        onTap: () => setDlgState(() {
+                          if (allSelected) {
+                            selectedWeeks.clear();
+                          } else {
+                            selectedWeeks.addAll(availableWeeks);
+                          }
+                        }),
+                      ),
+                      const Spacer(),
+                      Text(
+                        '${selectedWeeks.length} / ${availableWeeks.length} selected',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: GlassPalette.inkMuted(ctx),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: availableWeeks.map((wk) {
+                      final active = selectedWeeks.contains(wk);
+                      return GlassPill(
+                        label: 'Week $wk',
+                        icon: active
+                            ? Icons.check_circle_rounded
+                            : Icons.circle_outlined,
+                        color: GlassPalette.emerald,
+                        selected: active,
+                        fontSize: 12,
+                        onTap: () => setDlgState(() {
+                          if (active) {
+                            selectedWeeks.remove(wk);
+                          } else {
+                            selectedWeeks.add(wk);
+                          }
+                        }),
+                      );
+                    }).toList(),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: GlassPalette.emerald,
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: selectedWeeks.isEmpty
+                    ? null
+                    : () => Navigator.of(ctx).pop(true),
+                icon: const Icon(Icons.download_rounded, size: 18),
+                label: Text(
+                  'Download (${selectedWeeks.length})',
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (confirmed != true || selectedWeeks.isEmpty) return;
+
     setState(() => _busy = true);
     try {
-      final result = await widget.store.downloadAllocationsWorkbook();
+      final result = await widget.store.downloadAllocationsWorkbook(
+        weekNumbers: selectedWeeks,
+      );
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(result)),
@@ -941,17 +1121,17 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
         minChildSize: 0.45,
         builder: (_, scrollCtrl) => GlassCard(
           borderRadius: 28,
-          tintColor: GlassPalette.bgMid,
-          tintAlpha: 0.94,
+          tintColor: GlassPalette.surfaceDialog(ctx),
+          tintAlpha: 0.96,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
+              Text(
                 'Excel Allocation Import Preview',
                 style: TextStyle(
                   fontSize: 17,
                   fontWeight: FontWeight.w800,
-                  color: Colors.white,
+                  color: GlassPalette.inkPrimary(ctx),
                 ),
               ),
               const SizedBox(height: 6),
@@ -1055,9 +1235,9 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                       const SizedBox(height: 10),
                     ],
                     if (diff.diffs.isEmpty && !diff.hasErrors)
-                      const Text(
+                      Text(
                         'No changes detected compared to current live allocations.',
-                        style: TextStyle(color: GlassPalette.textSecondary),
+                        style: TextStyle(color: GlassPalette.inkSecondary(ctx)),
                       )
                     else
                       ...diff.diffs.take(50).map((d) {
@@ -1079,22 +1259,22 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                                 style: TextStyle(
                                   fontSize: 12.5,
                                   fontWeight: FontWeight.w800,
-                                  color: color,
+                                  color: GlassPalette.accentInk(ctx, color),
                                 ),
                               ),
                               if (d.previousSlot != null)
                                 Text(
                                   'Was: ${d.previousSlot!.officerName} -> [${d.previousSlot!.staffCodes.join(', ')}]',
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 11,
-                                    color: GlassPalette.textMuted,
+                                    color: GlassPalette.inkMuted(ctx),
                                   ),
                                 ),
                               Text(
                                 'Now: ${d.slot.officerName} -> [${d.slot.staffCodes.join(', ')}]',
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 11.5,
-                                  color: Colors.white,
+                                  color: GlassPalette.inkPrimary(ctx),
                                 ),
                               ),
                             ],
@@ -1162,7 +1342,7 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
   Future<void> _openAssignCodeDialog(BuildContext context) async {
     final store = widget.store;
     final officers = store.allProfiles
-        .where((p) => !p.isAdmin && p.isActive)
+        .where((p) => p.isEligibleForAllocation)
         .toList()
       ..sort((a, b) => a.fullName.compareTo(b.fullName));
     final staffList = store.staffRegistry
@@ -1222,7 +1402,7 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
           final deptDisplay = selectedStaff.effectiveDepartment();
 
           return Dialog(
-            backgroundColor: GlassPalette.bgMid,
+            backgroundColor: GlassPalette.surfaceDialog(ctx),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(24),
               side: BorderSide(color: GlassPalette.amber.withValues(alpha: 0.4)),
@@ -1235,18 +1415,18 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Row(
+                    Row(
                       children: [
                         Icon(
                           Icons.person_add_alt_1_rounded,
-                          color: GlassPalette.amber,
+                          color: GlassPalette.accentInk(ctx, GlassPalette.amber),
                         ),
-                        SizedBox(width: 8),
+                        const SizedBox(width: 8),
                         Expanded(
                           child: Text(
                             'Move Teacher Code',
                             style: TextStyle(
-                              color: Colors.white,
+                              color: GlassPalette.inkPrimary(ctx),
                               fontSize: 16.5,
                               fontWeight: FontWeight.w800,
                             ),
@@ -1255,10 +1435,10 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                       ],
                     ),
                     const SizedBox(height: 6),
-                    const Text(
+                    Text(
                       'Assigns a teacher code to an officer on a specific week & day. If held by another officer that day, it moves automatically and recalculates counts.',
                       style: TextStyle(
-                        color: GlassPalette.textMuted,
+                        color: GlassPalette.inkMuted(ctx),
                         fontSize: 11.5,
                       ),
                     ),
@@ -1268,12 +1448,14 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                         Expanded(
                           child: DropdownButtonFormField<int>(
                             initialValue: week,
-                            dropdownColor: GlassPalette.bgMid,
-                            style: const TextStyle(color: Colors.white),
-                            decoration: const InputDecoration(
+                            dropdownColor: GlassPalette.surfaceDialog(ctx),
+                            style: TextStyle(color: GlassPalette.inkPrimary(ctx)),
+                            decoration: InputDecoration(
                               labelText: 'Week',
-                              labelStyle: TextStyle(color: GlassPalette.textMuted),
-                              border: OutlineInputBorder(),
+                              labelStyle: TextStyle(
+                                color: GlassPalette.inkMuted(ctx),
+                              ),
+                              border: const OutlineInputBorder(),
                             ),
                             items: List.generate(
                               11,
@@ -1293,12 +1475,14 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                         Expanded(
                           child: DropdownButtonFormField<String>(
                             initialValue: day,
-                            dropdownColor: GlassPalette.bgMid,
-                            style: const TextStyle(color: Colors.white),
-                            decoration: const InputDecoration(
+                            dropdownColor: GlassPalette.surfaceDialog(ctx),
+                            style: TextStyle(color: GlassPalette.inkPrimary(ctx)),
+                            decoration: InputDecoration(
                               labelText: 'Day',
-                              labelStyle: TextStyle(color: GlassPalette.textMuted),
-                              border: OutlineInputBorder(),
+                              labelStyle: TextStyle(
+                                color: GlassPalette.inkMuted(ctx),
+                              ),
+                              border: const OutlineInputBorder(),
                             ),
                             items: days
                                 .map(
@@ -1321,12 +1505,12 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                     DropdownButtonFormField<UserProfile>(
                       initialValue: targetOfficer,
                       isExpanded: true,
-                      dropdownColor: GlassPalette.bgMid,
-                      style: const TextStyle(color: Colors.white),
-                      decoration: const InputDecoration(
+                      dropdownColor: GlassPalette.surfaceDialog(ctx),
+                      style: TextStyle(color: GlassPalette.inkPrimary(ctx)),
+                      decoration: InputDecoration(
                         labelText: 'Target Directorate Officer',
-                        labelStyle: TextStyle(color: GlassPalette.textMuted),
-                        border: OutlineInputBorder(),
+                        labelStyle: TextStyle(color: GlassPalette.inkMuted(ctx)),
+                        border: const OutlineInputBorder(),
                       ),
                       items: officers
                           .map(
@@ -1349,12 +1533,15 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                     DropdownButtonFormField<StaffMember>(
                       initialValue: selectedStaff,
                       isExpanded: true,
-                      dropdownColor: GlassPalette.bgMid,
-                      style: const TextStyle(color: Colors.white, fontSize: 13),
-                      decoration: const InputDecoration(
+                      dropdownColor: GlassPalette.surfaceDialog(ctx),
+                      style: TextStyle(
+                        color: GlassPalette.inkPrimary(ctx),
+                        fontSize: 13,
+                      ),
+                      decoration: InputDecoration(
                         labelText: 'Teacher Code & Name',
-                        labelStyle: TextStyle(color: GlassPalette.textMuted),
-                        border: OutlineInputBorder(),
+                        labelStyle: TextStyle(color: GlassPalette.inkMuted(ctx)),
+                        border: const OutlineInputBorder(),
                       ),
                       items: staffList
                           .map(
@@ -1493,6 +1680,302 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
     );
   }
 
+  Future<void> _openUnlockSlotDialog(
+    BuildContext context,
+    AllocationSlot slot,
+    Map<String, String> teacherNameByCode,
+  ) async {
+    final store = widget.store;
+    if (!(store.currentUser?.isAdmin ?? false)) return;
+    final now = widget.nowOverride;
+    final officerId = (slot.officerId ?? '').trim();
+    final officerUpper = slot.officerName.trim().toUpperCase();
+    final schedType = AssessmentMercyUnlock.scheduleTypeForSlot(slot);
+    final dateLabel = DateGuardrail.formatDayAndDate(
+      slot.scheduledDate,
+      dayLabel: slot.dayOfWeek,
+    );
+
+    final selectedCodes = <String>{};
+    var saving = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          bool isSubmitted(String code) {
+            return store.submissions.any((s) {
+              final sameOff =
+                  (officerId.isNotEmpty && s.officerId == officerId) ||
+                      s.officerName.trim().toUpperCase() == officerUpper;
+              final sameCode = s.teacherCode.trim().toUpperCase() == code;
+              final sameSlot = s.allocationId == slot.id ||
+                  (s.weekNumber == slot.weekNumber &&
+                      s.dayOfWeek.toLowerCase() ==
+                          slot.dayOfWeek.toLowerCase() &&
+                      s.category == slot.category);
+              return sameOff && sameCode && sameSlot;
+            });
+          }
+
+          AssessmentMercyUnlock? activeUnlockFor(String code) {
+            for (final u in store.mercyUnlocks) {
+              if (!u.isActive(now: now)) continue;
+              if (u.matchesTarget(
+                officerId: officerId,
+                teacherCode: code,
+                assessmentDate: slot.scheduledDate,
+                scheduleType: schedType,
+              )) {
+                return u;
+              }
+            }
+            return null;
+          }
+
+          final normalizedCodes = slot.staffCodes
+              .map((c) => c.trim().toUpperCase())
+              .where((c) => c.isNotEmpty)
+              .toList();
+          final lockableCodes = normalizedCodes
+              .where((c) => !isSubmitted(c) && activeUnlockFor(c) == null)
+              .toList();
+          final allSelected = lockableCodes.isNotEmpty &&
+              lockableCodes.every(selectedCodes.contains);
+
+          return AlertDialog(
+            backgroundColor: GlassPalette.surfaceDialog(ctx),
+            title: Text(
+              'Unlock Missed Codes • ${slot.officerName}',
+              style: TextStyle(
+                color: GlassPalette.inkPrimary(ctx),
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            content: SizedBox(
+              width: 480,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Week ${slot.weekNumber} • $dateLabel (${slot.category.label})',
+                    style: TextStyle(
+                      color: GlassPalette.accentInk(ctx, GlassPalette.cyan),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Select the missed teacher code(s) to reopen for 48 hours on this original date.',
+                    style: TextStyle(
+                      color: GlassPalette.inkSecondary(ctx),
+                      fontSize: 12,
+                    ),
+                  ),
+                  if (lockableCodes.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    CheckboxListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      activeColor: GlassPalette.amber,
+                      value: allSelected,
+                      title: Text(
+                        'Select All Locked Codes (${lockableCodes.length})',
+                        style: TextStyle(
+                          color: GlassPalette.inkPrimary(ctx),
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      onChanged: saving
+                          ? null
+                          : (v) {
+                              setDlgState(() {
+                                if (v ?? false) {
+                                  selectedCodes.addAll(lockableCodes);
+                                } else {
+                                  selectedCodes.removeAll(lockableCodes);
+                                }
+                              });
+                            },
+                    ),
+                  ],
+                  const SizedBox(height: 6),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 280),
+                    child: SingleChildScrollView(
+                      child: Column(
+                        children: normalizedCodes.map((code) {
+                          final submitted = isSubmitted(code);
+                          final unlock = activeUnlockFor(code);
+                          final tName =
+                              teacherNameByCode[code] ?? 'Teacher $code';
+                          final checked = selectedCodes.contains(code);
+
+                          return InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: (submitted || unlock != null || saving)
+                                ? null
+                                : () {
+                                    setDlgState(() {
+                                      if (checked) {
+                                        selectedCodes.remove(code);
+                                      } else {
+                                        selectedCodes.add(code);
+                                      }
+                                    });
+                                  },
+                            child: Container(
+                              margin: const EdgeInsets.only(bottom: 6),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(10),
+                                color: GlassPalette.subtleTileBg(ctx),
+                                border: Border.all(
+                                  color: (submitted || unlock != null
+                                          ? GlassPalette.emerald
+                                          : GlassPalette.rose)
+                                      .withValues(alpha: 0.35),
+                                ),
+                              ),
+                              child: Row(
+                              children: [
+                                if (!submitted && unlock == null)
+                                  Checkbox(
+                                    value: checked,
+                                    activeColor: GlassPalette.amber,
+                                    onChanged: saving
+                                        ? null
+                                        : (v) {
+                                            setDlgState(() {
+                                              if (v ?? false) {
+                                                selectedCodes.add(code);
+                                              } else {
+                                                selectedCodes.remove(code);
+                                              }
+                                            });
+                                          },
+                                  )
+                                else
+                                  Padding(
+                                    padding:
+                                        const EdgeInsets.symmetric(horizontal: 10),
+                                    child: Icon(
+                                      Icons.check_circle_rounded,
+                                      color: GlassPalette.accentInk(
+                                        ctx,
+                                        GlassPalette.emerald,
+                                      ),
+                                      size: 18,
+                                    ),
+                                  ),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '$tName ($code)',
+                                        style: TextStyle(
+                                          color: GlassPalette.inkPrimary(ctx),
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 12.5,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        submitted
+                                            ? 'Already Submitted'
+                                            : (unlock != null
+                                                ? 'Unlocked • Expires in ${unlock.remainingLabel(now: now)}'
+                                                : 'Missed (Locked)'),
+                                        style: TextStyle(
+                                          color: submitted || unlock != null
+                                              ? GlassPalette.emerald
+                                              : GlassPalette.rose,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                if (unlock != null)
+                                  TextButton(
+                                    onPressed: saving
+                                        ? null
+                                        : () async {
+                                            setDlgState(() => saving = true);
+                                            try {
+                                              await store
+                                                  .relockMissedAssessment(
+                                                unlock.id,
+                                              );
+                                              if (mounted) setState(() {});
+                                            } finally {
+                                              if (ctx.mounted) {
+                                                setDlgState(
+                                                  () => saving = false,
+                                                );
+                                              }
+                                            }
+                                          },
+                                    child: const Text('Relock'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: saving ? null : () => Navigator.of(ctx).pop(),
+                child: const Text('Close'),
+              ),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: GlassPalette.emerald,
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: saving || selectedCodes.isEmpty
+                    ? null
+                    : () async {
+                        setDlgState(() => saving = true);
+                        try {
+                          await store.unlockMissedAssessments(
+                            targets: [
+                              for (final code in selectedCodes)
+                                (slot: slot, teacherCode: code),
+                            ],
+                            now: now,
+                          );
+                          if (mounted) setState(() {});
+                          if (ctx.mounted) Navigator.of(ctx).pop();
+                        } finally {
+                          if (ctx.mounted) setDlgState(() => saving = false);
+                        }
+                      },
+                icon: const Icon(Icons.lock_open_rounded, size: 16),
+                label: Text('Unlock Selected (${selectedCodes.length})'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   Future<void> _openSplitSlotDialog(
     BuildContext context,
     AllocationSlot slot,
@@ -1528,7 +2011,7 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) => Dialog(
-          backgroundColor: GlassPalette.bgMid,
+          backgroundColor: GlassPalette.surfaceDialog(ctx),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(24),
             side: BorderSide(color: GlassPalette.amber.withValues(alpha: 0.45)),
@@ -1543,16 +2026,16 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                 children: [
                   Row(
                     children: [
-                      const Icon(
+                      Icon(
                         Icons.call_split_rounded,
-                        color: GlassPalette.amber,
+                        color: GlassPalette.accentInk(ctx, GlassPalette.amber),
                       ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
                           'Split ${slot.officerName}\'s Day Allocation',
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
+                            color: GlassPalette.inkPrimary(ctx),
                             fontSize: 16,
                             fontWeight: FontWeight.w800,
                           ),
@@ -1563,8 +2046,8 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                   const SizedBox(height: 6),
                   Text(
                     'Week ${slot.weekNumber} • ${slot.dayOfWeek} • ${slot.staffCodes.length} codes will be unassigned from ${slot.officerName} and distributed 1-per-round across the selected officers.',
-                    style: const TextStyle(
-                      color: GlassPalette.textSecondary,
+                    style: TextStyle(
+                      color: GlassPalette.inkSecondary(ctx),
                       fontSize: 12,
                     ),
                   ),
@@ -1578,10 +2061,10 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                         color: GlassPalette.cyan.withValues(alpha: 0.25),
                       ),
                     ),
-                    child: const Text(
+                    child: Text(
                       'Department-Aware Affinity: Same department officers first; otherwise closest group (Languages ↔ Social Sciences, Life Sciences ↔ Physical Sciences) randomized fairly.',
                       style: TextStyle(
-                        color: GlassPalette.cyan,
+                        color: GlassPalette.accentInk(ctx, GlassPalette.cyan),
                         fontSize: 11,
                       ),
                     ),
@@ -1592,8 +2075,8 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                     children: [
                       Text(
                         'Eligible Officers (${selectedIds.length}/${candidates.length})',
-                        style: const TextStyle(
-                          color: Colors.white,
+                        style: TextStyle(
+                          color: GlassPalette.inkPrimary(ctx),
                           fontSize: 12.5,
                           fontWeight: FontWeight.w700,
                         ),
@@ -1624,9 +2107,9 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                     constraints: const BoxConstraints(maxHeight: 210),
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(14),
-                      color: Colors.white.withValues(alpha: 0.04),
+                      color: GlassPalette.subtleTileBg(ctx),
                       border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.12),
+                        color: GlassPalette.subtleTileBorder(ctx),
                       ),
                     ),
                     child: ListView(
@@ -1639,8 +2122,8 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                           activeColor: GlassPalette.amber,
                           title: Text(
                             o.fullName,
-                            style: const TextStyle(
-                              color: Colors.white,
+                            style: TextStyle(
+                              color: GlassPalette.inkPrimary(ctx),
                               fontSize: 13,
                               fontWeight: FontWeight.w600,
                             ),
@@ -1731,6 +2214,349 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
       ),
     );
   }
+
+  Future<void> _openRebalanceDialog(BuildContext context) async {
+    final store = widget.store;
+    final totalWeeks = store.config.totalWeeks.clamp(1, 11);
+    var fromWeek = _selectedWeek.clamp(1, totalWeeks);
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          backgroundColor: GlassPalette.surfaceDialog(ctx),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+            side: BorderSide(color: GlassPalette.cyan.withValues(alpha: 0.35)),
+          ),
+          title: Row(
+            children: [
+              Icon(
+                Icons.tune_rounded,
+                color: GlassPalette.accentInk(ctx, GlassPalette.cyan),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                'Rebalance Future Weeks',
+                style: TextStyle(
+                  color: GlassPalette.inkPrimary(ctx),
+                  fontSize: 16,
+                ),
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Locks earlier weeks & pinned slots, then rebalances from:',
+                style: TextStyle(
+                  color: GlassPalette.inkMuted(ctx),
+                  fontSize: 12.5,
+                ),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<int>(
+                initialValue: fromWeek,
+                dropdownColor: GlassPalette.surfaceDialog(ctx),
+                style: TextStyle(color: GlassPalette.inkPrimary(ctx)),
+                decoration: const InputDecoration(labelText: 'Start Week'),
+                items: List.generate(
+                  totalWeeks,
+                  (i) => DropdownMenuItem(
+                    value: i + 1,
+                    child: Text('Week ${i + 1}'),
+                  ),
+                ),
+                onChanged: (v) {
+                  if (v != null) setDlg(() => fromWeek = v);
+                },
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: GlassPalette.cyan,
+                foregroundColor: GlassPalette.bgDeep,
+              ),
+              onPressed: () {
+                try {
+                  final res =
+                      store.rebalanceFutureAllocations(fromWeek: fromWeek);
+                  Navigator.of(ctx).pop();
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          'Rebalanced from Week $fromWeek into Draft (${res.allSlots.length} slots, ${res.warnings.length} warnings).',
+                        ),
+                      ),
+                    );
+                  }
+                } catch (e) {
+                  Navigator.of(ctx).pop();
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Failed: $e')),
+                    );
+                  }
+                }
+              },
+              icon: const Icon(Icons.tune_rounded, size: 17),
+              label: const Text(
+                'Rebalance',
+                style: TextStyle(fontWeight: FontWeight.w800),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openAuditSheet(BuildContext context) async {
+    final audit = widget.store.computeAllocationAudit();
+    final ledgers = audit.effortSummaryByOfficer.values.toList()
+      ..sort((a, b) => a.officerName.compareTo(b.officerName));
+
+    double maxSdu = 0;
+    double minSdu = double.infinity;
+    for (final l in ledgers) {
+      if (l.totalSDU > maxSdu) maxSdu = l.totalSDU;
+      if (l.totalSDU < minSdu) minSdu = l.totalSDU;
+    }
+    final spread = ledgers.isEmpty ? 0.0 : (maxSdu - minSdu);
+    final uncovered = audit.coverageReport.uncoveredTeacherCodes;
+    final duplicates = audit.coverageReport.duplicateCodesPerDay;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => DraggableScrollableSheet(
+        initialChildSize: 0.78,
+        maxChildSize: 0.94,
+        minChildSize: 0.45,
+        builder: (ctx, scrollCtrl) => Container(
+          decoration: BoxDecoration(
+            color: GlassPalette.surfaceDialog(ctx),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+            border: Border.all(
+              color: GlassPalette.emerald.withValues(alpha: 0.35),
+            ),
+          ),
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 22),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.analytics_outlined,
+                    color: GlassPalette.accentInk(ctx, GlassPalette.emerald),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Effort & Coverage Audit',
+                      style: TextStyle(
+                        color: GlassPalette.inkPrimary(ctx),
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    icon: Icon(
+                      Icons.close_rounded,
+                      color: GlassPalette.inkMuted(ctx),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  GlassPill(
+                    label: '${audit.allSlots.length} Slots',
+                    color: GlassPalette.cyan,
+                    selected: true,
+                  ),
+                  GlassPill(
+                    label: '${uncovered.length} Uncovered',
+                    color: uncovered.isEmpty
+                        ? GlassPalette.emerald
+                        : GlassPalette.rose,
+                    selected: true,
+                  ),
+                  GlassPill(
+                    label: '${duplicates.length} Daily Duplicates',
+                    color: duplicates.isEmpty
+                        ? GlassPalette.emerald
+                        : GlassPalette.rose,
+                    selected: true,
+                  ),
+                  GlassPill(
+                    label: 'SDU Spread: ${spread.toStringAsFixed(2)}',
+                    color: GlassPalette.amber,
+                    selected: true,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Expanded(
+                child: ListView(
+                  controller: scrollCtrl,
+                  children: [
+                    if (audit.warnings.isNotEmpty) ...[
+                      GlassCard(
+                        margin: const EdgeInsets.only(bottom: 12),
+                        tintColor: GlassPalette.amber,
+                        tintAlpha: 0.12,
+                        borderColor:
+                            GlassPalette.amber.withValues(alpha: 0.45),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Warnings',
+                              style: TextStyle(
+                                color: GlassPalette.amber,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 13,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            ...audit.warnings.map(
+                              (w) => Padding(
+                                padding: const EdgeInsets.only(bottom: 4),
+                                child: Text(
+                                  '• $w',
+                                  style: TextStyle(
+                                    color: GlassPalette.inkPrimary(ctx),
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    if (uncovered.isNotEmpty) ...[
+                      GlassCard(
+                        margin: const EdgeInsets.only(bottom: 12),
+                        tintColor: GlassPalette.rose,
+                        tintAlpha: 0.12,
+                        borderColor: GlassPalette.rose.withValues(alpha: 0.45),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Uncovered Teacher Codes',
+                              style: TextStyle(
+                                color: GlassPalette.rose,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 13,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: uncovered
+                                  .map(
+                                    (c) => GlassPill(
+                                      label: c,
+                                      color: GlassPalette.rose,
+                                      fontSize: 10.5,
+                                    ),
+                                  )
+                                  .toList(),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    ...ledgers.map((l) {
+                      final covPct = audit.coverageReport
+                              .coveragePercentByOfficer[l.officerId] ??
+                          0.0;
+                      return GlassCard(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.all(12),
+                        tintColor: l.isResident
+                            ? GlassPalette.emerald
+                            : GlassPalette.cyan,
+                        tintAlpha: 0.08,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    l.officerName,
+                                    style: TextStyle(
+                                      color: GlassPalette.inkPrimary(ctx),
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 13.5,
+                                    ),
+                                  ),
+                                ),
+                                GlassPill(
+                                  label:
+                                      l.isResident ? 'On School' : 'Off School',
+                                  color: l.isResident
+                                      ? GlassPalette.emerald
+                                      : GlassPalette.amber,
+                                  selected: true,
+                                  fontSize: 10,
+                                ),
+                                const SizedBox(width: 6),
+                                GlassPill(
+                                  label:
+                                      'Total: ${l.totalSDU.toStringAsFixed(2)} SDU',
+                                  color: GlassPalette.cyan,
+                                  selected: true,
+                                  fontSize: 10,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Weekday: ${l.weekdaySDU.toStringAsFixed(2)} (${l.weekdayShifts}d) • '
+                              'Sat: ${l.saturdaySDU.toStringAsFixed(2)} (${l.saturdayShifts}) • '
+                              'Night: ${l.nightSDU.toStringAsFixed(2)} (${l.nightShifts}) • '
+                              'Coverage: ${covPct.toStringAsFixed(1)}%',
+                              style: TextStyle(
+                                color: GlassPalette.inkMuted(ctx),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _ImportIssueCard extends StatelessWidget {
@@ -1777,9 +2603,9 @@ class _ImportIssueCard extends StatelessWidget {
             const SizedBox(height: 4),
             Text(
               'Found: "${issue.foundValue}"',
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 11.5,
-                color: GlassPalette.textMuted,
+                color: GlassPalette.inkMuted(context),
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -1787,9 +2613,9 @@ class _ImportIssueCard extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             issue.problem,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 12,
-              color: Colors.white,
+              color: GlassPalette.inkPrimary(context),
               fontWeight: FontWeight.w600,
               height: 1.3,
             ),
@@ -1797,9 +2623,9 @@ class _ImportIssueCard extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             'Fix: ${issue.recommendation}',
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 11.5,
-              color: GlassPalette.cyan,
+              color: GlassPalette.accentInk(context, GlassPalette.cyan),
               fontWeight: FontWeight.w600,
               height: 1.3,
             ),

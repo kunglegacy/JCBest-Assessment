@@ -63,6 +63,7 @@ class _SignInScreenState extends State<SignInScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                const AppUpdateBanner(),
                 const WebFrontendDownloadBanner(),
                 Center(
                   child: ClipRRect(
@@ -91,24 +92,24 @@ class _SignInScreenState extends State<SignInScreen> {
                   ),
                 ),
                 const SizedBox(height: 16),
-                const Text(
+                Text(
                   'JC-BEST APPRAISAL',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w800,
                     letterSpacing: 1.3,
-                    color: GlassPalette.cyan,
+                    color: GlassPalette.accentInk(context, GlassPalette.cyan),
                   ),
                 ),
                 const SizedBox(height: 4),
-                const Text(
+                Text(
                   'Sign In',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontSize: 22,
                     fontWeight: FontWeight.w800,
-                    color: Colors.white,
+                    color: GlassPalette.inkPrimary(context),
                   ),
                 ),
                 const SizedBox(height: 22),
@@ -119,17 +120,23 @@ class _SignInScreenState extends State<SignInScreen> {
                     tintAlpha: 0.22,
                     borderColor: GlassPalette.rose.withValues(alpha: 0.55),
                     padding: const EdgeInsets.all(12),
-                    child: const Row(
+                    child: Row(
                       children: [
-                        Icon(Icons.block_rounded, color: GlassPalette.rose),
-                        SizedBox(width: 10),
+                        Icon(
+                          Icons.block_rounded,
+                          color: GlassPalette.accentInk(
+                            context,
+                            GlassPalette.rose,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
                         Expanded(
                           child: Text(
                             'Account Suspended. Access to allocations and assessments has been revoked by the Head of Assessment.',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
-                              color: Colors.white,
+                              color: GlassPalette.inkPrimary(context),
                             ),
                           ),
                         ),
@@ -145,18 +152,21 @@ class _SignInScreenState extends State<SignInScreen> {
                     padding: const EdgeInsets.all(12),
                     child: Row(
                       children: [
-                        const Icon(
+                        Icon(
                           Icons.error_outline_rounded,
-                          color: GlassPalette.rose,
+                          color: GlassPalette.accentInk(
+                            context,
+                            GlassPalette.rose,
+                          ),
                           size: 20,
                         ),
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
                             errorMsg,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 12.5,
-                              color: Colors.white,
+                              color: GlassPalette.inkPrimary(context),
                             ),
                           ),
                         ),
@@ -166,12 +176,12 @@ class _SignInScreenState extends State<SignInScreen> {
                   const SizedBox(height: 14),
                 ],
 
-                const Text(
+                Text(
                   'Official Email',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
-                    color: GlassPalette.textSecondary,
+                    color: GlassPalette.inkSecondary(context),
                   ),
                 ),
                 const SizedBox(height: 6),
@@ -183,37 +193,40 @@ class _SignInScreenState extends State<SignInScreen> {
                 ),
                 const SizedBox(height: 14),
 
-                const Text(
+                Text(
                   'Password',
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
-                    color: GlassPalette.textSecondary,
+                    color: GlassPalette.inkSecondary(context),
                   ),
                 ),
                 const SizedBox(height: 6),
                 Container(
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(16),
-                    color: Colors.white.withValues(alpha: 0.08),
+                    color: GlassPalette.subtleTileBg(context),
                     border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.18),
+                      color: GlassPalette.subtleTileBorder(context),
                     ),
                   ),
                   child: TextField(
                     controller: _passwordCtrl,
                     obscureText: _obscurePassword,
                     onSubmitted: (_) => _submit(),
-                    style: const TextStyle(color: Colors.white, fontSize: 14),
+                    style: TextStyle(
+                      color: GlassPalette.inkPrimary(context),
+                      fontSize: 14,
+                    ),
                     decoration: InputDecoration(
                       hintText: 'Enter your password',
-                      hintStyle: const TextStyle(
-                        color: GlassPalette.textMuted,
+                      hintStyle: TextStyle(
+                        color: GlassPalette.inkMuted(context),
                         fontSize: 13.5,
                       ),
-                      prefixIcon: const Icon(
+                      prefixIcon: Icon(
                         Icons.lock_outline_rounded,
-                        color: GlassPalette.textMuted,
+                        color: GlassPalette.inkMuted(context),
                         size: 19,
                       ),
                       suffixIcon: IconButton(
@@ -221,7 +234,7 @@ class _SignInScreenState extends State<SignInScreen> {
                           _obscurePassword
                               ? Icons.visibility_outlined
                               : Icons.visibility_off_outlined,
-                          color: GlassPalette.textMuted,
+                          color: GlassPalette.inkMuted(context),
                           size: 19,
                         ),
                         onPressed: () {
@@ -276,15 +289,18 @@ class _SignInScreenState extends State<SignInScreen> {
                               store,
                               initialEmail: _emailCtrl.text,
                             ),
-                    icon: const Icon(
+                    icon: Icon(
                       Icons.lock_reset_rounded,
                       size: 17,
-                      color: GlassPalette.cyan,
+                      color: GlassPalette.accentInk(context, GlassPalette.cyan),
                     ),
-                    label: const Text(
+                    label: Text(
                       'Forgot Password?',
                       style: TextStyle(
-                        color: GlassPalette.cyan,
+                        color: GlassPalette.accentInk(
+                          context,
+                          GlassPalette.cyan,
+                        ),
                         fontWeight: FontWeight.w700,
                         fontSize: 13,
                       ),

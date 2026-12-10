@@ -13,6 +13,96 @@ class SupabaseService {
   final SupabaseClient? _clientOverride;
   SupabaseClient get _client => _clientOverride ?? Supabase.instance.client;
 
+  static const Duration referenceCacheTtl = Duration(minutes: 5);
+
+  static const String _profileCols =
+      'user_id, email, full_name, app_role, duty_mode, status, phone, '
+      'biometrics_enabled, secret_question, secret_answer, is_owner, '
+      'is_resident, is_leadership, created_at';
+  static const String _staffCols =
+      'id, staff_code, name, department, staff_group, role, school_section, '
+      'assigned_location, subjects, active, leadership_role, is_hod, '
+      'is_head_staff, night_code, night_class_day, is_assessable_teacher';
+  static const String _classCols = 'id, name, section, order_index';
+  static const String _subjectCols = 'id, name, code, department, discipline_group';
+  static const String _configCols =
+      'school_name, term_title, term_start_date, current_week, current_cycle, '
+      'nur_pri_divisor, sec_divisor, allocation_config';
+  static const String _allocationCols =
+      'id, term_title, week_number, day_of_week, scheduled_date, category, '
+      'position_label, duty_mode, officer_user_id, officer_name, department, '
+      'staff_codes, is_manually_pinned, weighted_effort';
+  static const String _assessmentCols =
+      'id, allocation_id, staff_id, canonical_teacher_key, staff_code, '
+      'entered_teacher_name, matched_teacher_name, match_confidence, department, '
+      'class_id, class_name, subject_id, subject_name, officer_user_id, '
+      'officer_name, category, week_number, cycle_number, day_of_week, '
+      'assessment_date, is_absent, sub_scores, raw_parameter_totals, '
+      'total_raw_score, notes, term_title, started_at, completed_at, '
+      'duration_seconds, submitted_at, assessment_context, submission_method, '
+      'photo_attachments, teacher_name_snapshot, teacher_code_snapshot';
+  static const String _historySlimCols =
+      'id, allocation_id, staff_id, canonical_teacher_key, staff_code, '
+      'entered_teacher_name, matched_teacher_name, department, class_name, '
+      'subject_name, officer_user_id, officer_name, category, week_number, '
+      'cycle_number, day_of_week, assessment_date, is_absent, sub_scores, '
+      'total_raw_score, notes, term_title, started_at, completed_at, '
+      'duration_seconds, submitted_at, assessment_context, submission_method, '
+      'teacher_name_snapshot, teacher_code_snapshot';
+  static const String _draftCols =
+      'id, allocation_id, staff_id, canonical_teacher_key, staff_code, '
+      'entered_teacher_name, matched_teacher_name, match_confidence, department, '
+      'class_id, class_name, subject_id, subject_name, officer_user_id, '
+      'officer_name, category, week_number, cycle_number, day_of_week, '
+      'assessment_date, is_absent, sub_scores, notes, term_title, draft_type, '
+      'started_at, completed_at, duration_seconds, updated_at, '
+      'teacher_name_snapshot, teacher_code_snapshot';
+  static const String _mercyUnlockCols =
+      'id, term_id, week_number, assessment_date, schedule_type, officer_id, '
+      'teacher_code, unlocked_by_admin_id, unlocked_at, expires_at, reason';
+
+  List<UserProfile>? _cachedProfiles;
+  DateTime? _cachedProfilesAt;
+  List<StaffMember>? _cachedStaff;
+  DateTime? _cachedStaffAt;
+  bool? _cachedStaffIncludeInactive;
+  List<SchoolClass>? _cachedClasses;
+  DateTime? _cachedClassesAt;
+  List<SchoolSubject>? _cachedSubjects;
+  DateTime? _cachedSubjectsAt;
+  AppraisalConfig? _cachedConfig;
+  DateTime? _cachedConfigAt;
+
+  void invalidateReferenceCache() {
+    _cachedProfiles = null;
+    _cachedProfilesAt = null;
+    _cachedStaff = null;
+    _cachedStaffAt = null;
+    _cachedStaffIncludeInactive = null;
+    _cachedClasses = null;
+    _cachedClassesAt = null;
+    _cachedSubjects = null;
+    _cachedSubjectsAt = null;
+    _cachedConfig = null;
+    _cachedConfigAt = null;
+  }
+
+  bool _isCacheFresh(DateTime? at) =>
+      at != null && DateTime.now().difference(at) < referenceCacheTtl;
+
+  bool _isMissingColumnError(Object e) {
+    if (e is PostgrestException) {
+      return e.code == '42703' ||
+          e.code == 'PGRST204' ||
+          e.message.contains('does not exist') ||
+          e.message.contains('schema cache');
+    }
+    final msg = e.toString();
+    return msg.contains('42703') ||
+        msg.contains('PGRST204') ||
+        msg.contains('does not exist');
+  }
+
   Session? get currentSession => _client.auth.currentSession;
   User? get currentAuthUser => _client.auth.currentUser;
 
@@ -36,24 +126,52 @@ class SupabaseService {
   }
 
   Future<UserProfile?> fetchProfile(String userId) async {
-    final data = await _client
-        .from('appraisal_user_roles')
-        .select()
-        .eq('user_id', userId)
-        .maybeSingle();
+    Map<String, dynamic>? data;
+    try {
+      data = await _client
+          .from('appraisal_user_roles')
+          .select(_profileCols)
+          .eq('user_id', userId)
+          .maybeSingle();
+    } catch (e) {
+      if (!_isMissingColumnError(e)) rethrow;
+      data = await _client
+          .from('appraisal_user_roles')
+          .select()
+          .eq('user_id', userId)
+          .maybeSingle();
+    }
     if (data == null) return null;
     return UserProfile.fromJson(data);
   }
 
-  Future<List<UserProfile>> fetchAllProfiles() async {
-    final rows = await _client
-        .from('appraisal_user_roles')
-        .select()
-        .order('app_role', ascending: true)
-        .order('full_name', ascending: true);
-    return (rows as List<dynamic>)
+  Future<List<UserProfile>> fetchAllProfiles({bool forceRefresh = false}) async {
+    if (!forceRefresh &&
+        _cachedProfiles != null &&
+        _isCacheFresh(_cachedProfilesAt)) {
+      return _cachedProfiles!;
+    }
+    dynamic rows;
+    try {
+      rows = await _client
+          .from('appraisal_user_roles')
+          .select(_profileCols)
+          .order('app_role', ascending: true)
+          .order('full_name', ascending: true);
+    } catch (e) {
+      if (!_isMissingColumnError(e)) rethrow;
+      rows = await _client
+          .from('appraisal_user_roles')
+          .select()
+          .order('app_role', ascending: true)
+          .order('full_name', ascending: true);
+    }
+    final list = (rows as List<dynamic>)
         .map((r) => UserProfile.fromJson(r as Map<String, dynamic>))
         .toList();
+    _cachedProfiles = list;
+    _cachedProfilesAt = DateTime.now();
+    return list;
   }
 
   Future<UserProfile> updateOwnProfile({
@@ -150,6 +268,8 @@ class SupabaseService {
     required String fullName,
     required UserRole role,
     required DutyMode dutyMode,
+    bool isResident = false,
+    bool isLeadership = false,
   }) async {
     final res = await _client.functions.invoke(
       'admin-manage-user',
@@ -160,6 +280,8 @@ class SupabaseService {
         'full_name': fullName.trim().toUpperCase(),
         'app_role': role.dbValue,
         'duty_mode': dutyMode.dbValue,
+        'is_resident': isResident,
+        'is_leadership': isLeadership,
       },
     );
     final data = _unwrapFunctionData(res);
@@ -173,6 +295,8 @@ class SupabaseService {
     required DutyMode dutyMode,
     required AccountStatus status,
     String phone = '',
+    bool? isResident,
+    bool? isLeadership,
   }) async {
     final res = await _client.functions.invoke(
       'admin-manage-user',
@@ -184,6 +308,8 @@ class SupabaseService {
         'duty_mode': dutyMode.dbValue,
         'status': status.dbValue,
         'phone': phone.trim(),
+        if (isResident != null) 'is_resident': isResident,
+        if (isLeadership != null) 'is_leadership': isLeadership,
       },
     );
     final data = _unwrapFunctionData(res);
@@ -232,6 +358,20 @@ class SupabaseService {
     _unwrapFunctionData(res);
   }
 
+  Future<UserProfile> adminResetSecretQuestion({
+    required String userId,
+  }) async {
+    final res = await _client.functions.invoke(
+      'admin-manage-user',
+      body: {
+        'action': 'reset_secret_question',
+        'user_id': userId,
+      },
+    );
+    final data = _unwrapFunctionData(res);
+    return UserProfile.fromJson(data['profile'] as Map<String, dynamic>);
+  }
+
   Map<String, dynamic> _unwrapFunctionData(FunctionResponse res) {
     final raw = res.data;
     if (raw is Map<String, dynamic>) {
@@ -252,15 +392,38 @@ class SupabaseService {
   // ---------------------------------------------------------------------------
   // SHARED SCHOOL REGISTRY TABLES (`public.staff`, `public.classes`, `public.subjects`)
   // ---------------------------------------------------------------------------
-  Future<List<StaffMember>> fetchStaffRegistry({bool includeInactive = false}) async {
-    var query = _client.from('staff').select();
-    if (!includeInactive) {
-      query = query.eq('active', true);
+  Future<List<StaffMember>> fetchStaffRegistry({
+    bool includeInactive = false,
+    bool forceRefresh = false,
+  }) async {
+    if (!forceRefresh &&
+        _cachedStaff != null &&
+        _cachedStaffIncludeInactive == includeInactive &&
+        _isCacheFresh(_cachedStaffAt)) {
+      return _cachedStaff!;
     }
-    final rows = await query.order('name', ascending: true);
-    return (rows as List<dynamic>)
+    dynamic rows;
+    try {
+      var query = _client.from('staff').select(_staffCols);
+      if (!includeInactive) {
+        query = query.eq('active', true);
+      }
+      rows = await query.order('name', ascending: true);
+    } catch (e) {
+      if (!_isMissingColumnError(e)) rethrow;
+      var query = _client.from('staff').select();
+      if (!includeInactive) {
+        query = query.eq('active', true);
+      }
+      rows = await query.order('name', ascending: true);
+    }
+    final list = (rows as List<dynamic>)
         .map((r) => StaffMember.fromJson(r as Map<String, dynamic>))
         .toList();
+    _cachedStaff = list;
+    _cachedStaffIncludeInactive = includeInactive;
+    _cachedStaffAt = DateTime.now();
+    return list;
   }
 
   Future<StaffMember> upsertStaffMember(StaffMember staff, {required bool isNew}) async {
@@ -285,6 +448,8 @@ class SupabaseService {
       'leadership_role': staff.leadershipRole.dbValue,
       'is_hod': staff.isHod,
       'is_head_staff': staff.isHeadStaff,
+      'night_code': staff.nightCode.trim().toUpperCase(),
+      'night_class_day': staff.nightClassDay.trim(),
     };
     try {
       final row = isNew
@@ -300,7 +465,9 @@ class SupabaseService {
       if (e.code == 'PGRST204' ||
           e.message.contains('leadership_role') ||
           e.message.contains('is_hod') ||
-          e.message.contains('is_head_staff')) {
+          e.message.contains('is_head_staff') ||
+          e.message.contains('night_code') ||
+          e.message.contains('night_class_day')) {
         final row = isNew
             ? await _client.from('staff').insert(basePayload).select().single()
             : await _client
@@ -315,8 +482,203 @@ class SupabaseService {
     }
   }
 
+  /// Permanently deletes one or more staff rows from `public.staff` regardless
+  /// of historical records (preserving all history rows intact).
+  Future<void> deleteStaffMembers(List<String> staffIds) async {
+    if (staffIds.isEmpty) return;
+    try {
+      await _client.rpc(
+        'appraisal_force_delete_staff',
+        params: {'p_staff_ids': staffIds},
+      );
+      return;
+    } on PostgrestException catch (e) {
+      final msg = e.message.toLowerCase();
+      if (e.code != 'PGRST202' &&
+          e.code != '42883' &&
+          !msg.contains('could not find the function')) {
+        rethrow;
+      }
+    }
+    await _client.from('staff').delete().inFilter('id', staffIds);
+  }
+
   Future<void> deleteStaffMember(String staffId) async {
-    await _client.from('staff').delete().eq('id', staffId);
+    await deleteStaffMembers([staffId]);
+  }
+
+  /// Queries live `public.appraisal_assessments` & `public.appraisal_drafts`
+  /// for the active term to compute exact per-teacher record counts, active
+  /// weeks spanned, and earliest assessment date before name change / delete.
+  Future<Map<String, TeacherRecordSummary>> fetchTeacherRecordSummaries({
+    required List<StaffMember> staffList,
+    required String termTitle,
+  }) async {
+    if (staffList.isEmpty) return const {};
+
+    Future<List<dynamic>> queryRows(
+      String table, {
+      required bool includeSnapshots,
+    }) async {
+      final cols = includeSnapshots
+          ? (table == 'appraisal_assessments'
+              ? 'id, staff_id, staff_code, teacher_code_snapshot, matched_teacher_name, entered_teacher_name, teacher_name_snapshot, week_number, assessment_date'
+              : 'id, staff_id, staff_code, teacher_code_snapshot, matched_teacher_name, entered_teacher_name, teacher_name_snapshot, week_number')
+          : (table == 'appraisal_assessments'
+              ? 'id, staff_id, staff_code, matched_teacher_name, entered_teacher_name, week_number, assessment_date'
+              : 'id, staff_id, staff_code, matched_teacher_name, entered_teacher_name, week_number');
+      var q = _client.from(table).select(cols);
+      if (termTitle.trim().isNotEmpty) {
+        q = q.eq('term_title', termTitle.trim());
+      }
+      final res = await q;
+      return res as List<dynamic>;
+    }
+
+    Future<List<dynamic>> safeQuery(String table) async {
+      try {
+        return await queryRows(table, includeSnapshots: true);
+      } on PostgrestException catch (e) {
+        if (e.code == 'PGRST204' ||
+            e.code == '42703' ||
+            e.message.contains('teacher_name_snapshot') ||
+            e.message.contains('teacher_code_snapshot')) {
+          return await queryRows(table, includeSnapshots: false);
+        }
+        rethrow;
+      }
+    }
+
+    final assessRows = await safeQuery('appraisal_assessments');
+    final draftRows = await safeQuery('appraisal_drafts');
+
+    final inputs = <TeacherHistoryRowInput>[
+      for (final raw in assessRows)
+        if (raw is Map<String, dynamic>)
+          (
+            id: raw['id'].toString(),
+            staffId: raw['staff_id'] as String?,
+            staffCode: (raw['staff_code'] as String?) ?? '',
+            snapshotCode: (raw['teacher_code_snapshot'] as String?) ?? '',
+            matchedName: (raw['matched_teacher_name'] as String?) ?? '',
+            enteredName: (raw['entered_teacher_name'] as String?) ?? '',
+            snapshotName: (raw['teacher_name_snapshot'] as String?) ?? '',
+            weekNumber: (raw['week_number'] as num?)?.toInt() ?? 0,
+            date: raw['assessment_date'] != null
+                ? DateTime.tryParse(raw['assessment_date'].toString())
+                : null,
+            isDraft: false,
+          ),
+      for (final raw in draftRows)
+        if (raw is Map<String, dynamic>)
+          (
+            id: raw['id'].toString(),
+            staffId: raw['staff_id'] as String?,
+            staffCode: (raw['staff_code'] as String?) ?? '',
+            snapshotCode: (raw['teacher_code_snapshot'] as String?) ?? '',
+            matchedName: (raw['matched_teacher_name'] as String?) ?? '',
+            enteredName: (raw['entered_teacher_name'] as String?) ?? '',
+            snapshotName: (raw['teacher_name_snapshot'] as String?) ?? '',
+            weekNumber: (raw['week_number'] as num?)?.toInt() ?? 0,
+            date: null,
+            isDraft: true,
+          ),
+    ];
+
+    return TeacherRecordSummary.summarizeForStaffList(
+      staffList: staffList,
+      rows: inputs,
+    );
+  }
+
+  /// Atomically deletes confirmed old appraisal records & drafts when an Admin
+  /// replaces a teacher on an existing code and explicitly consents to clear old records.
+  Future<void> removeTeacherOldRecords({
+    required List<String> assessmentIds,
+    required List<String> draftIds,
+  }) async {
+    if (assessmentIds.isEmpty && draftIds.isEmpty) return;
+    try {
+      await _client.rpc(
+        'appraisal_remove_teacher_old_records',
+        params: {
+          'p_assessment_ids': assessmentIds,
+          'p_draft_ids': draftIds,
+        },
+      );
+      return;
+    } on PostgrestException catch (e) {
+      final msg = e.message.toLowerCase();
+      if (e.code != 'PGRST202' &&
+          e.code != '42883' &&
+          !msg.contains('could not find the function')) {
+        rethrow;
+      }
+    }
+    await _deleteIdsInChunks('appraisal_assessments', assessmentIds);
+    await _deleteIdsInChunks('appraisal_drafts', draftIds);
+  }
+
+  /// Atomically executes single or bulk teacher deletion with explicit per-teacher
+  /// appraisal retention decisions. Kept records retain their snapshots and have
+  /// `staff_id` safely set to NULL (`ON DELETE SET NULL`), never cascade-deleted.
+  Future<void> deleteStaffWithConsent({
+    required List<String> deleteStaffIds,
+    required List<String> deleteRecordStaffIds,
+    required List<String> deleteAssessmentIds,
+    required List<String> deleteDraftIds,
+  }) async {
+    if (deleteStaffIds.isEmpty &&
+        deleteRecordStaffIds.isEmpty &&
+        deleteAssessmentIds.isEmpty &&
+        deleteDraftIds.isEmpty) {
+      return;
+    }
+    try {
+      await _client.rpc(
+        'appraisal_delete_staff_with_consent',
+        params: {
+          'p_delete_staff_ids': deleteStaffIds,
+          'p_delete_record_staff_ids': deleteRecordStaffIds,
+          'p_delete_assessment_ids': deleteAssessmentIds,
+          'p_delete_draft_ids': deleteDraftIds,
+        },
+      );
+      return;
+    } on PostgrestException catch (e) {
+      final msg = e.message.toLowerCase();
+      if (e.code != 'PGRST202' &&
+          e.code != '42883' &&
+          !msg.contains('could not find the function')) {
+        rethrow;
+      }
+    }
+
+    await _deleteIdsInChunks('appraisal_assessments', deleteAssessmentIds);
+    if (deleteRecordStaffIds.isNotEmpty) {
+      await _client
+          .from('appraisal_assessments')
+          .delete()
+          .inFilter('staff_id', deleteRecordStaffIds);
+      await _client
+          .from('appraisal_drafts')
+          .delete()
+          .inFilter('staff_id', deleteRecordStaffIds);
+    }
+    await _deleteIdsInChunks('appraisal_drafts', deleteDraftIds);
+    await deleteStaffMembers(deleteStaffIds);
+  }
+
+  Future<void> _deleteIdsInChunks(String table, List<String> ids) async {
+    if (ids.isEmpty) return;
+    const chunkSize = 100;
+    for (var i = 0; i < ids.length; i += chunkSize) {
+      final slice = ids.sublist(
+        i,
+        (i + chunkSize) > ids.length ? ids.length : i + chunkSize,
+      );
+      await _client.from(table).delete().inFilter('id', slice);
+    }
   }
 
   Future<void> concludeTermAndResetHistory({
@@ -346,26 +708,60 @@ class SupabaseService {
     }
   }
 
-  Future<List<SchoolClass>> fetchClasses() async {
-    final rows = await _client
-        .from('classes')
-        .select()
-        .order('order_index', ascending: true)
-        .order('name', ascending: true);
-    return (rows as List<dynamic>)
+  Future<List<SchoolClass>> fetchClasses({bool forceRefresh = false}) async {
+    if (!forceRefresh &&
+        _cachedClasses != null &&
+        _isCacheFresh(_cachedClassesAt)) {
+      return _cachedClasses!;
+    }
+    dynamic rows;
+    try {
+      rows = await _client
+          .from('classes')
+          .select(_classCols)
+          .order('order_index', ascending: true)
+          .order('name', ascending: true);
+    } catch (e) {
+      if (!_isMissingColumnError(e)) rethrow;
+      rows = await _client
+          .from('classes')
+          .select()
+          .order('name', ascending: true);
+    }
+    final list = (rows as List<dynamic>)
         .map((r) => SchoolClass.fromJson(r as Map<String, dynamic>))
         .toList();
+    _cachedClasses = list;
+    _cachedClassesAt = DateTime.now();
+    return list;
   }
 
-  Future<List<SchoolSubject>> fetchSubjects() async {
-    final rows = await _client
-        .from('subjects')
-        .select()
-        .order('discipline_group', ascending: true)
-        .order('name', ascending: true);
-    return (rows as List<dynamic>)
+  Future<List<SchoolSubject>> fetchSubjects({bool forceRefresh = false}) async {
+    if (!forceRefresh &&
+        _cachedSubjects != null &&
+        _isCacheFresh(_cachedSubjectsAt)) {
+      return _cachedSubjects!;
+    }
+    dynamic rows;
+    try {
+      rows = await _client
+          .from('subjects')
+          .select(_subjectCols)
+          .order('discipline_group', ascending: true)
+          .order('name', ascending: true);
+    } catch (e) {
+      if (!_isMissingColumnError(e)) rethrow;
+      rows = await _client
+          .from('subjects')
+          .select()
+          .order('name', ascending: true);
+    }
+    final list = (rows as List<dynamic>)
         .map((r) => SchoolSubject.fromJson(r as Map<String, dynamic>))
         .toList();
+    _cachedSubjects = list;
+    _cachedSubjectsAt = DateTime.now();
+    return list;
   }
 
   Future<List<String>> fetchDisciplineGroups() async {
@@ -394,15 +790,34 @@ class SupabaseService {
   // ---------------------------------------------------------------------------
   // APPRAISAL CONFIG, ALLOCATIONS, ASSESSMENTS & DRAFTS
   // ---------------------------------------------------------------------------
-  Future<AppraisalConfig> fetchTermConfig() async {
-    final row = await _client
-        .from('appraisal_term_config')
-        .select()
-        .eq('id', 1)
-        .maybeSingle();
+  Future<AppraisalConfig> fetchTermConfig({bool forceRefresh = false}) async {
+    if (!forceRefresh &&
+        _cachedConfig != null &&
+        _isCacheFresh(_cachedConfigAt)) {
+      return _cachedConfig!;
+    }
+    Map<String, dynamic>? row;
+    try {
+      row = await _client
+          .from('appraisal_term_config')
+          .select(_configCols)
+          .eq('id', 1)
+          .maybeSingle();
+    } catch (e) {
+      if (!_isMissingColumnError(e)) rethrow;
+      row = await _client
+          .from('appraisal_term_config')
+          .select()
+          .eq('id', 1)
+          .maybeSingle();
+    }
     if (row == null) return const AppraisalConfig();
-    return AppraisalConfig(
-      schoolName: (row['school_name'] as String?) ?? 'JC-BEST SCHOOLS, INTERNATIONAL',
+    final allocCfg = row['allocation_config'] is Map
+        ? Map<String, dynamic>.from(row['allocation_config'] as Map)
+        : null;
+    final cfg = AppraisalConfig.fromConfigMaps(
+      schoolName:
+          (row['school_name'] as String?) ?? 'JC-BEST SCHOOLS, INTERNATIONAL',
       termTitle: (row['term_title'] as String?) ?? 'FIRST TERM 2026/2027',
       termStartDate: row['term_start_date'] != null
           ? DateTime.tryParse(row['term_start_date'] as String)
@@ -411,11 +826,16 @@ class SupabaseService {
       currentCycle: (row['current_cycle'] as num?)?.toInt() ?? 1,
       nurPriDivisor: (row['nur_pri_divisor'] as num?)?.toDouble() ?? 113.0,
       secDivisor: (row['sec_divisor'] as num?)?.toDouble() ?? 115.0,
+      allocationConfig: allocCfg,
     );
+    _cachedConfig = cfg;
+    _cachedConfigAt = DateTime.now();
+    return cfg;
   }
 
   Future<void> saveTermConfig(AppraisalConfig config) async {
-    await _client.from('appraisal_term_config').upsert({
+    invalidateReferenceCache();
+    final payload = {
       'id': 1,
       'school_name': config.schoolName,
       'term_title': config.termTitle,
@@ -425,19 +845,51 @@ class SupabaseService {
       'current_cycle': config.currentCycle,
       'nur_pri_divisor': config.nurPriDivisor,
       'sec_divisor': config.secDivisor,
-    });
+      'allocation_config': config.toAllocationConfigJson(),
+    };
+    try {
+      await _client.from('appraisal_term_config').upsert(payload);
+    } catch (e) {
+      if (e.toString().contains('PGRST204') ||
+          e.toString().contains('allocation_config')) {
+        payload.remove('allocation_config');
+        await _client.from('appraisal_term_config').upsert(payload);
+      } else {
+        rethrow;
+      }
+    }
   }
 
   Future<List<AllocationSlot>> fetchAllocations({
     required bool isAdmin,
     required String userId,
+    String? termTitle,
+    int? weekNumber,
+    DateTime? scheduledDate,
   }) async {
-    // Let RLS policy return rows matched by officer_user_id OR officer_name cleanly.
-    final rows = await _client
-        .from('appraisal_allocations')
-        .select()
-        .order('week_number', ascending: true)
-        .order('scheduled_date', ascending: true);
+    Future<dynamic> runQuery(String cols) {
+      var query = _client.from('appraisal_allocations').select(cols);
+      if (termTitle != null && termTitle.trim().isNotEmpty) {
+        query = query.eq('term_title', termTitle.trim());
+      }
+      if (weekNumber != null) {
+        query = query.eq('week_number', weekNumber);
+      }
+      if (scheduledDate != null) {
+        query = query.eq('scheduled_date', DateGuardrail.formatYmd(scheduledDate));
+      }
+      return query
+          .order('week_number', ascending: true)
+          .order('scheduled_date', ascending: true);
+    }
+
+    dynamic rows;
+    try {
+      rows = await runQuery(_allocationCols);
+    } catch (e) {
+      if (!_isMissingColumnError(e)) rethrow;
+      rows = await runQuery('*');
+    }
     return (rows as List<dynamic>)
         .map((r) => AllocationSlot.fromJson(r as Map<String, dynamic>))
         .toList();
@@ -475,15 +927,127 @@ class SupabaseService {
   Future<List<AssessmentSubmission>> fetchAssessments({
     required bool isAdmin,
     required String userId,
+    String? termTitle,
+    int? weekNumber,
+    DateTime? assessmentDate,
+    int? offset,
+    int? limit,
   }) async {
-    var query = _client.from('appraisal_assessments').select();
-    if (!isAdmin) {
-      query = query.eq('officer_user_id', userId);
+    Future<dynamic> runQuery(String cols) {
+      var query = _client.from('appraisal_assessments').select(cols);
+      if (!isAdmin) {
+        query = query.eq('officer_user_id', userId);
+      }
+      if (termTitle != null && termTitle.trim().isNotEmpty) {
+        query = query.eq('term_title', termTitle.trim());
+      }
+      if (weekNumber != null) {
+        query = query.eq('week_number', weekNumber);
+      }
+      if (assessmentDate != null) {
+        query = query.eq(
+          'assessment_date',
+          DateGuardrail.formatYmd(assessmentDate),
+        );
+      }
+      final ordered = query.order('submitted_at', ascending: false);
+      return (offset != null && limit != null && limit > 0)
+          ? ordered.range(offset, offset + limit - 1)
+          : ordered;
     }
-    final rows = await query.order('submitted_at', ascending: false);
+
+    dynamic rows;
+    try {
+      rows = await runQuery(_assessmentCols);
+    } catch (e) {
+      if (!_isMissingColumnError(e)) rethrow;
+      rows = await runQuery('*');
+    }
     return (rows as List<dynamic>)
         .map((r) => _assessmentFromDb(r as Map<String, dynamic>, isDraft: false))
         .toList();
+  }
+
+  /// Slim, server-filtered, paginated query for the History screen (skips
+  /// heavy `sub_scores` / `raw_parameter_totals` JSONB blobs).
+  Future<List<AssessmentSubmission>> fetchHistoryPage({
+    required bool isAdmin,
+    required String userId,
+    required String termTitle,
+    int? weekNumber,
+    DateTime? assessmentDate,
+    int offset = 0,
+    int limit = 30,
+  }) async {
+    Future<dynamic> runQuery(String cols) {
+      var query = _client.from('appraisal_assessments').select(cols);
+      if (!isAdmin) {
+        query = query.eq('officer_user_id', userId);
+      }
+      if (termTitle.trim().isNotEmpty) {
+        query = query.eq('term_title', termTitle.trim());
+      }
+      if (weekNumber != null) {
+        query = query.eq('week_number', weekNumber);
+      }
+      if (assessmentDate != null) {
+        query = query.eq(
+          'assessment_date',
+          DateGuardrail.formatYmd(assessmentDate),
+        );
+      }
+      return query
+          .order('assessment_date', ascending: false)
+          .order('submitted_at', ascending: false)
+          .range(offset, offset + limit - 1);
+    }
+
+    dynamic rows;
+    try {
+      rows = await runQuery(_historySlimCols);
+    } catch (e) {
+      if (!_isMissingColumnError(e)) rethrow;
+      rows = await runQuery('*');
+    }
+    return (rows as List<dynamic>)
+        .map((r) => _assessmentFromDb(r as Map<String, dynamic>, isDraft: false))
+        .toList();
+  }
+
+  /// Lightweight RPC for History summary counters (`Submitted`, `Queued`,
+  /// `Drafts`, `Avg Time` strictly excluding Drafts).
+  Future<({int submittedCount, int queuedCount, int draftsCount, int avgDurationSeconds})?>
+      fetchHistorySummaryCounts({
+    required String termTitle,
+    String? officerId,
+    int? weekNumber,
+    DateTime? assessmentDate,
+  }) async {
+    try {
+      final raw = await _client.rpc(
+        'get_history_summary_counts',
+        params: {
+          'p_term_title': termTitle,
+          'p_officer_id': officerId,
+          'p_week_number': weekNumber,
+          'p_assessment_date': assessmentDate != null
+              ? DateGuardrail.formatYmd(assessmentDate)
+              : null,
+        },
+      );
+      if (raw is Map) {
+        final m = Map<String, dynamic>.from(raw);
+        return (
+          submittedCount: (m['submitted_count'] as num?)?.toInt() ?? 0,
+          queuedCount: (m['queued_count'] as num?)?.toInt() ?? 0,
+          draftsCount: (m['drafts_count'] as num?)?.toInt() ?? 0,
+          avgDurationSeconds: (m['avg_duration_seconds'] as num?)?.toInt() ?? 0,
+        );
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> upsertAssessment(AssessmentSubmission sub) async {
@@ -540,9 +1104,13 @@ class SupabaseService {
         'assessment_context': sub.assessmentContext,
         'submission_method': sub.submissionMethod,
         'photo_attachments': sub.photoAttachments,
+        'teacher_name_snapshot': sub.effectiveTeacherNameSnapshot,
+        'teacher_code_snapshot': sub.effectiveTeacherCodeSnapshot,
       });
     } on PostgrestException catch (e) {
       if (e.code == 'PGRST204' ||
+          e.message.contains('teacher_name_snapshot') ||
+          e.message.contains('teacher_code_snapshot') ||
           e.message.contains('submission_method') ||
           e.message.contains('assessment_context') ||
           e.message.contains('photo_attachments')) {
@@ -569,12 +1137,30 @@ class SupabaseService {
   Future<List<AssessmentSubmission>> fetchDrafts({
     required bool isAdmin,
     required String userId,
+    String? termTitle,
+    int? weekNumber,
   }) async {
-    var query = _client.from('appraisal_drafts').select();
-    if (!isAdmin) {
-      query = query.eq('officer_user_id', userId);
+    Future<dynamic> runQuery(String cols) {
+      var query = _client.from('appraisal_drafts').select(cols);
+      if (!isAdmin) {
+        query = query.eq('officer_user_id', userId);
+      }
+      if (termTitle != null && termTitle.trim().isNotEmpty) {
+        query = query.eq('term_title', termTitle.trim());
+      }
+      if (weekNumber != null) {
+        query = query.eq('week_number', weekNumber);
+      }
+      return query.order('updated_at', ascending: false);
     }
-    final rows = await query.order('updated_at', ascending: false);
+
+    dynamic rows;
+    try {
+      rows = await runQuery(_draftCols);
+    } catch (e) {
+      if (!_isMissingColumnError(e)) rethrow;
+      rows = await runQuery('*');
+    }
     return (rows as List<dynamic>)
         .map((r) => _assessmentFromDb(r as Map<String, dynamic>, isDraft: true))
         .toList();
@@ -620,9 +1206,13 @@ class SupabaseService {
         ...basePayload,
         'assessment_context': draft.assessmentContext,
         'photo_attachments': draft.photoAttachments,
+        'teacher_name_snapshot': draft.effectiveTeacherNameSnapshot,
+        'teacher_code_snapshot': draft.effectiveTeacherCodeSnapshot,
       });
     } on PostgrestException catch (e) {
       if (e.code == 'PGRST204' ||
+          e.message.contains('teacher_name_snapshot') ||
+          e.message.contains('teacher_code_snapshot') ||
           e.message.contains('assessment_context') ||
           e.message.contains('photo_attachments')) {
         await _client.from('appraisal_drafts').upsert(basePayload);
@@ -711,15 +1301,19 @@ class SupabaseService {
         (row['staff_id'] as String?) ??
         (row['teacher_id'] as String?) ??
         '';
+    final snapName = (row['teacher_name_snapshot'] as String?) ?? '';
+    final snapCode = (row['teacher_code_snapshot'] as String?) ?? '';
+    final rawCode = (row['staff_code'] as String?) ?? '';
+    final rawMatched = (row['matched_teacher_name'] as String?) ?? '';
     return AssessmentSubmission(
       id: row['id'].toString(),
       allocationId: row['allocation_id'] as String?,
       teacherId: canonical,
       canonicalTeacherKey: canonical,
       staffId: row['staff_id'] as String?,
-      teacherCode: (row['staff_code'] as String?) ?? '',
+      teacherCode: rawCode.isNotEmpty ? rawCode : snapCode,
       enteredTeacherName: (row['entered_teacher_name'] as String?) ?? '',
-      matchedTeacherName: (row['matched_teacher_name'] as String?) ?? '',
+      matchedTeacherName: rawMatched.isNotEmpty ? rawMatched : snapName,
       matchConfidence: (row['match_confidence'] as num?)?.toDouble() ?? 1.0,
       department: (row['department'] as String?) ?? '',
       classId: row['class_id'] as String?,
@@ -762,6 +1356,8 @@ class SupabaseService {
       photoAttachments: ((row['photo_attachments'] as List<dynamic>?) ?? const [])
           .map((e) => e.toString())
           .toList(),
+      teacherNameSnapshot: snapName,
+      teacherCodeSnapshot: snapCode,
     );
   }
 
@@ -801,7 +1397,37 @@ class SupabaseService {
   }
 
   Future<void> insertComplianceReport(ComplianceReport report) async {
-    await _client.from('compliance_reports').upsert(report.toDbInsertJson());
+    final payload = report.toDbInsertJson();
+    final authUid = _client.auth.currentUser?.id;
+    if (ComplianceReport.isValidUuid(authUid)) {
+      payload['reported_by'] = authUid;
+      payload.putIfAbsent('reporter_id', () => authUid);
+    }
+
+    try {
+      await _client.from('compliance_reports').insert(payload);
+    } on PostgrestException catch (e) {
+      if (e.code == '23505') {
+        // Already inserted into compliance_reports.
+        return;
+      }
+      if (e.code == '23503' || e.code == '22P02') {
+        // Optional FK (staff_id / class_id / subject_id) may not exist in target table;
+        // retry with text metadata preserved so the report still lands in compliance_reports.
+        final fallback = Map<String, dynamic>.from(payload)
+          ..remove('staff_id')
+          ..remove('class_id')
+          ..remove('subject_id');
+        try {
+          await _client.from('compliance_reports').insert(fallback);
+        } on PostgrestException catch (e2) {
+          if (e2.code != '23505') rethrow;
+        }
+      } else {
+        rethrow;
+      }
+    }
+
     // Notify Compliance Division super_admins in real-time via shared `notifications`
     try {
       await _client.from('notifications').insert({
@@ -811,7 +1437,8 @@ class SupabaseService {
         'body': '${report.category} • ${report.severity}: ${report.exception}',
         'report_id': report.id,
         'recipient_role': 'super_admin',
-        'actor_user_id': report.reportedBy,
+        if (ComplianceReport.isValidUuid(payload['reported_by'] as String?))
+          'actor_user_id': payload['reported_by'],
         'actor_name': report.reporterName,
         'metadata': {
           'report_number': report.reportNumber,
@@ -834,5 +1461,53 @@ class SupabaseService {
     return (rows as List<dynamic>)
         .map((r) => ComplianceReport.fromJson(r as Map<String, dynamic>))
         .toList();
+  }
+
+  // ---------------------------------------------------------------------------
+  // ADMIN-ONLY MISSED ASSESSMENT MERCY UNLOCKS (48H REOPEN WINDOW)
+  // ---------------------------------------------------------------------------
+
+  Future<List<AssessmentMercyUnlock>> fetchMercyUnlocks({
+    required bool isAdmin,
+    required String userId,
+    String? termId,
+  }) async {
+    try {
+      var query =
+          _client.from('assessment_mercy_unlocks').select(_mercyUnlockCols);
+      if (!isAdmin) {
+        query = query.eq('officer_id', userId);
+      }
+      if (termId != null && termId.trim().isNotEmpty) {
+        query = query.eq('term_id', termId.trim());
+      }
+      final rows = await query.order('unlocked_at', ascending: false);
+      return (rows as List<dynamic>)
+          .map(
+            (r) => AssessmentMercyUnlock.fromJson(r as Map<String, dynamic>),
+          )
+          .toList();
+    } on PostgrestException catch (e) {
+      // Gracefully tolerate unmigrated DBs until schema.sql is applied
+      if (e.code == '42P01' || e.code == 'PGRST205') {
+        return const [];
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> upsertMercyUnlocks(List<AssessmentMercyUnlock> unlocks) async {
+    if (unlocks.isEmpty) return;
+    await _client.from('assessment_mercy_unlocks').upsert(
+          unlocks.map((u) => u.toDbJson()).toList(),
+          onConflict: 'term_id,assessment_date,schedule_type,officer_id,teacher_code',
+        );
+  }
+
+  Future<void> deleteMercyUnlock(String unlockId) async {
+    await _client
+        .from('assessment_mercy_unlocks')
+        .delete()
+        .eq('id', unlockId);
   }
 }

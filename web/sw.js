@@ -1,4 +1,4 @@
-const CACHE_NAME = 'jc-appraisal-pwa-v8';
+const CACHE_NAME = 'jc-appraisal-pwa-v10';
 const CORE_SHELL = [
   './',
   './index.html',
@@ -8,10 +8,15 @@ const CORE_SHELL = [
   './main.dart.js',
   './AssetManifest.json',
   './FontManifest.json',
-  './version.json',
   './icons/favicon.ico',
   './icons/logo.webp'
 ];
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -92,6 +97,22 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
   if (!isCacheableRequest(url)) return;
+
+  // Version manifest must NEVER be cached so installed apps detect new deploys immediately.
+  if (url.pathname.endsWith('/version.json')) {
+    event.respondWith(
+      fetch(new Request(req, { cache: 'no-store' })).catch(() =>
+        new Response('{"offline":true}', {
+          status: 503,
+          headers: {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
+          },
+        })
+      )
+    );
+    return;
+  }
 
   // Navigation requests (Safari, Chrome, Edge installed PWA & browser):
   // Cache-first with background revalidation so both offline and online launch in <0.5s.

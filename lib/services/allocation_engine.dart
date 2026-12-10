@@ -2,95 +2,20 @@ import 'dart:math';
 import 'package:uuid/uuid.dart';
 import '../models/assessment_models.dart';
 import '../models/phase2_models.dart';
+import 'allocation_engine/allocation_models.dart';
+import 'allocation_engine/allocation_scheduler.dart';
 import 'date_guardrail.dart';
 
-enum WeekdayPoolKind {
-  nurseryMixed,
-  nursery,
-  primary,
-  priSecMixed,
-  secondarySenior,
-  secondaryJunior,
-  secondary,
-}
+export 'allocation_engine/allocation_models.dart';
+export 'allocation_engine/allocation_scheduler.dart';
 
-/// Official fixed weekday assessment position row in
-/// `JCBest_General_Allocations_Template.xlsx` (`WEEKDAY ASSESSMENT`, Rows 6–24).
-class OfficialWeekdayPosition {
-  const OfficialWeekdayPosition({
-    required this.rowIndex,
-    required this.label,
-    required this.category,
-    required this.dutyMode,
-    required this.targetQuota,
-    required this.poolKind,
-    required this.defaultDepartment,
-  });
-
-  /// 1-based Excel row index (`6..24`).
-  final int rowIndex;
-  final String label;
-  final AssessmentCategory category;
-  final DutyMode dutyMode;
-  final int targetQuota;
-  final WeekdayPoolKind poolKind;
-  final String defaultDepartment;
-}
-
-/// Official Saturday assessment code group row (`SATURDAY ASSESSMENT`, Rows 5–10).
-class OfficialSaturdayRow {
-  const OfficialSaturdayRow({
-    required this.rowIndex,
-    required this.prefix,
-    required this.positionLabel,
-    required this.department,
-    required this.targetQuota,
-  });
-
-  /// 1-based Excel row index (`5..10`).
-  final int rowIndex;
-  final String prefix; // 'SEC' or 'PRI'
-  final String positionLabel;
-  final String department;
-  final int targetQuota;
-}
-
-/// Official Night assessment row (`NIGHT ASSESSMENT`, Rows 6–13).
-class OfficialNightRow {
-  const OfficialNightRow({
-    required this.rowIndex,
-    required this.nightDayToken,
-    required this.calendarDayOfWeek,
-    required this.isMalePool,
-    required this.department,
-    required this.positionLabel,
-  });
-
-  /// 1-based Excel row index (`6..13`).
-  final int rowIndex;
-  final String nightDayToken; // 'MON', 'TUES', 'THURS', 'SAT/SUN'
-  final String calendarDayOfWeek; // 'Monday', 'Tuesday', 'Thursday', 'Saturday'
-  final bool isMalePool;
-  final String department;
-  final String positionLabel;
-}
-
-/// Automated 11-week balanced allocation generator aligned 1-to-1 with
-/// `JCBest_General_Allocations_Template.xlsx`:
-/// - **WEEKDAY ASSESSMENT:** 19 fixed official positions (Rows 6–24), Weeks 1–11
-///   (Monday–Thursday), with Control Room & Primary rows carrying higher code
-///   quotas (6–7) and cyclic officer rotation ensuring zero same-day
-///   double-booking and complete position fairness.
-/// - **SATURDAY ASSESSMENT:** 6 official groups (4 SEC + 2 PRI, Rows 5–10),
-///   Weeks 1–11.
-/// - **NIGHT ASSESSMENT:** 8 official classroom rows (4 night pairs: MON, TUES,
-///   THURS, SAT/SUN × Male/Female tutor pools, Rows 6–13), Weeks 1–11.
+/// Public facade bridging domain [CircularAllocationScheduler] with app state
+/// models ([UserProfile], [TeacherProfile], [StaffMember], [AllocationSlot]).
 class AllocationEngine {
   const AllocationEngine._();
 
   static const int totalWeeks = 11;
 
-  /// Official JC-BEST weekday assessment days (4 columns/week in the template).
   static const List<String> weekdayNames = [
     'Monday',
     'Tuesday',
@@ -98,876 +23,173 @@ class AllocationEngine {
     'Thursday',
   ];
 
-  /// Exact 19 Weekday Assessment positions matching `WEEKDAY ASSESSMENT` R6–R24.
-  static const List<OfficialWeekdayPosition> kOfficialWeekdayPositions = [
-    OfficialWeekdayPosition(
-      rowIndex: 6,
-      label: 'NURSERY CONT.ROOM/PHYSICAL',
-      category: AssessmentCategory.nurseryPrimary,
-      dutyMode: DutyMode.controlRoom,
-      targetQuota: 6,
-      poolKind: WeekdayPoolKind.nurseryMixed,
-      defaultDepartment: 'NURSERY DEPARTMENT; UK PRIMARY',
-    ),
-    OfficialWeekdayPosition(
-      rowIndex: 7,
-      label: 'NURSERY CONT.ROOM/PHYSICAL',
-      category: AssessmentCategory.nurseryPrimary,
-      dutyMode: DutyMode.controlRoom,
-      targetQuota: 6,
-      poolKind: WeekdayPoolKind.nursery,
-      defaultDepartment: 'NURSERY DEPARTMENT; UK PRIMARY',
-    ),
-    OfficialWeekdayPosition(
-      rowIndex: 8,
-      label: 'PRIMARY CONT.ROOM',
-      category: AssessmentCategory.nurseryPrimary,
-      dutyMode: DutyMode.controlRoom,
-      targetQuota: 7,
-      poolKind: WeekdayPoolKind.primary,
-      defaultDepartment: 'PRIMARY SCHOOL',
-    ),
-    OfficialWeekdayPosition(
-      rowIndex: 9,
-      label: 'CLASSROOM (PRI/SEC)',
-      category: AssessmentCategory.nurseryPrimary,
-      dutyMode: DutyMode.classAssessment,
-      targetQuota: 5,
-      poolKind: WeekdayPoolKind.priSecMixed,
-      defaultDepartment: 'PRIMARY / SECONDARY',
-    ),
-    OfficialWeekdayPosition(
-      rowIndex: 10,
-      label: 'CLASSROOM (PRI)',
-      category: AssessmentCategory.nurseryPrimary,
-      dutyMode: DutyMode.classAssessment,
-      targetQuota: 7,
-      poolKind: WeekdayPoolKind.primary,
-      defaultDepartment: 'PRIMARY SCHOOL',
-    ),
-    OfficialWeekdayPosition(
-      rowIndex: 11,
-      label: 'SNR SEC. CONT.ROOM',
-      category: AssessmentCategory.secondary,
-      dutyMode: DutyMode.controlRoom,
-      targetQuota: 7,
-      poolKind: WeekdayPoolKind.secondarySenior,
-      defaultDepartment: 'PHYSICAL SCIENCES DEPARTMENT; UK COLLEGE',
-    ),
-    OfficialWeekdayPosition(
-      rowIndex: 12,
-      label: 'JNR SEC CONT.ROOM',
-      category: AssessmentCategory.secondary,
-      dutyMode: DutyMode.controlRoom,
-      targetQuota: 5,
-      poolKind: WeekdayPoolKind.secondaryJunior,
-      defaultDepartment: 'SOCIAL SCIENCES DEPARTMENT; UK COLLEGE',
-    ),
-    OfficialWeekdayPosition(
-      rowIndex: 13,
-      label: 'CLASSROOM (SEC)',
-      category: AssessmentCategory.secondary,
-      dutyMode: DutyMode.classAssessment,
-      targetQuota: 5,
-      poolKind: WeekdayPoolKind.secondary,
-      defaultDepartment: 'SECONDARY SCHOOL',
-    ),
-    OfficialWeekdayPosition(
-      rowIndex: 14,
-      label: 'CLASSROOM (SEC)',
-      category: AssessmentCategory.secondary,
-      dutyMode: DutyMode.classAssessment,
-      targetQuota: 5,
-      poolKind: WeekdayPoolKind.secondary,
-      defaultDepartment: 'SECONDARY SCHOOL',
-    ),
-    OfficialWeekdayPosition(
-      rowIndex: 15,
-      label: 'CLASSROOM (SEC)',
-      category: AssessmentCategory.secondary,
-      dutyMode: DutyMode.classAssessment,
-      targetQuota: 5,
-      poolKind: WeekdayPoolKind.secondary,
-      defaultDepartment: 'SECONDARY SCHOOL',
-    ),
-    OfficialWeekdayPosition(
-      rowIndex: 16,
-      label: 'CLASSROOM (PRI)',
-      category: AssessmentCategory.nurseryPrimary,
-      dutyMode: DutyMode.classAssessment,
-      targetQuota: 7,
-      poolKind: WeekdayPoolKind.primary,
-      defaultDepartment: 'PRIMARY SCHOOL',
-    ),
-    OfficialWeekdayPosition(
-      rowIndex: 17,
-      label: 'CLASSROOM (SEC)',
-      category: AssessmentCategory.secondary,
-      dutyMode: DutyMode.classAssessment,
-      targetQuota: 5,
-      poolKind: WeekdayPoolKind.secondary,
-      defaultDepartment: 'SECONDARY SCHOOL',
-    ),
-    OfficialWeekdayPosition(
-      rowIndex: 18,
-      label: 'CLASSROOM (SEC)',
-      category: AssessmentCategory.secondary,
-      dutyMode: DutyMode.classAssessment,
-      targetQuota: 7,
-      poolKind: WeekdayPoolKind.secondary,
-      defaultDepartment: 'SECONDARY SCHOOL',
-    ),
-    OfficialWeekdayPosition(
-      rowIndex: 19,
-      label: 'SNR SEC. CONT.ROOM',
-      category: AssessmentCategory.secondary,
-      dutyMode: DutyMode.controlRoom,
-      targetQuota: 6,
-      poolKind: WeekdayPoolKind.secondarySenior,
-      defaultDepartment: 'LIFE SCIENCES DEPARTMENT; UK COLLEGE',
-    ),
-    OfficialWeekdayPosition(
-      rowIndex: 20,
-      label: 'CLASSROOM (SEC)',
-      category: AssessmentCategory.secondary,
-      dutyMode: DutyMode.classAssessment,
-      targetQuota: 5,
-      poolKind: WeekdayPoolKind.secondary,
-      defaultDepartment: 'SECONDARY SCHOOL',
-    ),
-    OfficialWeekdayPosition(
-      rowIndex: 21,
-      label: 'CLASSROOM (SEC)',
-      category: AssessmentCategory.secondary,
-      dutyMode: DutyMode.classAssessment,
-      targetQuota: 6,
-      poolKind: WeekdayPoolKind.secondary,
-      defaultDepartment: 'SECONDARY SCHOOL',
-    ),
-    OfficialWeekdayPosition(
-      rowIndex: 22,
-      label: 'CLASSROOM (SEC)',
-      category: AssessmentCategory.secondary,
-      dutyMode: DutyMode.classAssessment,
-      targetQuota: 5,
-      poolKind: WeekdayPoolKind.secondary,
-      defaultDepartment: 'SECONDARY SCHOOL',
-    ),
-    OfficialWeekdayPosition(
-      rowIndex: 23,
-      label: 'CLASSROOM (SEC)',
-      category: AssessmentCategory.secondary,
-      dutyMode: DutyMode.classAssessment,
-      targetQuota: 5,
-      poolKind: WeekdayPoolKind.secondary,
-      defaultDepartment: 'SECONDARY SCHOOL',
-    ),
-    OfficialWeekdayPosition(
-      rowIndex: 24,
-      label: 'CLASSROOM (SEC)',
-      category: AssessmentCategory.secondary,
-      dutyMode: DutyMode.classAssessment,
-      targetQuota: 5,
-      poolKind: WeekdayPoolKind.secondary,
-      defaultDepartment: 'SECONDARY SCHOOL',
-    ),
-  ];
-
-  /// Exact 6 Saturday Assessment rows matching `SATURDAY ASSESSMENT` R5–R10.
-  static const List<OfficialSaturdayRow> kOfficialSaturdayRows = [
-    OfficialSaturdayRow(
-      rowIndex: 5,
-      prefix: 'SEC',
-      positionLabel: 'SATURDAY SEC',
-      department: 'SECONDARY SCHOOL',
-      targetQuota: 8,
-    ),
-    OfficialSaturdayRow(
-      rowIndex: 6,
-      prefix: 'SEC',
-      positionLabel: 'SATURDAY SEC',
-      department: 'SECONDARY SCHOOL',
-      targetQuota: 8,
-    ),
-    OfficialSaturdayRow(
-      rowIndex: 7,
-      prefix: 'SEC',
-      positionLabel: 'SATURDAY SEC',
-      department: 'SECONDARY SCHOOL',
-      targetQuota: 8,
-    ),
-    OfficialSaturdayRow(
-      rowIndex: 8,
-      prefix: 'SEC',
-      positionLabel: 'SATURDAY SEC',
-      department: 'SECONDARY SCHOOL',
-      targetQuota: 8,
-    ),
-    OfficialSaturdayRow(
-      rowIndex: 9,
-      prefix: 'PRI',
-      positionLabel: 'SATURDAY PRI',
-      department: 'PRIMARY SCHOOL',
-      targetQuota: 8,
-    ),
-    OfficialSaturdayRow(
-      rowIndex: 10,
-      prefix: 'PRI',
-      positionLabel: 'SATURDAY PRI',
-      department: 'PRIMARY SCHOOL',
-      targetQuota: 8,
-    ),
-  ];
-
-  /// Exact 8 Night Assessment rows matching `NIGHT ASSESSMENT` R6–R13.
-  static const List<OfficialNightRow> kOfficialNightRows = [
-    OfficialNightRow(
-      rowIndex: 6,
-      nightDayToken: 'MON',
-      calendarDayOfWeek: 'Monday',
-      isMalePool: true,
-      department: 'MALE STUDENT TUTOR',
-      positionLabel: 'NIGHT CLASSROOM (MON)',
-    ),
-    OfficialNightRow(
-      rowIndex: 7,
-      nightDayToken: 'MON',
-      calendarDayOfWeek: 'Monday',
-      isMalePool: false,
-      department: 'FEMALE STUDENTS TUTORS',
-      positionLabel: 'NIGHT CLASSROOM (MON)',
-    ),
-    OfficialNightRow(
-      rowIndex: 8,
-      nightDayToken: 'TUES',
-      calendarDayOfWeek: 'Tuesday',
-      isMalePool: false,
-      department: 'FEMALE STUDENTS TUTORS',
-      positionLabel: 'NIGHT CLASSROOM (TUES)',
-    ),
-    OfficialNightRow(
-      rowIndex: 9,
-      nightDayToken: 'TUES',
-      calendarDayOfWeek: 'Tuesday',
-      isMalePool: true,
-      department: 'MALE STUDENT TUTOR',
-      positionLabel: 'NIGHT CLASSROOM (TUES)',
-    ),
-    OfficialNightRow(
-      rowIndex: 10,
-      nightDayToken: 'THURS',
-      calendarDayOfWeek: 'Thursday',
-      isMalePool: false,
-      department: 'FEMALE STUDENTS TUTORS',
-      positionLabel: 'NIGHT CLASSROOM (THURS)',
-    ),
-    OfficialNightRow(
-      rowIndex: 11,
-      nightDayToken: 'THURS',
-      calendarDayOfWeek: 'Thursday',
-      isMalePool: true,
-      department: 'MALE STUDENT TUTOR',
-      positionLabel: 'NIGHT CLASSROOM (THURS)',
-    ),
-    OfficialNightRow(
-      rowIndex: 12,
-      nightDayToken: 'SAT/SUN',
-      calendarDayOfWeek: 'Saturday',
-      isMalePool: true,
-      department: 'MALE STUDENT TUTOR',
-      positionLabel: 'NIGHT CLASSROOM (SAT/SUN)',
-    ),
-    OfficialNightRow(
-      rowIndex: 13,
-      nightDayToken: 'SAT/SUN',
-      calendarDayOfWeek: 'Saturday',
-      isMalePool: false,
-      department: 'FEMALE STUDENTS TUTORS',
-      positionLabel: 'NIGHT CLASSROOM (SAT/SUN)',
-    ),
-  ];
-
   static const Uuid _uuid = Uuid();
 
-  /// Backward-compatible entry point forwarding to the official 11-week plan.
+  /// Generates a full synchronized term plan returning schedules, per-officer
+  /// SDU effort ledgers, 100% teacher coverage audit, and diagnostic warnings.
+  ///
+  /// Strictly database-only (zero fallback/dummy codes), strictly excludes
+  /// officers with `isLeadership == true`, and excludes non-teaching operational
+  /// codes unless `staff.isAssessableTeacher == true`.
+  static AllocationResult generateTermPlan({
+    required List<UserProfile> profiles,
+    required List<TeacherProfile> teachers,
+    required AppraisalConfig appConfig,
+    List<StaffMember> staffRegistry = const [],
+    AllocationEngineConfig? engineConfig,
+    List<AllocationSlot> frozenOrPinnedSlots = const [],
+    int? freezeBeforeWeek,
+  }) {
+    final effectiveConfig =
+        engineConfig ?? AllocationEngineConfig.fromAppraisalConfig(appConfig);
+
+    final officers = profiles
+        .where((p) => p.isEligibleForAllocation)
+        .map((p) => Officer.fromUserProfile(p))
+        .toList()
+      ..sort((a, b) => a.name.compareTo(b.name));
+
+    final staffByCode = <String, StaffMember>{
+      for (final s in staffRegistry)
+        if (s.staffCode.trim().isNotEmpty) s.staffCode.trim().toUpperCase(): s,
+    };
+    final staffById = <String, StaffMember>{
+      for (final s in staffRegistry) s.id: s,
+    };
+
+    final weekdayCodes = <TeacherCode>[];
+    final saturdayCodes = <TeacherCode>[];
+    final nightCodes = <TeacherCode>[];
+    final seenWeekday = <String>{};
+    final seenSaturday = <String>{};
+    final seenNight = <String>{};
+
+    for (final t in teachers) {
+      final normCode = t.code.trim().toUpperCase();
+      final staff = staffById[t.id] ?? staffByCode[normCode];
+      final hasExplicitNight =
+          (staff?.nightCode.trim().isNotEmpty ?? false) ||
+              t.category == AssessmentCategory.nightSchool;
+
+      if (normCode.isEmpty && !hasExplicitNight) continue;
+
+      final tc = TeacherCode.fromTeacherProfile(t, staff: staff);
+
+      // Night codes (strictly DB-sourced)
+      if (tc.nightCode.isNotEmpty && seenNight.add(tc.nightCode)) {
+        nightCodes.add(tc);
+      }
+
+      // Skip non-teaching operational staff from Weekday & Saturday unless explicitly assessable
+      if (TeacherCode.isNonTeachingOperational(t, staff: staff)) {
+        continue;
+      }
+
+      if (t.category == AssessmentCategory.nurseryPrimary ||
+          t.category == AssessmentCategory.secondary) {
+        if (tc.code.isNotEmpty && seenWeekday.add(tc.code)) {
+          weekdayCodes.add(tc);
+        }
+      } else if (t.category == AssessmentCategory.saturdaySchool) {
+        if (tc.code.isNotEmpty && seenSaturday.add(tc.code)) {
+          saturdayCodes.add(tc);
+        }
+      }
+    }
+
+    // Also pick up any active staff in `staffRegistry` carrying an explicit
+    // nightCode that wasn't already represented in `teachers`
+    for (final s in staffRegistry) {
+      if (!s.active) continue;
+      final nCode = s.nightCode.trim().toUpperCase();
+      if (nCode.isEmpty || !seenNight.add(nCode)) continue;
+      nightCodes.add(
+        TeacherCode(
+          code: nCode,
+          teacherName: s.name.trim().toUpperCase(),
+          section: TeacherSection.seniorSec,
+          departmentId: s.effectiveDepartment(),
+          locationCategory: LocationCategory.classroomSec,
+          nightCode: nCode,
+          nightDayOfWeek: s.nightClassDay.trim(),
+          genderWing: TeacherCode.inferWing(
+            nCode,
+            department: s.effectiveDepartment(),
+          ),
+          programCategory: AssessmentCategory.nightSchool,
+          schoolLevel: s.schoolLevelEnum,
+        ),
+      );
+    }
+
+    return CircularAllocationScheduler.generateSchedule(
+      officers: officers,
+      weekdayTeachers: weekdayCodes,
+      saturdayTeachers: saturdayCodes,
+      nightTeachers: nightCodes,
+      appConfig: appConfig,
+      engineConfig: effectiveConfig,
+      frozenOrPinnedSlots: frozenOrPinnedSlots,
+      freezeBeforeWeek: freezeBeforeWeek,
+    );
+  }
+
+  /// Convenience wrapper returning all flat [AllocationSlot] entries across
+  /// Weekday, Saturday, and Night schedules.
+  static List<AllocationSlot> generateAllocationPlan({
+    required List<UserProfile> officers,
+    required List<TeacherProfile> teachers,
+    required AppraisalConfig config,
+    List<StaffMember> staffRegistry = const [],
+    AllocationEngineConfig? engineConfig,
+  }) {
+    return generateTermPlan(
+      profiles: officers,
+      teachers: teachers,
+      appConfig: config,
+      staffRegistry: staffRegistry,
+      engineConfig: engineConfig,
+    ).allSlots;
+  }
+
+  /// Keeps all slots before [fromWeek] AND all `isManuallyPinned == true` slots
+  /// locked, and re-optimizes remaining weeks across current active officers.
+  static AllocationResult rebalanceFutureWeeks({
+    required int fromWeek,
+    required List<AllocationSlot> currentSlots,
+    required List<UserProfile> profiles,
+    required List<TeacherProfile> teachers,
+    required AppraisalConfig appConfig,
+    List<StaffMember> staffRegistry = const [],
+    AllocationEngineConfig? engineConfig,
+  }) {
+    return generateTermPlan(
+      profiles: profiles,
+      teachers: teachers,
+      appConfig: appConfig,
+      staffRegistry: staffRegistry,
+      engineConfig: engineConfig,
+      frozenOrPinnedSlots: currentSlots,
+      freezeBeforeWeek: fromWeek,
+    );
+  }
+
+  /// Backward-compatible alias.
   static List<AllocationSlot> generateNineWeekPlan({
     required List<UserProfile> officers,
     required List<TeacherProfile> teachers,
     required AppraisalConfig config,
+    List<StaffMember> staffRegistry = const [],
   }) =>
       generateAllocationPlan(
         officers: officers,
         teachers: teachers,
         config: config,
-        weeks: totalWeeks,
+        staffRegistry: staffRegistry,
       );
-
-  /// Generates a complete balanced 11-week allocation plan across all 19
-  /// official Weekday positions, 6 Saturday groups, and 8 Night rows.
-  static List<AllocationSlot> generateAllocationPlan({
-    required List<UserProfile> officers,
-    required List<TeacherProfile> teachers,
-    required AppraisalConfig config,
-    int weeks = totalWeeks,
-  }) {
-    final activeOfficers = officers
-        .where((o) => o.role == UserRole.directorate && o.isActive)
-        .toList()
-      ..sort((a, b) => a.fullName.compareTo(b.fullName));
-
-    if (activeOfficers.isEmpty) {
-      return const [];
-    }
-
-    final effectiveTeachers =
-        teachers.isNotEmpty ? teachers : _defaultCodePool();
-
-    final teacherByCode = <String, TeacherProfile>{
-      for (final t in effectiveTeachers)
-        if (t.code.trim().isNotEmpty) t.code.trim().toUpperCase(): t,
-    };
-
-    // Build fixed row code pools matching the exact 19 Weekday, 6 Saturday,
-    // and 8 Night rows in JCBest_General_Allocations_Template.xlsx.
-    final weekdayPools = _buildWeekdayPositionPools(effectiveTeachers);
-    final saturdayPools = _buildSaturdayPools(effectiveTeachers);
-    final nightPools = _buildNightPools(effectiveTeachers);
-
-    final populatedWeekdayRows = <int>[
-      for (var i = 0; i < kOfficialWeekdayPositions.length; i++)
-        if (weekdayPools[i].isNotEmpty) i,
-    ];
-
-    final slots = <AllocationSlot>[];
-    final n = activeOfficers.length;
-    var weekdayRowCursor = 0;
-    var dayGlobalIdx = 0;
-
-    for (var week = 1; week <= weeks; week++) {
-      // -----------------------------------------------------------------------
-      // 1. WEEKDAY ALLOCATIONS (Mon–Thu across the 19 official position rows)
-      // -----------------------------------------------------------------------
-      for (var dIdx = 0; dIdx < weekdayNames.length; dIdx++) {
-        final dayName = weekdayNames[dIdx];
-        final scheduledDate = DateGuardrail.scheduledDateFor(
-          termStartDate: config.termStartDate,
-          weekNumber: week,
-          dayOfWeek: dayName,
-        );
-
-        final rCount = populatedWeekdayRows.length;
-        if (rCount > 0) {
-          if (n >= rCount) {
-            // Exact JC-BEST cyclic rotation: all populated rows covered every
-            // day, officers shift by 1 position each day with zero collisions.
-            for (var k = 0; k < rCount; k++) {
-              final posIdx = populatedWeekdayRows[k];
-              final pos = kOfficialWeekdayPositions[posIdx];
-              final officer = activeOfficers[(k + dayGlobalIdx) % n];
-              final codes = weekdayPools[posIdx];
-              slots.add(
-                AllocationSlot(
-                  id: _uuid.v4(),
-                  termTitle: config.termTitle,
-                  weekNumber: week,
-                  dayOfWeek: dayName,
-                  scheduledDate: scheduledDate,
-                  category: pos.category,
-                  positionLabel: pos.label,
-                  dutyMode: pos.dutyMode,
-                  officerId: officer.id,
-                  officerName: officer.fullName,
-                  department: _dominantDepartment(
-                    codes,
-                    teacherByCode,
-                    pos.defaultDepartment,
-                  ),
-                  staffCodes: List<String>.from(codes),
-                ),
-              );
-            }
-          } else {
-            // Fewer than 19 officers: every officer works 1 distinct row/day
-            // while a rolling window sweeps smoothly across all 19 positions
-            // so every position & teacher is assessed evenly over the term.
-            final todaysPositions = <int>[];
-            for (var k = 0; k < n; k++) {
-              todaysPositions.add(
-                populatedWeekdayRows[(weekdayRowCursor + k) % rCount],
-              );
-            }
-            weekdayRowCursor = (weekdayRowCursor + n) % rCount;
-
-            for (var k = 0; k < n; k++) {
-              final posIdx = todaysPositions[k];
-              final pos = kOfficialWeekdayPositions[posIdx];
-              final officer = activeOfficers[(k + dayGlobalIdx) % n];
-              final codes = weekdayPools[posIdx];
-              slots.add(
-                AllocationSlot(
-                  id: _uuid.v4(),
-                  termTitle: config.termTitle,
-                  weekNumber: week,
-                  dayOfWeek: dayName,
-                  scheduledDate: scheduledDate,
-                  category: pos.category,
-                  positionLabel: pos.label,
-                  dutyMode: pos.dutyMode,
-                  officerId: officer.id,
-                  officerName: officer.fullName,
-                  department: _dominantDepartment(
-                    codes,
-                    teacherByCode,
-                    pos.defaultDepartment,
-                  ),
-                  staffCodes: List<String>.from(codes),
-                ),
-              );
-            }
-          }
-        }
-        dayGlobalIdx++;
-      }
-
-      // -----------------------------------------------------------------------
-      // 2. SATURDAY ALLOCATIONS (Up to 6 distinct officers: 4 SEC + 2 PRI)
-      // -----------------------------------------------------------------------
-      final satDate = DateGuardrail.scheduledDateFor(
-        termStartDate: config.termStartDate,
-        weekNumber: week,
-        dayOfWeek: 'Saturday',
-      );
-      final populatedSatRows = <int>[
-        for (var i = 0; i < kOfficialSaturdayRows.length; i++)
-          if (saturdayPools[i].isNotEmpty) i,
-      ];
-      final satCount = min(n, populatedSatRows.length);
-      for (var sIdx = 0; sIdx < satCount; sIdx++) {
-        final rowIdx = populatedSatRows[(sIdx + (week - 1) * satCount) %
-            populatedSatRows.length];
-        final satRow = kOfficialSaturdayRows[rowIdx];
-        final officer = activeOfficers[((week - 1) * satCount + sIdx) % n];
-        slots.add(
-          AllocationSlot(
-            id: _uuid.v4(),
-            termTitle: config.termTitle,
-            weekNumber: week,
-            dayOfWeek: 'Saturday',
-            scheduledDate: satDate,
-            category: AssessmentCategory.saturdaySchool,
-            positionLabel: satRow.positionLabel,
-            dutyMode: DutyMode.classAssessment,
-            officerId: officer.id,
-            officerName: officer.fullName,
-            department: satRow.department,
-            staffCodes: List<String>.from(saturdayPools[rowIdx]),
-          ),
-        );
-      }
-
-      // -----------------------------------------------------------------------
-      // 3. NIGHT ALLOCATIONS (4 nights/week × 2 rows Male/Female = 8 rows)
-      // -----------------------------------------------------------------------
-      const nightPairs = [
-        (0, 1), // MON (R6 Male, R7 Female)
-        (2, 3), // TUES (R8 Female, R9 Male)
-        (4, 5), // THURS (R10 Female, R11 Male)
-        (6, 7), // SAT/SUN (R12 Male, R13 Female)
-      ];
-      for (var pIdx = 0; pIdx < nightPairs.length; pIdx++) {
-        final pair = [nightPairs[pIdx].$1, nightPairs[pIdx].$2];
-        final assignedTonight = <String>{};
-        for (var slotInNight = 0; slotInNight < pair.length; slotInNight++) {
-          final rowIdx = pair[slotInNight];
-          final codes = nightPools[rowIdx];
-          if (codes.isEmpty) continue;
-          if (assignedTonight.length >= n) break;
-
-          var officerIdx =
-              (((week - 1) * 8) + (pIdx * 2) + slotInNight) % n;
-          while (assignedTonight.contains(activeOfficers[officerIdx].id)) {
-            officerIdx = (officerIdx + 1) % n;
-          }
-          final officer = activeOfficers[officerIdx];
-          assignedTonight.add(officer.id);
-
-          final nightRow = kOfficialNightRows[rowIdx];
-          final scheduledDate = DateGuardrail.scheduledDateFor(
-            termStartDate: config.termStartDate,
-            weekNumber: week,
-            dayOfWeek: nightRow.calendarDayOfWeek,
-          );
-          slots.add(
-            AllocationSlot(
-              id: _uuid.v4(),
-              termTitle: config.termTitle,
-              weekNumber: week,
-              dayOfWeek: 'Night',
-              scheduledDate: scheduledDate,
-              category: AssessmentCategory.nightSchool,
-              positionLabel: nightRow.positionLabel,
-              dutyMode: DutyMode.classAssessment,
-              officerId: officer.id,
-              officerName: officer.fullName,
-              department: nightRow.department,
-              staffCodes: List<String>.from(codes),
-            ),
-          );
-        }
-      }
-    }
-
-    return slots;
-  }
-
-  /// Partitions Nursery, Primary, and Secondary teachers cleanly across the
-  /// exact 19 Weekday positions (`R6..R24`) with zero duplicate codes and
-  /// proportional target quotas (higher quotas on Control Room & Primary rows).
-  static List<List<String>> _buildWeekdayPositionPools(
-    List<TeacherProfile> teachers,
-  ) {
-    final nurseryCodes = <String>[];
-    final primaryCodes = <String>[];
-    final secondaryCodes = <String>[];
-
-    final seen = <String>{};
-    for (final t in teachers) {
-      final code = t.code.trim().toUpperCase();
-      if (code.isEmpty || !seen.add(code)) continue;
-      if (t.category == AssessmentCategory.nurseryPrimary) {
-        final isNursery = code.startsWith('NUR') ||
-            t.department.toUpperCase().contains('NURSERY');
-        if (isNursery) {
-          nurseryCodes.add(code);
-        } else {
-          primaryCodes.add(code);
-        }
-      } else if (t.category == AssessmentCategory.secondary) {
-        secondaryCodes.add(code);
-      }
-    }
-
-    nurseryCodes.sort(compareStaffCodesNaturally);
-    primaryCodes.sort(compareStaffCodesNaturally);
-    secondaryCodes.sort(compareStaffCodesNaturally);
-
-    final pools = List<List<String>>.generate(
-      kOfficialWeekdayPositions.length,
-      (_) => <String>[],
-    );
-
-    // 1. Nursery rows: Row 6 (idx 0, mixed NUR+PRI) & Row 7 (idx 1, NUR)
-    if (nurseryCodes.isNotEmpty) {
-      if (nurseryCodes.length <= 6) {
-        // Split across R6 and R7
-        final split = (nurseryCodes.length / 2).ceil();
-        pools[0].addAll(nurseryCodes.sublist(0, split));
-        pools[1].addAll(nurseryCodes.sublist(split));
-      } else {
-        // Put up to 6 in R7 (pure nursery) and remainder in R6 (mixed)
-        final r7Count = min(6, nurseryCodes.length - 3).clamp(1, nurseryCodes.length);
-        final r6NurCount = nurseryCodes.length - r7Count;
-        pools[0].addAll(nurseryCodes.sublist(0, r6NurCount));
-        pools[1].addAll(nurseryCodes.sublist(r6NurCount));
-      }
-    }
-
-    // 2. Primary rows: R6 top-up (idx 0, up to 3 if <6), R7 top-up if empty,
-    //    R8 (idx 2, target 7), R9 (idx 3, target 4 PRI), R10 (idx 4, target 7),
-    //    R16 (idx 10, target 7).
-    final priBuckets = <int>[2, 4, 10, 3];
-    final priWeights = <int>[7, 7, 7, 4];
-
-    var priCursor = 0;
-    // Top up R6 (NURSERY CONT.ROOM/PHYSICAL mixed) if nursery count < 6 and primary has plenty
-    final r6Need = (6 - pools[0].length).clamp(0, 3);
-    if (r6Need > 0 && primaryCodes.length > 12) {
-      final take = min(r6Need, primaryCodes.length - 12);
-      pools[0].addAll(primaryCodes.sublist(0, take));
-      priCursor = take;
-    }
-
-    final remainingPrimary = primaryCodes.sublist(priCursor);
-    final priSlices = _partitionByWeights(remainingPrimary, priWeights);
-    for (var i = 0; i < priBuckets.length; i++) {
-      pools[priBuckets[i]].addAll(priSlices[i]);
-    }
-
-    // 3. Secondary rows: 13 dedicated SEC rows + 1 SEC code in R9 (idx 3)
-    const secBuckets = <int>[5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18];
-    final secWeights = <int>[
-      for (final idx in secBuckets) kOfficialWeekdayPositions[idx].targetQuota,
-    ];
-
-    var secRemaining = secondaryCodes;
-    if (secondaryCodes.length > secBuckets.length) {
-      // Place 1 SEC code into R9 CLASSROOM (PRI/SEC), matching template `SEC (73) PRI (1,2,3,4)`
-      pools[3].insert(0, secondaryCodes.last);
-      secRemaining = secondaryCodes.sublist(0, secondaryCodes.length - 1);
-    }
-
-    final secSlices = _partitionByWeights(secRemaining, secWeights);
-    for (var i = 0; i < secBuckets.length; i++) {
-      pools[secBuckets[i]].addAll(secSlices[i]);
-    }
-
-    return pools;
-  }
-
-  /// Partitions Saturday school teachers into the 4 SEC + 2 PRI template rows.
-  static List<List<String>> _buildSaturdayPools(
-    List<TeacherProfile> teachers,
-  ) {
-    final satSec = <String>[];
-    final satPri = <String>[];
-
-    for (final t in teachers) {
-      final code = t.code.trim().toUpperCase();
-      if (code.isEmpty) continue;
-      if (t.category == AssessmentCategory.saturdaySchool) {
-        final deptU = t.department.toUpperCase();
-        if (deptU.contains('PRI') || code.startsWith('SAT-P')) {
-          satPri.add(code);
-        } else {
-          satSec.add(code);
-        }
-      }
-    }
-
-    // Fallback to general SEC/PRI roster if no dedicated Saturday roster exists
-    if (satSec.isEmpty && satPri.isEmpty) {
-      for (final t in teachers) {
-        final code = t.code.trim().toUpperCase();
-        if (code.isEmpty) continue;
-        if (t.category == AssessmentCategory.secondary) {
-          satSec.add(code);
-        } else if (t.category == AssessmentCategory.nurseryPrimary &&
-            !code.startsWith('NUR')) {
-          satPri.add(code);
-        }
-      }
-    }
-
-    satSec.sort(compareStaffCodesNaturally);
-    satPri.sort(compareStaffCodesNaturally);
-
-    final secSlices = _partitionByWeights(satSec, const [8, 8, 8, 8]);
-    final priSlices = _partitionByWeights(satPri, const [8, 8]);
-    return [...secSlices, ...priSlices];
-  }
-
-  /// Partitions Night school tutors into the 8 official rows (4 Male + 4 Female).
-  static List<List<String>> _buildNightPools(List<TeacherProfile> teachers) {
-    final male = <String>[];
-    final female = <String>[];
-
-    for (final t in teachers) {
-      if (t.category != AssessmentCategory.nightSchool) continue;
-      final code = t.code.trim().toUpperCase();
-      if (code.isEmpty) continue;
-      final deptU = t.department.toUpperCase();
-      if (deptU.contains('FEMALE') || code.contains('-G') || code.endsWith('G')) {
-        female.add(code);
-      } else {
-        male.add(code);
-      }
-    }
-
-    male.sort(compareStaffCodesNaturally);
-    female.sort(compareStaffCodesNaturally);
-
-    final maleSlices = _partitionByWeights(male, const [5, 5, 5, 5]);
-    final femaleSlices = _partitionByWeights(female, const [5, 5, 5, 5]);
-
-    // Map into exact template order (R6..R13):
-    // R6: MON Boys, R7: MON Girls, R8: TUES Girls, R9: TUES Boys,
-    // R10: THURS Girls, R11: THURS Boys, R12: SAT/SUN Boys, R13: SAT/SUN Girls
-    return [
-      maleSlices[0], // R6 MON Boys
-      femaleSlices[0], // R7 MON Girls
-      femaleSlices[1], // R8 TUES Girls
-      maleSlices[1], // R9 TUES Boys
-      femaleSlices[2], // R10 THURS Girls
-      maleSlices[2], // R11 THURS Boys
-      maleSlices[3], // R12 SAT/SUN Boys
-      femaleSlices[3], // R13 SAT/SUN Girls
-    ];
-  }
-
-  /// Largest-remainder proportional slicing: preserves exact code order, drops
-  /// zero items, duplicates zero items, and guarantees non-empty buckets
-  /// whenever `items.length >= weights.length`.
-  static List<List<String>> _partitionByWeights(
-    List<String> items,
-    List<int> weights,
-  ) {
-    final bucketCount = weights.length;
-    if (bucketCount == 0) return const [];
-    if (items.isEmpty) {
-      return List.generate(bucketCount, (_) => <String>[]);
-    }
-    if (items.length <= bucketCount) {
-      return List.generate(
-        bucketCount,
-        (i) => i < items.length ? <String>[items[i]] : <String>[],
-      );
-    }
-
-    final totalWeight = weights.fold<int>(0, (sum, w) => sum + w);
-    final exact = <double>[
-      for (final w in weights) (items.length * w) / totalWeight,
-    ];
-    final counts = <int>[
-      for (final e in exact) max(1, e.floor()),
-    ];
-
-    var assigned = counts.fold<int>(0, (a, b) => a + b);
-    // Adjust down if min-1 bumped total above items.length
-    while (assigned > items.length) {
-      var maxIdx = 0;
-      for (var i = 1; i < bucketCount; i++) {
-        if (counts[i] > counts[maxIdx]) maxIdx = i;
-      }
-      counts[maxIdx]--;
-      assigned--;
-    }
-
-    // Distribute remaining items by largest fractional remainder
-    if (assigned < items.length) {
-      final order = List<int>.generate(bucketCount, (i) => i)
-        ..sort((a, b) {
-          final remA = exact[a] - counts[a];
-          final remB = exact[b] - counts[b];
-          final cmp = remB.compareTo(remA);
-          return cmp != 0 ? cmp : weights[b].compareTo(weights[a]);
-        });
-      var idx = 0;
-      while (assigned < items.length) {
-        counts[order[idx % bucketCount]]++;
-        assigned++;
-        idx++;
-      }
-    }
-
-    final slices = <List<String>>[];
-    var offset = 0;
-    for (final c in counts) {
-      slices.add(items.sublist(offset, offset + c));
-      offset += c;
-    }
-    return slices;
-  }
-
-  static String _dominantDepartment(
-    List<String> codes,
-    Map<String, TeacherProfile> teacherByCode,
-    String fallback,
-  ) {
-    final counts = <String, int>{};
-    for (final code in codes) {
-      final dept = teacherByCode[code]?.department.trim() ?? '';
-      if (dept.isEmpty) continue;
-      counts[dept] = (counts[dept] ?? 0) + 1;
-    }
-    if (counts.isEmpty) return fallback;
-    String best = fallback;
-    var bestCount = -1;
-    counts.forEach((k, v) {
-      if (v > bestCount) {
-        best = k;
-        bestCount = v;
-      }
-    });
-    return best;
-  }
-
-  static List<TeacherProfile> _defaultCodePool() {
-    final pool = <TeacherProfile>[];
-    for (var i = 1; i <= 10; i++) {
-      final code = 'NUR-${i.toString().padLeft(2, '0')}';
-      pool.add(TeacherProfile(
-        id: code,
-        code: code,
-        name: code,
-        category: AssessmentCategory.nurseryPrimary,
-        department: 'NURSERY DEPARTMENT; UK PRIMARY',
-      ));
-    }
-    const priDepts = [
-      'LANGUAGES DEPARTMENT; UK PRIMARY',
-      'SOCIAL SCIENCE DEPARTMENT; UK PRIMARY',
-      'SCIENCE DEPARTMENT; UK PRIMARY',
-    ];
-    for (var i = 1; i <= 28; i++) {
-      final code = 'PRI-${i.toString().padLeft(2, '0')}';
-      pool.add(TeacherProfile(
-        id: code,
-        code: code,
-        name: code,
-        category: AssessmentCategory.nurseryPrimary,
-        department: priDepts[i % priDepts.length],
-      ));
-    }
-    const secDepts = [
-      'PHYSICAL SCIENCES DEPARTMENT; UK COLLEGE',
-      'LIFE SCIENCES DEPARTMENT; UK COLLEGE',
-      'SOCIAL SCIENCES DEPARTMENT; UK COLLEGE',
-      'LANGUAGE DEPARTMENT; UK COLLEGE',
-    ];
-    for (var i = 1; i <= 73; i++) {
-      final code = 'SEC-${i.toString().padLeft(2, '0')}';
-      pool.add(TeacherProfile(
-        id: code,
-        code: code,
-        name: code,
-        category: AssessmentCategory.secondary,
-        department: secDepts[i % secDepts.length],
-      ));
-    }
-    for (var i = 1; i <= 20; i++) {
-      final bCode = 'NIG-B${i.toString().padLeft(2, '0')}';
-      final gCode = 'NIG-G${i.toString().padLeft(2, '0')}';
-      pool.add(TeacherProfile(
-        id: bCode,
-        code: bCode,
-        name: bCode,
-        category: AssessmentCategory.nightSchool,
-        department: 'MALE STUDENT TUTOR',
-      ));
-      pool.add(TeacherProfile(
-        id: gCode,
-        code: gCode,
-        name: gCode,
-        category: AssessmentCategory.nightSchool,
-        department: 'FEMALE STUDENTS TUTORS',
-      ));
-    }
-    for (var i = 1; i <= 16; i++) {
-      final code = 'SAT-P${i.toString().padLeft(2, '0')}';
-      pool.add(TeacherProfile(
-        id: code,
-        code: code,
-        name: code,
-        category: AssessmentCategory.saturdaySchool,
-        department: 'PRIMARY SCHOOL',
-      ));
-    }
-    for (var i = 1; i <= 32; i++) {
-      final code = 'SAT-S${i.toString().padLeft(2, '0')}';
-      pool.add(TeacherProfile(
-        id: code,
-        code: code,
-        name: code,
-        category: AssessmentCategory.saturdaySchool,
-        department: 'SECONDARY SCHOOL',
-      ));
-    }
-    return pool;
-  }
 
   /// Moves a single [code] to [targetOfficer] on [weekNumber] & [dayOfWeek].
-  /// If that [code] was already assigned to another officer on that same day,
-  /// removes it from the previous officer so allocations stay recalculated cleanly.
+  /// Removes [code] from any previous holder on that same day so counts stay exact.
   static List<AllocationSlot> assignCodeToOfficer({
     required List<AllocationSlot> slots,
     required int weekNumber,
@@ -995,38 +217,15 @@ class AllocationEngine {
             .toList();
 
         if (isTarget) {
-          targetSlot = AllocationSlot(
-            id: s.id,
-            termTitle: s.termTitle,
-            weekNumber: s.weekNumber,
-            dayOfWeek: s.dayOfWeek,
-            scheduledDate: s.scheduledDate,
-            category: s.category,
-            positionLabel: s.positionLabel,
-            dutyMode: s.dutyMode,
+          targetSlot = s.copyWith(
             officerId: targetOfficer.id,
             officerName: targetOfficer.fullName,
-            department: s.department,
             staffCodes: [...cleanedCodes, normCode],
+            isManuallyPinned: true,
           );
           nextSlots.add(targetSlot);
         } else if (cleanedCodes.isNotEmpty) {
-          nextSlots.add(
-            AllocationSlot(
-              id: s.id,
-              termTitle: s.termTitle,
-              weekNumber: s.weekNumber,
-              dayOfWeek: s.dayOfWeek,
-              scheduledDate: s.scheduledDate,
-              category: s.category,
-              positionLabel: s.positionLabel,
-              dutyMode: s.dutyMode,
-              officerId: s.officerId,
-              officerName: s.officerName,
-              department: s.department,
-              staffCodes: cleanedCodes,
-            ),
-          );
+          nextSlots.add(s.copyWith(staffCodes: cleanedCodes));
         }
       } else {
         nextSlots.add(s);
@@ -1062,6 +261,7 @@ class AllocationEngine {
           officerName: targetOfficer.fullName,
           department: dept,
           staffCodes: [normCode],
+          isManuallyPinned: true,
         ),
       );
     }
@@ -1087,8 +287,7 @@ class AllocationEngine {
     final recipients = eligibleOfficers
         .where(
           (o) =>
-              o.isActive &&
-              !o.isAdmin &&
+              o.isEligibleForAllocation &&
               o.id != sourceSlot.officerId &&
               o.fullName.trim().toUpperCase() !=
                   sourceSlot.officerName.trim().toUpperCase(),
@@ -1103,8 +302,7 @@ class AllocationEngine {
     }
 
     final dayLower = sourceSlot.dayOfWeek.trim().toLowerCase();
-    final workingSlots =
-        slots.where((s) => s.id != sourceSlot.id).toList();
+    final workingSlots = slots.where((s) => s.id != sourceSlot.id).toList();
 
     final daySlotByOfficer = <String, AllocationSlot>{};
     for (final s in workingSlots) {
@@ -1221,19 +419,11 @@ class AllocationEngine {
 
       final existingSlot = daySlotByOfficer[chosen.id];
       if (existingSlot != null) {
-        final updated = AllocationSlot(
-          id: existingSlot.id,
-          termTitle: existingSlot.termTitle,
-          weekNumber: existingSlot.weekNumber,
-          dayOfWeek: existingSlot.dayOfWeek,
-          scheduledDate: existingSlot.scheduledDate,
-          category: existingSlot.category,
-          positionLabel: existingSlot.positionLabel,
-          dutyMode: existingSlot.dutyMode,
+        final updated = existingSlot.copyWith(
           officerId: chosen.id,
           officerName: chosen.fullName,
-          department: existingSlot.department,
           staffCodes: [...existingSlot.staffCodes, code],
+          isManuallyPinned: true,
         );
         final idx = workingSlots.indexWhere((s) => s.id == existingSlot.id);
         if (idx != -1) {
@@ -1255,6 +445,7 @@ class AllocationEngine {
           department:
               matchedStaff?.effectiveDepartment() ?? sourceSlot.department,
           staffCodes: [code],
+          isManuallyPinned: true,
         );
         workingSlots.add(created);
         daySlotByOfficer[chosen.id] = created;
@@ -1265,5 +456,165 @@ class AllocationEngine {
       updatedSlots: workingSlots,
       assignmentsByOfficer: assignments,
     );
+  }
+
+  /// Finds whether [code] already exists on ANY other slot in the same
+  /// `(weekNumber, dayOfWeek, scheduleKind)` so the UI can show a Move Confirmation
+  /// dialog before duplicating or deleting.
+  static ({
+    AllocationSlot? existingSlot,
+    int rowNumber,
+    bool alreadyInTarget,
+  }) inspectCodePlacementInDay({
+    required List<AllocationSlot> slots,
+    required AllocationSlot targetSlot,
+    required String code,
+  }) {
+    final normCode = code.trim().toUpperCase();
+    if (normCode.isEmpty) {
+      return (existingSlot: null, rowNumber: 0, alreadyInTarget: false);
+    }
+    if (targetSlot.staffCodes
+        .any((c) => c.trim().toUpperCase() == normCode)) {
+      return (existingSlot: targetSlot, rowNumber: 0, alreadyInTarget: true);
+    }
+
+    final sameScheduleSlots = _sameDayScheduleSlots(slots, targetSlot);
+    for (var i = 0; i < sameScheduleSlots.length; i++) {
+      final s = sameScheduleSlots[i];
+      if (s.id == targetSlot.id) continue;
+      if (s.staffCodes.any((c) => c.trim().toUpperCase() == normCode)) {
+        return (existingSlot: s, rowNumber: i + 1, alreadyInTarget: false);
+      }
+    }
+    return (existingSlot: null, rowNumber: 0, alreadyInTarget: false);
+  }
+
+  /// Appends [code] to [targetSlot] (preserving all existing codes, comma-separated,
+  /// never overwriting). When [moveFromConflict] is `true`, cleanly removes [code]
+  /// from any conflicting slot in the same day/schedule and marks affected slots pinned.
+  static ({
+    List<AllocationSlot> updatedSlots,
+    bool alreadyPresent,
+    AllocationSlot? movedFromSlot,
+  }) appendOrMoveCodeInSlot({
+    required List<AllocationSlot> slots,
+    required AllocationSlot targetSlot,
+    required String code,
+    bool moveFromConflict = false,
+  }) {
+    final normCode = code.trim().toUpperCase();
+    if (normCode.isEmpty) {
+      return (
+        updatedSlots: List<AllocationSlot>.from(slots),
+        alreadyPresent: false,
+        movedFromSlot: null,
+      );
+    }
+
+    if (targetSlot.staffCodes
+        .any((c) => c.trim().toUpperCase() == normCode)) {
+      return (
+        updatedSlots: List<AllocationSlot>.from(slots),
+        alreadyPresent: true,
+        movedFromSlot: null,
+      );
+    }
+
+    final inspection = inspectCodePlacementInDay(
+      slots: slots,
+      targetSlot: targetSlot,
+      code: normCode,
+    );
+    if (inspection.existingSlot != null && !moveFromConflict) {
+      return (
+        updatedSlots: List<AllocationSlot>.from(slots),
+        alreadyPresent: false,
+        movedFromSlot: inspection.existingSlot,
+      );
+    }
+
+    final conflictId = inspection.existingSlot?.id;
+    final nextSlots = <AllocationSlot>[];
+    for (final s in slots) {
+      if (s.id == targetSlot.id) {
+        final existing = s.staffCodes
+            .map((c) => c.trim().toUpperCase())
+            .where((c) => c.isNotEmpty)
+            .toList();
+        nextSlots.add(
+          s.copyWith(
+            staffCodes: [...existing, normCode],
+            isManuallyPinned: true,
+          ),
+        );
+      } else if (conflictId != null && s.id == conflictId) {
+        final remaining = s.staffCodes
+            .where((c) => c.trim().toUpperCase() != normCode)
+            .toList();
+        nextSlots.add(
+          s.copyWith(
+            staffCodes: remaining,
+            isManuallyPinned: true,
+          ),
+        );
+      } else {
+        nextSlots.add(s);
+      }
+    }
+
+    return (
+      updatedSlots: nextSlots,
+      alreadyPresent: false,
+      movedFromSlot: inspection.existingSlot,
+    );
+  }
+
+  /// Removes a single [code] from [targetSlot] without wiping the rest of the row.
+  static List<AllocationSlot> removeCodeFromSlot({
+    required List<AllocationSlot> slots,
+    required AllocationSlot targetSlot,
+    required String code,
+  }) {
+    final normCode = code.trim().toUpperCase();
+    return [
+      for (final s in slots)
+        if (s.id == targetSlot.id)
+          s.copyWith(
+            staffCodes: s.staffCodes
+                .where((c) => c.trim().toUpperCase() != normCode)
+                .toList(),
+            isManuallyPinned: true,
+          )
+        else
+          s,
+    ];
+  }
+
+  static List<AllocationSlot> _sameDayScheduleSlots(
+    List<AllocationSlot> allSlots,
+    AllocationSlot ref,
+  ) {
+    bool sameKind(AssessmentCategory a, AssessmentCategory b) {
+      if (a == AssessmentCategory.nightSchool ||
+          b == AssessmentCategory.nightSchool) {
+        return a == b;
+      }
+      if (a == AssessmentCategory.saturdaySchool ||
+          b == AssessmentCategory.saturdaySchool) {
+        return a == b;
+      }
+      return true;
+    }
+
+    return allSlots
+        .where(
+          (s) =>
+              s.weekNumber == ref.weekNumber &&
+              s.dayOfWeek.trim().toLowerCase() ==
+                  ref.dayOfWeek.trim().toLowerCase() &&
+              sameKind(s.category, ref.category),
+        )
+        .toList();
   }
 }

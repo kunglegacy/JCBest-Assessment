@@ -73,7 +73,7 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -82,15 +82,15 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
                           style: TextStyle(
                             fontSize: 17,
                             fontWeight: FontWeight.w800,
-                            color: Colors.white,
+                            color: GlassPalette.inkPrimary(context),
                           ),
                         ),
-                        SizedBox(height: 2),
+                        const SizedBox(height: 2),
                         Text(
                           'Live department rankings & term averages',
                           style: TextStyle(
                             fontSize: 12,
-                            color: GlassPalette.textSecondary,
+                            color: GlassPalette.inkSecondary(context),
                           ),
                         ),
                       ],
@@ -182,12 +182,12 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
         const SizedBox(height: 14),
 
         if (visibleReports.isEmpty)
-          const GlassCard(
+          GlassCard(
             child: Text(
               'No live assessments recorded for this program yet. Rankings and department averages will populate automatically as Directorate officers submit assessments.',
               style: TextStyle(
                 fontSize: 13,
-                color: GlassPalette.textSecondary,
+                color: GlassPalette.inkSecondary(context),
               ),
             ),
           ),
@@ -218,7 +218,7 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
                           fontSize: 12,
                           fontWeight: FontWeight.w800,
                           letterSpacing: 0.7,
-                          color: accent,
+                          color: GlassPalette.accentInk(context, accent),
                         ),
                       ),
                     ),
@@ -242,52 +242,108 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
                 final item = filteredTeachers[idx];
                 final rank = report.rankedTeachers.indexOf(item) + 1;
                 final bandColor = item.hasScores
-                    ? GlassPalette.colorForBand(item.ratingBand)
-                    : GlassPalette.textMuted;
+                    ? GlassPalette.accentInk(
+                        context,
+                        GlassPalette.colorForBand(item.ratingBand),
+                      )
+                    : GlassPalette.inkMuted(context);
 
-                return GlassCard(
-                  margin: const EdgeInsets.only(bottom: 9),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 12,
-                  ),
-                  tintColor: item.hasScores ? bandColor : Colors.white,
-                  tintAlpha: item.hasScores ? 0.08 : 0.04,
-                  borderColor: item.hasScores
-                      ? bandColor.withValues(alpha: 0.28)
-                      : Colors.white.withValues(alpha: 0.12),
-                  onTap: () => _showTeacherDetail(context, item),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 34,
-                        height: 34,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: (rank <= 3 && item.hasScores
-                                  ? GlassPalette.amber
-                                  : Colors.white)
-                              .withValues(alpha: 0.14),
-                          border: Border.all(
-                            color: (rank <= 3 && item.hasScores
-                                    ? GlassPalette.amber
-                                    : Colors.white)
-                                .withValues(alpha: 0.35),
-                          ),
-                        ),
-                        child: Center(
-                          child: Text(
-                            '$rank',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w800,
+                return StaggeredEntrance(
+                  index: idx,
+                  offsetY: 8,
+                  child: GlassCard(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    tintColor: item.hasScores
+                        ? GlassPalette.colorForBand(item.ratingBand)
+                        : null,
+                    tintAlpha: item.hasScores ? 0.09 : 0.04,
+                    borderColor: item.hasScores
+                        ? GlassPalette.colorForBand(item.ratingBand)
+                            .withValues(alpha: 0.34)
+                        : GlassPalette.subtleTileBorder(context),
+                    onTap: () => _showTeacherDetail(context, item),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: GlassPalette.isLight(context)
+                                ? LinearGradient(
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight,
+                                    colors: rank <= 3 && item.hasScores
+                                        ? [
+                                            Color.alphaBlend(
+                                              GlassPalette.amber
+                                                  .withValues(alpha: 0.16),
+                                              GlassPalette.lightCardTop,
+                                            ),
+                                            Color.alphaBlend(
+                                              GlassPalette.amber
+                                                  .withValues(alpha: 0.24),
+                                              GlassPalette.lightCardBottom,
+                                            ),
+                                          ]
+                                        : const [
+                                            GlassPalette.lightCardTop,
+                                            GlassPalette.lightCardBottom,
+                                          ],
+                                  )
+                                : null,
+                            color: GlassPalette.isLight(context)
+                                ? null
+                                : (rank <= 3 && item.hasScores
+                                    ? GlassPalette.amber.withValues(alpha: 0.16)
+                                    : GlassPalette.subtleTileBg(context)),
+                            border: Border.all(
                               color: rank <= 3 && item.hasScores
-                                  ? GlassPalette.amber
-                                  : Colors.white,
+                                  ? GlassPalette.accentInk(
+                                      context,
+                                      GlassPalette.amber,
+                                    ).withValues(alpha: 0.55)
+                                  : (GlassPalette.isLight(context)
+                                      ? Colors.white.withValues(alpha: 0.92)
+                                      : GlassPalette.subtleTileBorder(context)),
+                              width: GlassPalette.isLight(context) ? 1.3 : 1.0,
+                            ),
+                            boxShadow: GlassPalette.isLight(context)
+                                ? [
+                                    const BoxShadow(
+                                      color: GlassPalette.lightShadowLight,
+                                      blurRadius: 6,
+                                      offset: Offset(-2.5, -2.5),
+                                    ),
+                                    BoxShadow(
+                                      color: GlassPalette.lightShadowDark
+                                          .withValues(alpha: 0.68),
+                                      blurRadius: 7,
+                                      offset: const Offset(2.5, 3.5),
+                                    ),
+                                  ]
+                                : null,
+                          ),
+                          child: Center(
+                            child: Text(
+                              '$rank',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                                color: rank <= 3 && item.hasScores
+                                    ? GlassPalette.accentInk(
+                                        context,
+                                        GlassPalette.amber,
+                                      )
+                                    : GlassPalette.inkPrimary(context),
+                              ),
                             ),
                           ),
                         ),
-                      ),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(
@@ -295,10 +351,10 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
                           children: [
                             Text(
                               '${item.teacher.code.isNotEmpty ? '${item.teacher.code} • ' : ''}${item.teacher.name}',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 14,
                                 fontWeight: FontWeight.w700,
-                                color: Colors.white,
+                                color: GlassPalette.inkPrimary(context),
                               ),
                             ),
                             const SizedBox(height: 3),
@@ -312,7 +368,7 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
                                 fontSize: 11.5,
                                 color: item.hasScores
                                     ? bandColor
-                                    : GlassPalette.textMuted,
+                                    : GlassPalette.inkMuted(context),
                               ),
                             ),
                           ],
@@ -324,17 +380,17 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
                           children: [
                             Text(
                               item.finalTotal.toStringAsFixed(2),
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 15,
                                 fontWeight: FontWeight.w800,
-                                color: Colors.white,
+                                color: GlassPalette.inkPrimary(context),
                               ),
                             ),
                             Text(
                               'Avg ${item.finalAverage.toStringAsFixed(2)}',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 11,
-                                color: GlassPalette.textSecondary,
+                                color: GlassPalette.inkSecondary(context),
                               ),
                             ),
                           ],
@@ -349,13 +405,14 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
                           strokeWidth: 4.5,
                         ),
                       ] else
-                        const Icon(
+                        Icon(
                           Icons.hourglass_empty_rounded,
-                          color: GlassPalette.textMuted,
+                          color: GlassPalette.inkMuted(context),
                           size: 20,
                         ),
                     ],
                   ),
+                ),
                 );
               }),
 
@@ -376,20 +433,23 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
                       Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text(
+                          Text(
                             'DEPARTMENT AVERAGE',
                             style: TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.w800,
                               letterSpacing: 1.0,
-                              color: GlassPalette.emerald,
+                              color: GlassPalette.accentInk(
+                                context,
+                                GlassPalette.emerald,
+                              ),
                             ),
                           ),
                           Text(
                             '${report.assessedTeacherCount} assessed teacher(s)',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 12,
-                              color: GlassPalette.textSecondary,
+                              color: GlassPalette.inkSecondary(context),
                             ),
                           ),
                         ],
@@ -399,17 +459,20 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
                         children: [
                           Text(
                             'Total ${report.departmentTotalAverage.toStringAsFixed(2)}',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 14.5,
                               fontWeight: FontWeight.w800,
-                              color: Colors.white,
+                              color: GlassPalette.inkPrimary(context),
                             ),
                           ),
                           Text(
                             'Avg ${report.departmentOverallAverage.toStringAsFixed(3)}',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 11.5,
-                              color: GlassPalette.emerald,
+                              color: GlassPalette.accentInk(
+                                context,
+                                GlassPalette.emerald,
+                              ),
                               fontWeight: FontWeight.w700,
                             ),
                           ),
@@ -441,8 +504,11 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
       result.teacher.category,
     );
     final bandColor = result.hasScores
-        ? GlassPalette.colorForBand(result.ratingBand)
-        : GlassPalette.textMuted;
+        ? GlassPalette.accentInk(
+            context,
+            GlassPalette.colorForBand(result.ratingBand),
+          )
+        : GlassPalette.inkMuted(context);
 
     showModalBottomSheet<void>(
       context: context,
@@ -456,8 +522,8 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
           builder: (_, scrollCtrl) {
             return GlassCard(
               borderRadius: 28,
-              tintColor: GlassPalette.bgMid,
-              tintAlpha: 0.90,
+              tintColor: GlassPalette.surfaceDialog(ctx),
+              tintAlpha: 0.96,
               child: ListView(
                 controller: scrollCtrl,
                 children: [
@@ -469,18 +535,18 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
                           children: [
                             Text(
                               '${result.teacher.code.isNotEmpty ? '${result.teacher.code} • ' : ''}${result.teacher.name}',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 18,
                                 fontWeight: FontWeight.w800,
-                                color: Colors.white,
+                                color: GlassPalette.inkPrimary(ctx),
                               ),
                             ),
                             const SizedBox(height: 2),
                             Text(
                               '${result.teacher.department} • ${result.teacher.category.label}',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 12,
-                                color: GlassPalette.textSecondary,
+                                color: GlassPalette.inkSecondary(ctx),
                               ),
                             ),
                           ],
@@ -499,7 +565,9 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
                   ),
                   const SizedBox(height: 14),
                   GlassCard(
-                    tintColor: bandColor,
+                    tintColor: result.hasScores
+                        ? GlassPalette.colorForBand(result.ratingBand)
+                        : null,
                     tintAlpha: 0.12,
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceAround,
@@ -520,13 +588,13 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  const Text(
+                  Text(
                     '10-PARAMETER BREAKDOWN',
                     style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
                       letterSpacing: 1.1,
-                      color: GlassPalette.textMuted,
+                      color: GlassPalette.inkMuted(ctx),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -552,18 +620,18 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
                               Expanded(
                                 child: Text(
                                   '${p.number}. ${p.title} (${p.shortHeader})',
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 12.5,
-                                    color: GlassPalette.textSecondary,
+                                    color: GlassPalette.inkSecondary(ctx),
                                   ),
                                 ),
                               ),
                               Text(
                                 val.toStringAsFixed(3),
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 13,
                                   fontWeight: FontWeight.w800,
-                                  color: Colors.white,
+                                  color: GlassPalette.inkPrimary(ctx),
                                 ),
                               ),
                             ],
@@ -574,8 +642,7 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
                             child: LinearProgressIndicator(
                               value: frac,
                               minHeight: 5,
-                              backgroundColor:
-                                  Colors.white.withValues(alpha: 0.10),
+                              backgroundColor: GlassPalette.dividerColor(ctx),
                               valueColor:
                                   AlwaysStoppedAnimation<Color>(bandColor),
                             ),
@@ -586,13 +653,13 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
                   }),
                   if (result.cycles.isNotEmpty) ...[
                     const SizedBox(height: 10),
-                    const Text(
+                    Text(
                       'CYCLE SUMMARY',
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
                         letterSpacing: 1.1,
-                        color: GlassPalette.textMuted,
+                        color: GlassPalette.inkMuted(ctx),
                       ),
                     ),
                     const SizedBox(height: 8),
@@ -605,15 +672,18 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
                           children: [
                             Text(
                               'Cycle ${c.cycleNumber} (${c.evaluatorCount} evals${c.absentCount > 0 ? ', ${c.absentCount} absent' : ''})',
-                              style: const TextStyle(
-                                color: Colors.white,
+                              style: TextStyle(
+                                color: GlassPalette.inkPrimary(ctx),
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
                             Text(
                               'Total ${c.total.toStringAsFixed(2)} • Avg ${c.average.toStringAsFixed(2)}',
-                              style: const TextStyle(
-                                color: GlassPalette.cyan,
+                              style: TextStyle(
+                                color: GlassPalette.accentInk(
+                                  ctx,
+                                  GlassPalette.cyan,
+                                ),
                                 fontWeight: FontWeight.w700,
                                 fontSize: 12.5,
                               ),
@@ -625,13 +695,13 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
                   ],
                   if (submissions.isNotEmpty) ...[
                     const SizedBox(height: 10),
-                    const Text(
+                    Text(
                       'ASSESSED BY',
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
                         letterSpacing: 1.1,
-                        color: GlassPalette.textMuted,
+                        color: GlassPalette.inkMuted(ctx),
                       ),
                     ),
                     const SizedBox(height: 8),
@@ -643,15 +713,18 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
                           s.isAbsent
                               ? Icons.person_off_rounded
                               : Icons.check_circle_outline_rounded,
-                          color: s.isAbsent
-                              ? GlassPalette.rose
-                              : GlassPalette.emerald,
+                          color: GlassPalette.accentInk(
+                            ctx,
+                            s.isAbsent
+                                ? GlassPalette.rose
+                                : GlassPalette.emerald,
+                          ),
                           size: 18,
                         ),
                         title: Text(
                           '${s.officerName} • Wk ${s.weekNumber} (${s.dayOfWeek})',
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
+                            color: GlassPalette.inkPrimary(ctx),
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
                           ),
@@ -662,8 +735,8 @@ class _AppraisalScreenState extends State<AppraisalScreen> {
                               : 'Raw ${s.totalRawScore.toStringAsFixed(1)}',
                           style: TextStyle(
                             color: s.isAbsent
-                                ? GlassPalette.rose
-                                : GlassPalette.textSecondary,
+                                ? GlassPalette.accentInk(ctx, GlassPalette.rose)
+                                : GlassPalette.inkSecondary(ctx),
                             fontWeight: FontWeight.w700,
                           ),
                         ),
@@ -704,18 +777,18 @@ class _DetailStat extends StatelessWidget {
       children: [
         Text(
           value,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 17,
             fontWeight: FontWeight.w800,
-            color: Colors.white,
+            color: GlassPalette.inkPrimary(context),
           ),
         ),
         const SizedBox(height: 2),
         Text(
           label,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 11,
-            color: GlassPalette.textMuted,
+            color: GlassPalette.inkMuted(context),
           ),
         ),
       ],

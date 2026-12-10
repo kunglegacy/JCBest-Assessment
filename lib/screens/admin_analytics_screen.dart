@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../utils/duration_formatter.dart';
 import '../models/assessment_models.dart';
 import '../models/phase2_models.dart';
 import '../services/date_guardrail.dart';
@@ -74,12 +75,12 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text(
+                  Text(
                     'Appraisal Analysis',
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w800,
-                      color: Colors.white,
+                      color: GlassPalette.inkPrimary(context),
                     ),
                   ),
                   GlassPill(
@@ -345,11 +346,15 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Row(
+          Row(
             children: [
-              Icon(Icons.emoji_events_rounded, color: GlassPalette.amber, size: 20),
-              SizedBox(width: 8),
-              const Expanded(
+              Icon(
+                Icons.emoji_events_rounded,
+                color: GlassPalette.accentInk(context, GlassPalette.amber),
+                size: 20,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
                 child: Text(
                   'Top 10 Teachers Overall',
                   maxLines: 1,
@@ -357,7 +362,7 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                   style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w800,
-                    color: Colors.white,
+                    color: GlassPalette.inkPrimary(context),
                   ),
                 ),
               ),
@@ -365,16 +370,20 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
           ),
           const SizedBox(height: 10),
           if (analytics.top10Overall.isEmpty)
-            const Text(
+            Text(
               'No live assessments recorded for this period yet.',
-              style: TextStyle(fontSize: 12.5, color: GlassPalette.textMuted),
+              style: TextStyle(
+                fontSize: 12.5,
+                color: GlassPalette.inkMuted(context),
+              ),
             )
           else
             ...List.generate(analytics.top10Overall.length, (i) {
               final r = analytics.top10Overall[i];
-              final color = i < 3
+              final rawColor = i < 3
                   ? GlassPalette.amber
                   : GlassPalette.colorForBand(r.ratingBand);
+              final color = GlassPalette.accentInk(context, rawColor);
               return Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Row(
@@ -384,7 +393,7 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                       height: 26,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: color.withValues(alpha: 0.18),
+                        color: rawColor.withValues(alpha: 0.18),
                         border: Border.all(color: color.withValues(alpha: 0.45)),
                       ),
                       child: Center(
@@ -407,19 +416,19 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                             r.teacher.name,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.w700,
-                              color: Colors.white,
+                              color: GlassPalette.inkPrimary(context),
                             ),
                           ),
                           Text(
                             '${r.teacher.department} • ${r.totalEvaluations} eval(s)',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 10.5,
-                              color: GlassPalette.textMuted,
+                              color: GlassPalette.inkMuted(context),
                             ),
                           ),
                         ],
@@ -450,11 +459,15 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Row(
+          Row(
             children: [
-              Icon(Icons.trending_down_rounded, color: GlassPalette.rose, size: 20),
-              SizedBox(width: 8),
-              const Expanded(
+              Icon(
+                Icons.trending_down_rounded,
+                color: GlassPalette.accentInk(context, GlassPalette.rose),
+                size: 20,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
                 child: Text(
                   'Lowest Scoring Teachers Overall',
                   maxLines: 1,
@@ -462,7 +475,7 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                   style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w800,
-                    color: Colors.white,
+                    color: GlassPalette.inkPrimary(context),
                   ),
                 ),
               ),
@@ -470,14 +483,17 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
           ),
           const SizedBox(height: 10),
           if (analytics.lowestOverall.isEmpty)
-            const Text(
+            Text(
               'No assessments for this period.',
-              style: TextStyle(fontSize: 12.5, color: GlassPalette.textMuted),
+              style: TextStyle(
+                fontSize: 12.5,
+                color: GlassPalette.inkMuted(context),
+              ),
             )
           else
             ...List.generate(analytics.lowestOverall.length, (i) {
               final r = analytics.lowestOverall[i];
-              const color = GlassPalette.rose;
+              final color = GlassPalette.accentInk(context, GlassPalette.rose);
               return Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Row(
@@ -487,13 +503,13 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                       height: 26,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: color.withValues(alpha: 0.18),
+                        color: GlassPalette.rose.withValues(alpha: 0.18),
                         border: Border.all(color: color.withValues(alpha: 0.45)),
                       ),
                       child: Center(
                         child: Text(
                           '${i + 1}',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 11.5,
                             fontWeight: FontWeight.w800,
                             color: color,
@@ -510,19 +526,19 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                             r.teacher.name,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.w700,
-                              color: Colors.white,
+                              color: GlassPalette.inkPrimary(context),
                             ),
                           ),
                           Text(
                             '${r.teacher.department} • ${r.totalEvaluations} eval(s)',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 10.5,
-                              color: GlassPalette.textMuted,
+                              color: GlassPalette.inkMuted(context),
                             ),
                           ),
                         ],
@@ -530,7 +546,7 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                     ),
                     Text(
                       r.finalAverage.toStringAsFixed(2),
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w800,
                         color: color,
@@ -551,7 +567,7 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
     PeriodAnalyticsReport analytics,
   ) {
     String fmtAvg(int secs) =>
-        secs == 0 ? '—' : '${secs ~/ 60}m ${(secs % 60).toString().padLeft(2, '0')}s';
+        secs == 0 ? '—' : DurationFormatter.formatSeconds(secs);
 
     final classAvgLabel = fmtAvg(analytics.classAverageDurationSeconds);
     final ctrlAvgLabel = fmtAvg(analytics.controlRoomAverageDurationSeconds);
@@ -566,10 +582,14 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Row(
+              Row(
                 children: [
-                  Icon(Icons.class_rounded, color: GlassPalette.cyan, size: 20),
-                  SizedBox(width: 8),
+                  Icon(
+                    Icons.class_rounded,
+                    color: GlassPalette.accentInk(context, GlassPalette.cyan),
+                    size: 20,
+                  ),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       'Class Assessment Timing (15–30m Target)',
@@ -578,13 +598,13 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w800,
-                        color: Colors.white,
+                        color: GlassPalette.inkPrimary(context),
                       ),
                     ),
                   ),
                   Icon(
                     Icons.chevron_right_rounded,
-                    color: GlassPalette.textSecondary,
+                    color: GlassPalette.inkSecondary(context),
                     size: 20,
                   ),
                 ],
@@ -634,10 +654,14 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Row(
+              Row(
                 children: [
-                  Icon(Icons.videocam_rounded, color: GlassPalette.violet, size: 20),
-                  SizedBox(width: 8),
+                  Icon(
+                    Icons.videocam_rounded,
+                    color: GlassPalette.accentInk(context, GlassPalette.violet),
+                    size: 20,
+                  ),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       'Control Room Timing (No Limit)',
@@ -646,13 +670,13 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w800,
-                        color: Colors.white,
+                        color: GlassPalette.inkPrimary(context),
                       ),
                     ),
                   ),
                   Icon(
                     Icons.chevron_right_rounded,
-                    color: GlassPalette.textSecondary,
+                    color: GlassPalette.inkSecondary(context),
                     size: 20,
                   ),
                 ],
@@ -742,17 +766,17 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
             minChildSize: 0.45,
             builder: (_, scrollCtrl) => GlassCard(
               borderRadius: 28,
-              tintColor: GlassPalette.bgMid,
-              tintAlpha: 0.95,
+              tintColor: GlassPalette.surfaceDialog(ctx),
+              tintAlpha: 0.96,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
+                  Text(
                     'Assessment Timing Breakdown',
                     style: TextStyle(
                       fontSize: 16.5,
                       fontWeight: FontWeight.w800,
-                      color: Colors.white,
+                      color: GlassPalette.inkPrimary(ctx),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -793,8 +817,8 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                                   : (tabIndex == 1
                                       ? 'No compliant class assessments yet.'
                                       : 'No control room assessments yet.'),
-                              style: const TextStyle(
-                                color: GlassPalette.textMuted,
+                              style: TextStyle(
+                                color: GlassPalette.inkMuted(ctx),
                               ),
                             ),
                           )
@@ -815,16 +839,16 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                                 contentPadding: EdgeInsets.zero,
                                 title: Text(
                                   s.officerName,
-                                  style: const TextStyle(
-                                    color: Colors.white,
+                                  style: TextStyle(
+                                    color: GlassPalette.inkPrimary(ctx),
                                     fontSize: 13.5,
                                     fontWeight: FontWeight.w800,
                                   ),
                                 ),
                                 subtitle: Text(
                                   '${s.matchedTeacherName} (${s.teacherCode}) • Wk ${s.weekNumber} ${s.dayOfWeek}',
-                                  style: const TextStyle(
-                                    color: GlassPalette.textMuted,
+                                  style: TextStyle(
+                                    color: GlassPalette.inkMuted(ctx),
                                     fontSize: 11.5,
                                   ),
                                 ),
@@ -864,25 +888,32 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Row(
+          Row(
             children: [
-              Icon(Icons.leaderboard_rounded, color: GlassPalette.violet, size: 20),
-              SizedBox(width: 8),
+              Icon(
+                Icons.leaderboard_rounded,
+                color: GlassPalette.accentInk(context, GlassPalette.violet),
+                size: 20,
+              ),
+              const SizedBox(width: 8),
               Text(
                 'Top 5 by Department',
                 style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w800,
-                  color: Colors.white,
+                  color: GlassPalette.inkPrimary(context),
                 ),
               ),
             ],
           ),
           const SizedBox(height: 10),
           if (deptNames.isEmpty)
-            const Text(
+            Text(
               'Department rankings appear automatically as assessments are submitted.',
-              style: TextStyle(fontSize: 12.5, color: GlassPalette.textMuted),
+              style: TextStyle(
+                fontSize: 12.5,
+                color: GlassPalette.inkMuted(context),
+              ),
             )
           else ...[
             SingleChildScrollView(
@@ -911,7 +942,10 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
             const SizedBox(height: 10),
             ...List.generate(list.length, (i) {
               final r = list[i];
-              final color = GlassPalette.colorForBand(r.ratingBand);
+              final color = GlassPalette.accentInk(
+                context,
+                GlassPalette.colorForBand(r.ratingBand),
+              );
               return Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Row(
@@ -930,10 +964,10 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                         r.teacher.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w700,
-                          color: Colors.white,
+                          color: GlassPalette.inkPrimary(context),
                         ),
                       ),
                     ),
@@ -1053,10 +1087,13 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
         children: [
           Row(
             children: [
-              const Icon(Icons.assignment_turned_in_rounded,
-                  color: GlassPalette.cyan, size: 20),
+              Icon(
+                Icons.assignment_turned_in_rounded,
+                color: GlassPalette.accentInk(context, GlassPalette.cyan),
+                size: 20,
+              ),
               const SizedBox(width: 8),
-              const Expanded(
+              Expanded(
                 child: Text(
                   'Directorate Assessments Done',
                   maxLines: 1,
@@ -1064,15 +1101,15 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                   style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w800,
-                    color: Colors.white,
+                    color: GlassPalette.inkPrimary(context),
                   ),
                 ),
               ),
               Text(
                 '$completedOfficers Done • $notCompletedOfficers Pending',
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 11,
-                  color: GlassPalette.textSecondary,
+                  color: GlassPalette.inkSecondary(context),
                   fontWeight: FontWeight.w700,
                 ),
               ),
@@ -1166,17 +1203,21 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
           ),
           const SizedBox(height: 12),
           if (filtered.isEmpty)
-            const Text(
+            Text(
               'No Directorate officers match this filter.',
-              style: TextStyle(fontSize: 12.5, color: GlassPalette.textMuted),
+              style: TextStyle(
+                fontSize: 12.5,
+                color: GlassPalette.inkMuted(context),
+              ),
             )
           else
             ...filtered.map((item) {
               final isDone = item.allocatedCodes > 0 &&
                   item.completedAssessments >= item.allocatedCodes;
-              final color = item.officer.isSuspended
+              final rawColor = item.officer.isSuspended
                   ? GlassPalette.rose
                   : (isDone ? GlassPalette.emerald : GlassPalette.cyan);
+              final color = GlassPalette.accentInk(context, rawColor);
               return Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: Column(
@@ -1188,10 +1229,10 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                         Expanded(
                           child: Text(
                             item.officer.fullName,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w700,
-                              color: Colors.white,
+                              color: GlassPalette.inkPrimary(context),
                             ),
                           ),
                         ),
@@ -1211,7 +1252,7 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                       child: LinearProgressIndicator(
                         value: item.completionRate,
                         minHeight: 5,
-                        backgroundColor: Colors.white.withValues(alpha: 0.10),
+                        backgroundColor: GlassPalette.dividerColor(context),
                         valueColor: AlwaysStoppedAnimation<Color>(color),
                       ),
                     ),
@@ -1231,12 +1272,15 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Row(
+          Row(
             children: [
-              Icon(Icons.analytics_rounded,
-                  color: GlassPalette.emerald, size: 20),
-              SizedBox(width: 8),
-              const Expanded(
+              Icon(
+                Icons.analytics_rounded,
+                color: GlassPalette.accentInk(context, GlassPalette.emerald),
+                size: 20,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
                 child: Text(
                   '10-Parameter School Strengths',
                   maxLines: 1,
@@ -1244,7 +1288,7 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                   style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w800,
-                    color: Colors.white,
+                    color: GlassPalette.inkPrimary(context),
                   ),
                 ),
               ),
@@ -1252,16 +1296,22 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
           ),
           const SizedBox(height: 10),
           if (analytics.totalAssessments == 0)
-            const Text(
+            Text(
               'Parameter strengths & improvement gaps compute live once assessments arrive.',
-              style: TextStyle(fontSize: 12.5, color: GlassPalette.textMuted),
+              style: TextStyle(
+                fontSize: 12.5,
+                color: GlassPalette.inkMuted(context),
+              ),
             )
           else
             ...List.generate(kAssessmentRubric.length, (i) {
               final param = kAssessmentRubric[i];
               final val = analytics.parameterAverages[i];
               final band = RatingBandX.fromSubScore(val);
-              final color = GlassPalette.colorForBand(band);
+              final color = GlassPalette.accentInk(
+                context,
+                GlassPalette.colorForBand(band),
+              );
               return Padding(
                 padding: const EdgeInsets.only(bottom: 7),
                 child: Column(
@@ -1275,9 +1325,9 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                             '${param.number}. ${param.title}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 11.5,
-                              color: GlassPalette.textSecondary,
+                              color: GlassPalette.inkSecondary(context),
                             ),
                           ),
                         ),
@@ -1297,7 +1347,7 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                       child: LinearProgressIndicator(
                         value: (val / 4.0).clamp(0.0, 1.0),
                         minHeight: 4.5,
-                        backgroundColor: Colors.white.withValues(alpha: 0.10),
+                        backgroundColor: GlassPalette.dividerColor(context),
                         valueColor: AlwaysStoppedAnimation<Color>(color),
                       ),
                     ),
@@ -1315,67 +1365,88 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
+          Text(
             'Appraisal Overview',
             style: TextStyle(
               fontSize: 14.5,
               fontWeight: FontWeight.w800,
-              color: Colors.white,
+              color: GlassPalette.inkPrimary(context),
             ),
           ),
           const SizedBox(height: 10),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: AssessmentCategory.values.map((cat) {
-              final accent = GlassPalette.accentForCategory(cat);
-              final assessed = store.assessedTeacherCountForCategory(cat);
-              final avg = store.averageScoreForCategory(cat);
-              return InkWell(
-                borderRadius: BorderRadius.circular(14),
-                onTap: () => widget.onOpenAppraisal(cat),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 10,
-                  ),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(14),
-                    color: accent.withValues(alpha: 0.12),
-                    border: Border.all(color: accent.withValues(alpha: 0.32)),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(GlassPalette.iconForCategory(cat),
-                          color: accent, size: 18),
-                      const SizedBox(width: 8),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            cat.label,
-                            style: const TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
-                            ),
+          LayoutBuilder(
+            builder: (ctx, constraints) {
+              final cols = constraints.maxWidth >= 680 ? 4 : 2;
+              const spacing = 10.0;
+              final tileWidth =
+                  (constraints.maxWidth - (spacing * (cols - 1))) / cols;
+              return Wrap(
+                spacing: spacing,
+                runSpacing: spacing,
+                children: AssessmentCategory.values.map((cat) {
+                  final accent = GlassPalette.accentForCategory(cat);
+                  final avg = store.averageScoreForCategory(cat);
+                  return SizedBox(
+                    width: tileWidth,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () => widget.onOpenAppraisal(cat),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 11,
+                        ),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(14),
+                          color: accent.withValues(alpha: 0.12),
+                          border: Border.all(
+                            color: accent.withValues(alpha: 0.32),
                           ),
-                          Text(
-                            '$assessed teachers • Avg ${avg > 0 ? avg.toStringAsFixed(2) : '--'}',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: accent,
-                              fontWeight: FontWeight.w600,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              GlassPalette.iconForCategory(cat),
+                              color: GlassPalette.accentInk(ctx, accent),
+                              size: 18,
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    cat.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: GlassPalette.inkPrimary(ctx),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'Avg ${avg > 0 ? avg.toStringAsFixed(2) : '--'}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: GlassPalette.accentInk(ctx, accent),
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ],
-                  ),
-                ),
+                    ),
+                  );
+                }).toList(),
               );
-            }).toList(),
+            },
           ),
         ],
       ),
@@ -1390,19 +1461,22 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
+          Text(
             'Recent Assessments',
             style: TextStyle(
               fontSize: 15,
               fontWeight: FontWeight.w800,
-              color: Colors.white,
+              color: GlassPalette.inkPrimary(context),
             ),
           ),
           const SizedBox(height: 10),
           if (recent.isEmpty)
-            const Text(
+            Text(
               'No assessments submitted in this period yet.',
-              style: TextStyle(fontSize: 12.5, color: GlassPalette.textMuted),
+              style: TextStyle(
+                fontSize: 12.5,
+                color: GlassPalette.inkMuted(context),
+              ),
             )
           else
             ...recent.map((sub) {
@@ -1416,9 +1490,12 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                 config: store.config,
               );
               final total = projected.fold<double>(0.0, (a, b) => a + b);
-              final color = sub.isAbsent
-                  ? GlassPalette.rose
-                  : GlassPalette.accentForCategory(sub.category);
+              final color = GlassPalette.accentInk(
+                context,
+                sub.isAbsent
+                    ? GlassPalette.rose
+                    : GlassPalette.accentForCategory(sub.category),
+              );
 
               final ts = sub.completedAt?.toLocal();
               final timeStr = ts == null
@@ -1448,10 +1525,10 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                         children: [
                           Text(
                             '$teacherName${sub.classRoom.isNotEmpty ? ' (${sub.classRoom})' : ''}',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.w700,
-                              color: Colors.white,
+                              color: GlassPalette.inkPrimary(context),
                             ),
                           ),
                           Text(
@@ -1463,9 +1540,9 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                               if (sub.formattedDuration != '—')
                                 sub.formattedDuration,
                             ].join(' • '),
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 11,
-                              color: GlassPalette.textMuted,
+                              color: GlassPalette.inkMuted(context),
                             ),
                           ),
                         ],
@@ -1476,9 +1553,12 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w800,
-                        color: sub.isAbsent
-                            ? GlassPalette.rose
-                            : GlassPalette.emerald,
+                        color: GlassPalette.accentInk(
+                          context,
+                          sub.isAbsent
+                              ? GlassPalette.rose
+                              : GlassPalette.emerald,
+                        ),
                       ),
                     ),
                   ],
@@ -1508,6 +1588,7 @@ class _CompactStatCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final accentInk = GlassPalette.accentInk(context, color);
     return GlassCard(
       tintColor: color,
       tintAlpha: 0.10,
@@ -1515,13 +1596,12 @@ class _CompactStatCard extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       child: Row(
         children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(12),
-              color: color.withValues(alpha: 0.20),
-            ),
-            child: Icon(icon, color: color, size: 18),
+          SculptedIconBadge(
+            icon: icon,
+            color: color,
+            size: 40,
+            iconSize: 19,
+            borderRadius: 13,
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -1533,20 +1613,20 @@ class _CompactStatCard extends StatelessWidget {
                   value,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w800,
-                    color: Colors.white,
+                    color: GlassPalette.inkPrimary(context),
                   ),
                 ),
                 Text(
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
-                    color: GlassPalette.textSecondary,
+                    color: GlassPalette.inkSecondary(context),
                   ),
                 ),
                 Text(
@@ -1555,7 +1635,7 @@ class _CompactStatCard extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 10,
-                    color: color,
+                    color: accentInk,
                   ),
                 ),
               ],

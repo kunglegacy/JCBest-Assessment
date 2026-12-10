@@ -38,6 +38,77 @@ class OoxmlTemplateWorkbook {
   final XmlDocument _workbookRelsDoc;
   final XmlDocument _contentTypesDoc;
   final Map<String, OoxmlSheetEditor> _openSheets = {};
+  XmlDocument? _stylesDoc;
+  final Map<String, String> _lockedStyleCache = {};
+  final Map<String, String> _unlockedStyleCache = {};
+
+  XmlDocument? _ensureStylesDoc() {
+    if (_stylesDoc != null) return _stylesDoc;
+    final raw = _entries['xl/styles.xml'];
+    if (raw == null) return null;
+    _stylesDoc = XmlDocument.parse(utf8.decode(raw));
+    return _stylesDoc;
+  }
+
+  /// Returns an XF style index matching [baseStyleIdx] (or `'0'` if null) with
+  /// `<protection locked="0|1"/>` configured explicitly. Clones `<xf>` in
+  /// `xl/styles.xml` on first request and caches the mapping.
+  String? protectionVariantStyle(
+    String? baseStyleIdx, {
+    required bool locked,
+  }) {
+    final doc = _ensureStylesDoc();
+    if (doc == null) return baseStyleIdx;
+    final key = (baseStyleIdx ?? '0').trim();
+    final cache = locked ? _lockedStyleCache : _unlockedStyleCache;
+    final cached = cache[key];
+    if (cached != null) return cached;
+
+    final cellXfs = doc.rootElement.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'cellXfs')
+        .firstOrNull;
+    if (cellXfs == null) return baseStyleIdx;
+
+    final xfs =
+        cellXfs.children.whereType<XmlElement>().where((e) => e.localName == 'xf').toList();
+    final srcIdx = int.tryParse(key) ?? 0;
+    if (srcIdx < 0 || srcIdx >= xfs.length) return baseStyleIdx;
+
+    final srcXf = xfs[srcIdx];
+    final hasApplyProtection = srcXf.getAttribute('applyProtection') == '1';
+    final existingProt = srcXf.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'protection')
+        .firstOrNull;
+    final protAttr = existingProt?.getAttribute('locked');
+    final alreadyMatches = hasApplyProtection &&
+        (locked ? protAttr == '1' : protAttr == '0');
+    if (alreadyMatches) {
+      cache[key] = key;
+      return key;
+    }
+
+    final cloned = srcXf.copy();
+    cloned.setAttribute('applyProtection', '1');
+    cloned.children.removeWhere(
+      (n) => n is XmlElement && n.localName == 'protection',
+    );
+    cloned.children.add(
+      XmlElement(
+        XmlName('protection'),
+        [
+          XmlAttribute(XmlName('locked'), locked ? '1' : '0'),
+          XmlAttribute(XmlName('hidden'), '0'),
+        ],
+      ),
+    );
+    cellXfs.children.add(cloned);
+    final newIdx = '${xfs.length}';
+    cellXfs.setAttribute('count', '${xfs.length + 1}');
+    cache[key] = newIdx;
+    return newIdx;
+  }
 
   /// Decodes an official `.xlsx` template byte buffer into an editable OOXML
   /// workbook without disturbing styles, drawings, media, or formulas.
@@ -181,6 +252,7 @@ class OoxmlTemplateWorkbook {
     }
     final doc = XmlDocument.parse(utf8.decode(_entries[target]!));
     final editor = OoxmlSheetEditor._(
+      workbook: this,
       name: sheetName,
       archivePath: target,
       doc: doc,
@@ -290,6 +362,7 @@ class OoxmlTemplateWorkbook {
     );
 
     final editor = OoxmlSheetEditor._(
+      workbook: this,
       name: safeName,
       archivePath: newArchivePath,
       doc: clonedDoc,
@@ -420,6 +493,7 @@ class OoxmlTemplateWorkbook {
     );
 
     final editor = OoxmlSheetEditor._(
+      workbook: this,
       name: safeName,
       archivePath: newArchivePath,
       doc: doc,
@@ -453,6 +527,11 @@ class OoxmlTemplateWorkbook {
     for (final editor in _openSheets.values) {
       _entries[editor.archivePath] = Uint8List.fromList(
         utf8.encode(_withXmlHeader(editor.toXmlString())),
+      );
+    }
+    if (_stylesDoc != null) {
+      _entries['xl/styles.xml'] = Uint8List.fromList(
+        utf8.encode(_withXmlHeader(_stylesDoc!.toXmlString(pretty: false))),
       );
     }
     _entries['xl/workbook.xml'] = Uint8List.fromList(
@@ -512,11 +591,14 @@ class OoxmlTemplateWorkbook {
 /// Surgical XML editor for a single worksheet inside [OoxmlTemplateWorkbook].
 class OoxmlSheetEditor {
   OoxmlSheetEditor._({
+    required OoxmlTemplateWorkbook workbook,
     required this.name,
     required this.archivePath,
     required XmlDocument doc,
-  }) : _doc = doc;
+  })  : _workbook = workbook,
+        _doc = doc;
 
+  final OoxmlTemplateWorkbook _workbook;
   final String name;
   final String archivePath;
   final XmlDocument _doc;
@@ -879,12 +961,197 @@ class OoxmlSheetEditor {
     }
   }
 
+  /// Updates cell [cellRef] style so `<protection locked="0|1"/>` matches [locked].
+  void setCellLocked(String cellRef, {required bool locked}) {
+    final c = _ensureCell(cellRef);
+    final nextStyle = _workbook.protectionVariantStyle(
+      c.getAttribute('s'),
+      locked: locked,
+    );
+    if (nextStyle != null) {
+      c.setAttribute('s', nextStyle);
+    }
+  }
+
+  /// Enforces strict worksheet locking across all existing cells and column
+  /// definitions: ONLY cells in [unlockedRefs] get `locked="0"`, while every
+  /// other header, title, code, position, footer, and column default gets `locked="1"`.
+  void enforceStrictSheetLocking({required Set<String> unlockedRefs}) {
+    // 1. Ensure active editable cells exist & are unlocked
+    for (final ref in unlockedRefs) {
+      final c = _ensureCell(ref);
+      final s = _workbook.protectionVariantStyle(
+        c.getAttribute('s'),
+        locked: false,
+      );
+      if (s != null) c.setAttribute('s', s);
+    }
+
+    // 2. Lock every existing cell NOT in unlockedRefs
+    for (final rowEl in sheetData.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'row')) {
+      for (final c in rowEl.children
+          .whereType<XmlElement>()
+          .where((e) => e.localName == 'c')) {
+        final ref = c.getAttribute('r') ?? '';
+        if (ref.isEmpty || unlockedRefs.contains(ref)) continue;
+        final s = _workbook.protectionVariantStyle(
+          c.getAttribute('s'),
+          locked: true,
+        );
+        if (s != null) c.setAttribute('s', s);
+      }
+    }
+
+    // 3. Ensure <col style="..."> defaults also lock unstyled cells
+    final colsParent = _worksheet.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'cols')
+        .firstOrNull;
+    if (colsParent != null) {
+      for (final colEl in colsParent.children
+          .whereType<XmlElement>()
+          .where((e) => e.localName == 'col')) {
+        final colStyle = colEl.getAttribute('style');
+        if (colStyle != null) {
+          final lockedStyle = _workbook.protectionVariantStyle(
+            colStyle,
+            locked: true,
+          );
+          if (lockedStyle != null) {
+            colEl.setAttribute('style', lockedStyle);
+          }
+        }
+      }
+    }
+  }
+
+  /// Trims all ghost rows (> [maxRowIdx]), ghost cells (> 0-based [maxColIdx]),
+  /// out-of-bounds `<col>` elements, out-of-bounds `<mergeCell>` refs, and
+  /// updates `<dimension>` so `max_column` & `max_row` match exact active bounds.
+  void trimSheetToBounds({
+    required int maxColIdx,
+    required int maxRowIdx,
+  }) {
+    // 1. Remove rows beyond maxRowIdx & prune cells past maxColIdx
+    sheetData.children.removeWhere((node) {
+      if (node is! XmlElement || node.localName != 'row') return false;
+      final rn = int.tryParse(node.getAttribute('r') ?? '') ?? 0;
+      return rn > maxRowIdx;
+    });
+
+    for (final rowEl in sheetData.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'row')) {
+      rowEl.children.removeWhere((cNode) {
+        if (cNode is! XmlElement || cNode.localName != 'c') return false;
+        final ref = cNode.getAttribute('r') ?? '';
+        if (ref.isEmpty) return false;
+        final colIdx = OoxmlCoords.colToIndex(OoxmlCoords.columnOf(ref));
+        return colIdx > maxColIdx;
+      });
+    }
+
+    // 2. Clamp <cols> (1-based min/max) so no column styles exceed maxColIdx + 1
+    final maxColOneBased = maxColIdx + 1;
+    final colsParent = _worksheet.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'cols')
+        .firstOrNull;
+    if (colsParent != null) {
+      final toRemove = <XmlElement>[];
+      for (final colEl in colsParent.children
+          .whereType<XmlElement>()
+          .where((e) => e.localName == 'col')) {
+        final minC = int.tryParse(colEl.getAttribute('min') ?? '') ?? 1;
+        final maxC = int.tryParse(colEl.getAttribute('max') ?? '') ?? 1;
+        if (minC > maxColOneBased) {
+          toRemove.add(colEl);
+        } else if (maxC > maxColOneBased) {
+          colEl.setAttribute('max', '$maxColOneBased');
+        }
+      }
+      for (final r in toRemove) {
+        colsParent.children.remove(r);
+      }
+    }
+
+    // 3. Clamp or remove <mergeCells> past maxColIdx / maxRowIdx
+    final mergeParent = _worksheet.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'mergeCells')
+        .firstOrNull;
+    if (mergeParent != null) {
+      final nextRefs = <String>[];
+      for (final mEl in mergeParent.children
+          .whereType<XmlElement>()
+          .where((e) => e.localName == 'mergeCell')) {
+        final ref = mEl.getAttribute('ref') ?? '';
+        final parts = ref.split(':');
+        if (parts.length != 2) continue;
+        final (c1Str, r1) = OoxmlCoords.splitRef(parts[0]);
+        final (c2Str, r2) = OoxmlCoords.splitRef(parts[1]);
+        final c1 = OoxmlCoords.colToIndex(c1Str);
+        final c2 = OoxmlCoords.colToIndex(c2Str);
+        if (c1 > maxColIdx || r1 > maxRowIdx) continue;
+        final clampedC2 = c2 > maxColIdx ? maxColIdx : c2;
+        final clampedR2 = r2 > maxRowIdx ? maxRowIdx : r2;
+        final c1Out = OoxmlCoords.indexToCol(c1);
+        final c2Out = OoxmlCoords.indexToCol(clampedC2);
+        nextRefs.add('$c1Out$r1:$c2Out$clampedR2');
+      }
+      setMergedCells(nextRefs);
+    }
+
+    // 4. Update <dimension>
+    final lastCol = OoxmlCoords.indexToCol(maxColIdx);
+    setDimension('A1:$lastCol$maxRowIdx');
+  }
+
+  /// Replaces any existing non-list `<dataValidation>` `sqref` (e.g. score rules)
+  /// or removes it if [sqref] is empty.
+  void setDecimalValidationSqref(String sqref) {
+    final dvParent = _worksheet.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'dataValidations')
+        .firstOrNull;
+    if (dvParent == null) return;
+    final toRemove = <XmlElement>[];
+    for (final dv in dvParent.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'dataValidation')) {
+      final type = dv.getAttribute('type') ?? '';
+      if (type != 'list') {
+        if (sqref.trim().isEmpty) {
+          toRemove.add(dv);
+        } else {
+          dv.setAttribute('sqref', sqref);
+        }
+      }
+    }
+    for (final r in toRemove) {
+      dvParent.children.remove(r);
+    }
+    final remaining = dvParent.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'dataValidation')
+        .length;
+    if (remaining == 0) {
+      _worksheet.children.remove(dvParent);
+    } else {
+      dvParent.setAttribute('count', '$remaining');
+    }
+  }
+
   /// Adds an Excel Dropdown List `<dataValidation type="list">` backed by a
   /// formula range (e.g. `'_LISTS'!$A$2:$A$15`) without disturbing any existing
   /// score validations on the sheet.
   void addListDataValidation({
     required String sqref,
     required String formulaRange,
+    String errorStyle = 'stop',
+    bool showErrorMessage = true,
     String? promptTitle,
     String? prompt,
     String? errorTitle,
@@ -937,8 +1204,8 @@ class OoxmlSheetEditor {
       XmlAttribute(XmlName('type'), 'list'),
       XmlAttribute(XmlName('allowBlank'), '1'),
       XmlAttribute(XmlName('showInputMessage'), '1'),
-      XmlAttribute(XmlName('showErrorMessage'), '1'),
-      XmlAttribute(XmlName('errorStyle'), 'stop'),
+      XmlAttribute(XmlName('showErrorMessage'), showErrorMessage ? '1' : '0'),
+      XmlAttribute(XmlName('errorStyle'), errorStyle),
       if (errorTitle != null) XmlAttribute(XmlName('errorTitle'), errorTitle),
       if (error != null) XmlAttribute(XmlName('error'), error),
       if (promptTitle != null)
@@ -965,18 +1232,14 @@ class OoxmlSheetEditor {
   }
 
   /// Sets the sheet protection password hash (ECMA-376) on `<sheetProtection>`.
+  /// Always replaces any existing `<sheetProtection>` with the canonical
+  /// Microsoft Excel tag (`password`, `sheet="1"`, `objects="1"`, `scenarios="1"`),
+  /// omitting `selectLockedCells="0"` / `selectUnlockedCells="0"` which iPhone
+  /// WPS Office and strict mobile editors misinterpret as disabling selection
+  /// across the entire worksheet.
   void setSheetProtectionPassword(String password) {
     final hash = OoxmlTemplateWorkbook.computeExcelPasswordHash(password);
-    var prot = _worksheet.children
-        .whereType<XmlElement>()
-        .where((e) => e.localName == 'sheetProtection')
-        .firstOrNull;
-    if (prot != null) {
-      prot.setAttribute('password', hash);
-      prot.setAttribute('sheet', '1');
-      return;
-    }
-    prot = XmlElement(
+    final prot = XmlElement(
       XmlName('sheetProtection'),
       [
         XmlAttribute(XmlName('password'), hash),
@@ -985,7 +1248,10 @@ class OoxmlSheetEditor {
         XmlAttribute(XmlName('scenarios'), '1'),
       ],
     );
-    // Insert right after sheetData / sheetCalcPr
+    _worksheet.children.removeWhere(
+      (n) => n is XmlElement && n.localName == 'sheetProtection',
+    );
+    // Insert right after sheetData / sheetCalcPr (ECMA-376 CT_Worksheet order)
     var insertIdx = _worksheet.children.length;
     for (var i = 0; i < _worksheet.children.length; i++) {
       final n = _worksheet.children[i];
@@ -995,6 +1261,75 @@ class OoxmlSheetEditor {
       }
     }
     _worksheet.children.insert(insertIdx, prot);
+  }
+
+  /// Freezes the leftmost [freezeColumns] and topmost [freezeRows] in Excel
+  /// (`<sheetViews><sheetView><pane state="frozen".../></sheetView></sheetViews>`),
+  /// preserving all existing sheet styling, column widths, and selections.
+  void setFreezePanes({required int freezeColumns, int freezeRows = 0}) {
+    if (freezeColumns <= 0 && freezeRows <= 0) return;
+
+    var sheetViews = _worksheet.children
+        .whereType<XmlElement>()
+        .cast<XmlElement?>()
+        .firstWhere((e) => e!.localName == 'sheetViews', orElse: () => null);
+
+    if (sheetViews == null) {
+      sheetViews = XmlElement(XmlName('sheetViews'));
+      var insertIdx = 0;
+      for (var i = 0; i < _worksheet.children.length; i++) {
+        final n = _worksheet.children[i];
+        if (n is XmlElement && n.localName == 'sheetPr') {
+          insertIdx = i + 1;
+        }
+      }
+      _worksheet.children.insert(insertIdx, sheetViews);
+    }
+
+    var sheetView = sheetViews.children
+        .whereType<XmlElement>()
+        .cast<XmlElement?>()
+        .firstWhere((e) => e!.localName == 'sheetView', orElse: () => null);
+
+    if (sheetView == null) {
+      sheetView = XmlElement(
+        XmlName('sheetView'),
+        [XmlAttribute(XmlName('workbookViewId'), '0')],
+      );
+      sheetViews.children.add(sheetView);
+    }
+
+    sheetView.children.removeWhere(
+      (n) => n is XmlElement && n.localName == 'pane',
+    );
+
+    final activePane = (freezeColumns > 0 && freezeRows > 0)
+        ? 'bottomRight'
+        : (freezeColumns > 0 ? 'topRight' : 'bottomLeft');
+    final topLeftCol = OoxmlCoords.indexToCol(freezeColumns);
+    final topLeftRow = freezeRows + 1;
+
+    final pane = XmlElement(
+      XmlName('pane'),
+      [
+        if (freezeColumns > 0)
+          XmlAttribute(XmlName('xSplit'), '$freezeColumns'),
+        if (freezeRows > 0) XmlAttribute(XmlName('ySplit'), '$freezeRows'),
+        XmlAttribute(XmlName('topLeftCell'), '$topLeftCol$topLeftRow'),
+        XmlAttribute(XmlName('activePane'), activePane),
+        XmlAttribute(XmlName('state'), 'frozen'),
+      ],
+    );
+    // ECMA-376 CT_SheetView requires <pane> before <selection>
+    sheetView.children.insert(0, pane);
+
+    for (final sel in sheetView.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'selection')) {
+      sel.setAttribute('pane', activePane);
+      sel.setAttribute('activeCell', '$topLeftCol$topLeftRow');
+      sel.setAttribute('sqref', '$topLeftCol$topLeftRow');
+    }
   }
 
   String toXmlString() => _doc.toXmlString(pretty: false);

@@ -3,10 +3,12 @@ import 'package:flutter/material.dart';
 import '../models/assessment_models.dart';
 import '../models/compliance_models.dart';
 import '../models/phase2_models.dart';
+import '../services/daily_sheet_service.dart';
 import '../services/date_guardrail.dart';
 import '../services/scoring_engine.dart';
 import '../state/appraisal_store.dart';
 import '../theme/glass_theme.dart';
+import '../utils/duration_formatter.dart';
 import '../widgets/exception_report_sheet.dart';
 import '../widgets/glass_widgets.dart';
 
@@ -29,6 +31,7 @@ class AssessScreen extends StatefulWidget {
     this.boundTeacherCode,
     this.draftToResume,
     this.onSavedDraft,
+    this.nowOverride,
   });
 
   final AppraisalStore store;
@@ -38,6 +41,7 @@ class AssessScreen extends StatefulWidget {
   final AllocationSlot? boundSlot;
   final String? boundTeacherCode;
   final AssessmentSubmission? draftToResume;
+  final DateTime? nowOverride;
 
   @override
   State<AssessScreen> createState() => _AssessScreenState();
@@ -57,7 +61,13 @@ class _AssessScreenState extends State<AssessScreen>
   DateTime? _startedAt;
   bool _isAbsent = false;
   bool _saving = false;
-  int _expandedParam = 0;
+  int _expandedParam = -1;
+  final Set<int> _touchedParams = <int>{};
+  bool _showUntouchedErrors = false;
+  final List<GlobalKey> _paramKeys = List.generate(
+    kAssessmentRubric.length,
+    (_) => GlobalKey(),
+  );
 
   final TextEditingController _staffCodeCtrl = TextEditingController();
   final TextEditingController _notesCtrl = TextEditingController();
@@ -74,12 +84,17 @@ class _AssessScreenState extends State<AssessScreen>
   List<ComplianceReport> _stagedExceptions = [];
   bool _onlyToday = false;
   int? _stageWeekFilter;
+  String? _stageTypeFilter; // null | 'weekdays' | 'night' | 'saturday'
+  String? _stageDayFilter; // null | 'YYYY-MM-DD'
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _onlyToday = widget.store.myTodayAllocations.isNotEmpty;
+    final today = DateGuardrail.todayLagos(now: widget.nowOverride);
+    _onlyToday = widget.store.myAllocations.any(
+      (s) => DateGuardrail.dateOnly(s.scheduledDate) == today,
+    );
     _stageWeekFilter = null;
     _initFromProps();
     if (!_sessionStarted) {
@@ -109,7 +124,9 @@ class _AssessScreenState extends State<AssessScreen>
     final started = startedStr != null ? DateTime.tryParse(startedStr) : null;
     if (started == null) return;
     final snapDate = DateTime.tryParse((snap['date'] as String?) ?? '');
-    if (snapDate == null || DateGuardrail.isFutureDate(snapDate)) {
+    if (snapDate == null ||
+        DateGuardrail.isFutureDate(snapDate, now: widget.nowOverride) ||
+        DateGuardrail.isPastDate(snapDate, now: widget.nowOverride)) {
       await widget.store.saveActiveAssessmentSession(null);
       return;
     }
@@ -203,7 +220,8 @@ class _AssessScreenState extends State<AssessScreen>
       _resetScores();
       for (final e in draft.subScores.entries) {
         for (var j = 0; j < e.value.length; j++) {
-          _setSubScore(e.key, j, e.value[j]);
+          final v = e.value[j];
+          _setSubScore(e.key, j, v, markTouched: (v - 3.0).abs() > 0.01);
         }
       }
       _sessionStarted = true;
@@ -212,6 +230,54 @@ class _AssessScreenState extends State<AssessScreen>
     }
 
     if (slot != null) {
+      if (DateGuardrail.isFutureDate(
+        slot.scheduledDate,
+        now: widget.nowOverride,
+      )) {
+        _activeSlot = null;
+        _resumedDraftId = null;
+        _category = slot.category;
+        _weekNumber = slot.weekNumber;
+        _cycleNumber = slot.weekNumber <= 5 ? 1 : 2;
+        _dayOfWeek = slot.dayOfWeek;
+        _assessmentDate = DateGuardrail.todayLagos(now: widget.nowOverride);
+        _resetScores();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _showBlockedDateSnackBar(
+            'This assessment day has not arrived yet. You can begin this assessment on '
+            '${DateGuardrail.formatDayAndDate(slot.scheduledDate, dayLabel: slot.dayOfWeek)}.',
+          );
+        });
+        return;
+      }
+      final hasMercyUnlock = boundCode != null &&
+          widget.store.isMercyUnlockedForSlot(
+            slot,
+            boundCode,
+            now: widget.nowOverride,
+          );
+      if (DateGuardrail.isPastDate(
+            slot.scheduledDate,
+            now: widget.nowOverride,
+          ) &&
+          !hasMercyUnlock) {
+        _activeSlot = null;
+        _resumedDraftId = null;
+        _category = slot.category;
+        _weekNumber = slot.weekNumber;
+        _cycleNumber = slot.weekNumber <= 5 ? 1 : 2;
+        _dayOfWeek = slot.dayOfWeek;
+        _assessmentDate = DateGuardrail.todayLagos(now: widget.nowOverride);
+        _resetScores();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _showBlockedDateSnackBar(
+            'This assessment day has passed and is now locked. Please explain to the Admin/Head to reopen this teacher if you need to complete it.',
+          );
+        });
+        return;
+      }
       _activeSlot = slot;
       _resumedDraftId = null;
       _category = slot.category;
@@ -239,7 +305,7 @@ class _AssessScreenState extends State<AssessScreen>
     _category = widget.initialCategory;
     _weekNumber = widget.store.effectiveCurrentWeek;
     _cycleNumber = _weekNumber <= 5 ? 1 : 2;
-    final today = DateGuardrail.dateOnly(DateTime.now());
+    final today = DateGuardrail.todayLagos(now: widget.nowOverride);
     _assessmentDate = today;
     _dayOfWeek = _weekdayName(today.weekday);
     _startedAt = null;
@@ -343,7 +409,8 @@ class _AssessScreenState extends State<AssessScreen>
       if (pIdx == null || e.value is! List) continue;
       final list = e.value as List<dynamic>;
       for (var j = 0; j < list.length; j++) {
-        _setSubScore(pIdx, j, (list[j] as num).toDouble());
+        final v = (list[j] as num).toDouble();
+        _setSubScore(pIdx, j, v, markTouched: (v - 3.0).abs() > 0.01);
       }
     }
   }
@@ -358,14 +425,14 @@ class _AssessScreenState extends State<AssessScreen>
   }
 
   String _formatElapsed(int seconds) {
-    final m = seconds ~/ 60;
-    final s = seconds % 60;
-    return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+    return DurationFormatter.formatSeconds(seconds);
   }
 
   String _markKey(int pIdx, int sIdx) => '$pIdx:$sIdx';
 
   void _resetScores() {
+    _touchedParams.clear();
+    _showUntouchedErrors = false;
     _scores = {
       for (var i = 0; i < kAssessmentRubric.length; i++)
         i: List<double>.filled(kAssessmentRubric[i].subParameters.length, 3.0),
@@ -383,8 +450,17 @@ class _AssessScreenState extends State<AssessScreen>
     }
   }
 
-  void _setSubScore(int pIdx, int sIdx, double value, {bool syncText = true}) {
+  void _setSubScore(
+    int pIdx,
+    int sIdx,
+    double value, {
+    bool syncText = true,
+    bool markTouched = true,
+  }) {
     _ensureTimerStarted();
+    if (markTouched) {
+      _touchedParams.add(pIdx);
+    }
     final safe = DateGuardrail.sanitizeSubScore(value);
     _scores[pIdx]![sIdx] = safe;
     _markErrors.remove(_markKey(pIdx, sIdx));
@@ -485,11 +561,13 @@ class _AssessScreenState extends State<AssessScreen>
   // ---------------------------------------------------------------------------
   Widget _buildTodayAllocationsStage(BuildContext context) {
     final store = widget.store;
-    final today = DateGuardrail.dateOnly(DateTime.now());
-    final todayStr = today.toIso8601String().split('T').first;
+    final today = DateGuardrail.todayLagos(now: widget.nowOverride);
+    final todayStr = DateGuardrail.formatYmd(today);
     final dayName = _weekdayName(today.weekday);
     final allMySlots = store.myAllocations;
-    final todaySlots = store.myTodayAllocations;
+    final todaySlots = allMySlots
+        .where((s) => DateGuardrail.dateOnly(s.scheduledDate) == today)
+        .toList();
 
     // Standard weeks 1..9 plus any extra week (e.g. 10 or 11) assigned to this officer
     final availableWeeks = <int>{1, 2, 3, 4, 5, 6, 7, 8, 9};
@@ -498,11 +576,72 @@ class _AssessScreenState extends State<AssessScreen>
     }
     final weekOptions = availableWeeks.toList()..sort();
 
+    final weekSlots = _stageWeekFilter != null
+        ? allMySlots.where((s) => s.weekNumber == _stageWeekFilter).toList()
+        : const <AllocationSlot>[];
+
+    String slotTypeOf(AllocationSlot s) {
+      final d = s.dayOfWeek.trim().toLowerCase();
+      if (s.category == AssessmentCategory.nightSchool || d == 'night') {
+        return 'night';
+      }
+      if (s.category == AssessmentCategory.saturdaySchool ||
+          d.contains('sat') ||
+          d.contains('sun')) {
+        return 'saturday';
+      }
+      return 'weekdays';
+    }
+
+    final availableTypes = <String>[
+      for (final t in const ['weekdays', 'night', 'saturday'])
+        if (weekSlots.any((s) => slotTypeOf(s) == t)) t,
+    ];
+    final typeChoices = availableTypes.isNotEmpty
+        ? availableTypes
+        : const ['weekdays', 'night', 'saturday'];
+
+    final allocatedDaysForType = <({String ymd, String label, DateTime date})>[];
+    if (!_onlyToday &&
+        _stageWeekFilter != null &&
+        (_stageTypeFilter == 'weekdays' || _stageTypeFilter == 'night')) {
+      final seenYmd = <String>{};
+      final matchingTypeSlots = weekSlots
+          .where((s) => slotTypeOf(s) == _stageTypeFilter)
+          .toList()
+        ..sort((a, b) => a.scheduledDate.compareTo(b.scheduledDate));
+      for (final s in matchingTypeSlots) {
+        final ymd = DateGuardrail.formatYmd(s.scheduledDate);
+        if (seenYmd.add(ymd)) {
+          allocatedDaysForType.add((
+            ymd: ymd,
+            label: _shortDayDateLabel(s.scheduledDate),
+            date: s.scheduledDate,
+          ));
+        }
+      }
+    }
+
     final slots = (_onlyToday
             ? todaySlots
-            : allMySlots.where(
-                (s) => _stageWeekFilter == null || s.weekNumber == _stageWeekFilter,
-              ))
+            : allMySlots.where((s) {
+                if (_stageWeekFilter != null &&
+                    s.weekNumber != _stageWeekFilter) {
+                  return false;
+                }
+                if (_stageTypeFilter != null &&
+                    slotTypeOf(s) != _stageTypeFilter) {
+                  return false;
+                }
+                if ((_stageTypeFilter == 'weekdays' ||
+                        _stageTypeFilter == 'night') &&
+                    _stageDayFilter != null &&
+                    DateGuardrail.formatYmd(s.scheduledDate) !=
+                        _stageDayFilter) {
+                  return false;
+                }
+                return true;
+              }))
         .toList()
       ..sort((a, b) {
         final wk = a.weekNumber.compareTo(b.weekNumber);
@@ -522,8 +661,11 @@ class _AssessScreenState extends State<AssessScreen>
             children: [
               Row(
                 children: [
-                  const Icon(Icons.assignment_ind_rounded,
-                      color: GlassPalette.cyan, size: 22),
+                  Icon(
+                    Icons.assignment_ind_rounded,
+                    color: GlassPalette.accentInk(context, GlassPalette.cyan),
+                    size: 22,
+                  ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -531,17 +673,17 @@ class _AssessScreenState extends State<AssessScreen>
                       children: [
                         Text(
                           '$dayName • $todayStr',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 15.5,
                             fontWeight: FontWeight.w800,
-                            color: Colors.white,
+                            color: GlassPalette.inkPrimary(context),
                           ),
                         ),
                         Text(
                           'Active Week ${store.effectiveCurrentWeek} • ${allMySlots.length} Assigned Assessments',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 12,
-                            color: GlassPalette.textSecondary,
+                            color: GlassPalette.inkSecondary(context),
                           ),
                         ),
                       ],
@@ -574,6 +716,8 @@ class _AssessScreenState extends State<AssessScreen>
                         onTap: () => setState(() {
                           _onlyToday = true;
                           _stageWeekFilter = null;
+                          _stageTypeFilter = null;
+                          _stageDayFilter = null;
                         }),
                       ),
                     ),
@@ -587,6 +731,8 @@ class _AssessScreenState extends State<AssessScreen>
                         onTap: () => setState(() {
                           _onlyToday = false;
                           _stageWeekFilter = null;
+                          _stageTypeFilter = null;
+                          _stageDayFilter = null;
                         }),
                       ),
                     ),
@@ -601,12 +747,104 @@ class _AssessScreenState extends State<AssessScreen>
                           onTap: () => setState(() {
                             _onlyToday = false;
                             _stageWeekFilter = wk;
+                            _stageTypeFilter = null;
+                            _stageDayFilter = null;
                           }),
                         ),
                       );
                     }),
                   ],
                 ),
+              ),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeOutCubic,
+                child: (_onlyToday || _stageWeekFilter == null)
+                    ? const SizedBox.shrink()
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const SizedBox(height: 8),
+                          SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 6),
+                                  child: GlassPill(
+                                    label: 'All Types',
+                                    color: GlassPalette.amber,
+                                    selected: _stageTypeFilter == null,
+                                    fontSize: 11,
+                                    onTap: () => setState(() {
+                                      _stageTypeFilter = null;
+                                      _stageDayFilter = null;
+                                    }),
+                                  ),
+                                ),
+                                ...typeChoices.map((t) {
+                                  final label = switch (t) {
+                                    'night' => 'Night',
+                                    'saturday' => 'Saturday',
+                                    _ => 'Weekdays',
+                                  };
+                                  return Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: GlassPill(
+                                      label: label,
+                                      color: GlassPalette.amber,
+                                      selected: _stageTypeFilter == t,
+                                      fontSize: 11,
+                                      onTap: () => setState(() {
+                                        _stageTypeFilter = t;
+                                        _stageDayFilter = null;
+                                      }),
+                                    ),
+                                  );
+                                }),
+                              ],
+                            ),
+                          ),
+                          if ((_stageTypeFilter == 'weekdays' ||
+                                  _stageTypeFilter == 'night') &&
+                              allocatedDaysForType.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: GlassPill(
+                                      label: 'All Days',
+                                      color: GlassPalette.emerald,
+                                      selected: _stageDayFilter == null,
+                                      fontSize: 11,
+                                      onTap: () => setState(
+                                        () => _stageDayFilter = null,
+                                      ),
+                                    ),
+                                  ),
+                                  ...allocatedDaysForType.map(
+                                    (d) => Padding(
+                                      padding: const EdgeInsets.only(right: 6),
+                                      child: GlassPill(
+                                        label: d.label,
+                                        color: GlassPalette.emerald,
+                                        selected: _stageDayFilter == d.ymd,
+                                        fontSize: 11,
+                                        onTap: () => setState(
+                                          () => _stageDayFilter = d.ymd,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
               ),
             ],
           ),
@@ -618,20 +856,20 @@ class _AssessScreenState extends State<AssessScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Row(
+                Row(
                   children: [
                     Icon(
                       Icons.event_busy_rounded,
-                      color: GlassPalette.textMuted,
+                      color: GlassPalette.inkMuted(context),
                       size: 20,
                     ),
-                    SizedBox(width: 10),
+                    const SizedBox(width: 10),
                     Text(
                       'No Allocations For Filter',
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w700,
-                        color: Colors.white,
+                        color: GlassPalette.inkPrimary(context),
                       ),
                     ),
                   ],
@@ -641,9 +879,9 @@ class _AssessScreenState extends State<AssessScreen>
                   allMySlots.isEmpty
                       ? 'Assessments are strictly enabled only for allocations assigned by Admin.'
                       : 'Switch to "All Weeks" to view your assigned allocations across all weeks.',
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 12,
-                    color: GlassPalette.textMuted,
+                    color: GlassPalette.inkMuted(context),
                   ),
                 ),
               ],
@@ -652,6 +890,7 @@ class _AssessScreenState extends State<AssessScreen>
         else
           ...slots.map((slot) {
             final accent = GlassPalette.accentForCategory(slot.category);
+            final accentInk = GlassPalette.accentInk(context, accent);
             final slotDateStr =
                 slot.scheduledDate.toIso8601String().split('T').first;
             return GlassCard(
@@ -671,7 +910,7 @@ class _AssessScreenState extends State<AssessScreen>
                             Icon(
                               GlassPalette.iconForCategory(slot.category),
                               size: 18,
-                              color: accent,
+                              color: accentInk,
                             ),
                             const SizedBox(width: 8),
                             Expanded(
@@ -680,10 +919,10 @@ class _AssessScreenState extends State<AssessScreen>
                                 children: [
                                   Text(
                                     'Wk ${slot.weekNumber} • ${slot.dayOfWeek} ($slotDateStr)',
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 13.5,
                                       fontWeight: FontWeight.w800,
-                                      color: Colors.white,
+                                      color: GlassPalette.inkPrimary(context),
                                     ),
                                   ),
                                   Text(
@@ -691,7 +930,7 @@ class _AssessScreenState extends State<AssessScreen>
                                     style: TextStyle(
                                       fontSize: 11.5,
                                       fontWeight: FontWeight.w600,
-                                      color: accent,
+                                      color: accentInk,
                                     ),
                                   ),
                                 ],
@@ -710,7 +949,11 @@ class _AssessScreenState extends State<AssessScreen>
                   const SizedBox(height: 10),
                   ...slot.staffCodes.map((code) {
                     final staff = _matchStaff(code: code);
-                    final status = store.statusForAllocationCode(slot, code);
+                    final status = store.statusForAllocationCode(
+                      slot,
+                      code,
+                      now: widget.nowOverride,
+                    );
                     final existingManualDraft = _findManualDraftFor(slot, code);
                     final displayName =
                         staff != null ? '${staff.name} ($code)' : 'Code $code';
@@ -727,16 +970,25 @@ class _AssessScreenState extends State<AssessScreen>
                             ? 'Continue Draft'
                             : 'Queued';
                       case CodeAssessmentStatus.lockedFuture:
-                        stColor = GlassPalette.textMuted;
+                        stColor = GlassPalette.inkMuted(context);
                         stLabel = 'Future';
+                      case CodeAssessmentStatus.missedPast:
+                        stColor = GlassPalette.rose;
+                        stLabel = 'Missed (Locked)';
+                      case CodeAssessmentStatus.unlockedMercy:
+                        stColor = GlassPalette.cyan;
+                        stLabel = 'Unlocked (2-Day Mercy)';
                       case CodeAssessmentStatus.pending:
                         stColor = accent;
-                        stLabel = 'Start';
+                        stLabel = 'Start Assessment';
                     }
 
-                    final disabled =
+                    final stInk = status == CodeAssessmentStatus.lockedFuture
+                        ? stColor
+                        : GlassPalette.accentInk(context, stColor);
+
+                    final isCompletedOrQueued =
                         status == CodeAssessmentStatus.completed ||
-                            status == CodeAssessmentStatus.lockedFuture ||
                             (status == CodeAssessmentStatus.draftOffline &&
                                 existingManualDraft == null);
 
@@ -744,16 +996,43 @@ class _AssessScreenState extends State<AssessScreen>
                       margin: const EdgeInsets.only(bottom: 8),
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(14),
-                        color: Colors.white.withValues(alpha: 0.06),
+                        color: GlassPalette.subtleTileBg(context),
                         border: Border.all(
                           color: stColor.withValues(alpha: 0.35),
                         ),
                       ),
-                      child: ListTile(
-                        dense: true,
-                        onTap: disabled
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: ListTile(
+                          dense: true,
+                        onTap: isCompletedOrQueued
                             ? null
                             : () {
+                                if (status ==
+                                        CodeAssessmentStatus.lockedFuture ||
+                                    DateGuardrail.isFutureDate(
+                                      slot.scheduledDate,
+                                      now: widget.nowOverride,
+                                    )) {
+                                  _showBlockedDateSnackBar(
+                                    'This assessment day has not arrived yet. You can begin this assessment on '
+                                    '${DateGuardrail.formatDayAndDate(slot.scheduledDate, dayLabel: slot.dayOfWeek)}.',
+                                  );
+                                  return;
+                                }
+                                if (status == CodeAssessmentStatus.missedPast ||
+                                    (DateGuardrail.isPastDate(
+                                          slot.scheduledDate,
+                                          now: widget.nowOverride,
+                                        ) &&
+                                        status !=
+                                            CodeAssessmentStatus
+                                                .unlockedMercy)) {
+                                  _showBlockedDateSnackBar(
+                                    'This assessment day has passed and is now locked. Please explain to the Admin/Head to reopen this teacher if you need to complete it.',
+                                  );
+                                  return;
+                                }
                                 if (existingManualDraft != null) {
                                   _resumeDraftDirectly(existingManualDraft);
                                 } else {
@@ -774,16 +1053,16 @@ class _AssessScreenState extends State<AssessScreen>
                             style: TextStyle(
                               fontSize: 11.5,
                               fontWeight: FontWeight.w800,
-                              color: stColor,
+                              color: stInk,
                             ),
                           ),
                         ),
                         title: Text(
                           displayName,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 13.5,
                             fontWeight: FontWeight.w700,
-                            color: Colors.white,
+                            color: GlassPalette.inkPrimary(context),
                           ),
                         ),
                         subtitle: staff != null &&
@@ -797,17 +1076,18 @@ class _AssessScreenState extends State<AssessScreen>
                                 ].join(' • '),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 11,
-                                  color: GlassPalette.textMuted,
+                                  color: GlassPalette.inkMuted(context),
                                 ),
                               )
                             : null,
-                        trailing: GlassPill(
-                          label: stLabel,
-                          color: stColor,
-                          selected: true,
-                          fontSize: 11,
+                          trailing: GlassPill(
+                            label: stLabel,
+                            color: stColor,
+                            selected: true,
+                            fontSize: 11,
+                          ),
                         ),
                       ),
                     );
@@ -869,7 +1149,8 @@ class _AssessScreenState extends State<AssessScreen>
       _resetScores();
       for (final e in draft.subScores.entries) {
         for (var j = 0; j < e.value.length; j++) {
-          _setSubScore(e.key, j, e.value[j]);
+          final v = e.value[j];
+          _setSubScore(e.key, j, v, markTouched: (v - 3.0).abs() > 0.01);
         }
       }
       _sessionStarted = true;
@@ -878,28 +1159,84 @@ class _AssessScreenState extends State<AssessScreen>
     });
   }
 
+  String _shortDayDateLabel(DateTime dt) {
+    const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    return '${days[dt.weekday - 1]} (${dt.day} ${months[dt.month - 1]})';
+  }
+
+  void _showBlockedDateSnackBar(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Future<void> _promptStartAllocation(
     AllocationSlot slot,
     String code,
     StaffMember? staff,
   ) async {
+    if (DateGuardrail.isFutureDate(
+      slot.scheduledDate,
+      now: widget.nowOverride,
+    )) {
+      _showBlockedDateSnackBar(
+        'This assessment day has not arrived yet. You can begin this assessment on '
+        '${DateGuardrail.formatDayAndDate(slot.scheduledDate, dayLabel: slot.dayOfWeek)}.',
+      );
+      return;
+    }
+    if (DateGuardrail.isPastDate(
+          slot.scheduledDate,
+          now: widget.nowOverride,
+        ) &&
+        !widget.store.isMercyUnlockedForSlot(
+          slot,
+          code,
+          now: widget.nowOverride,
+        )) {
+      _showBlockedDateSnackBar(
+        'This assessment day has passed and is now locked. Please explain to the Admin/Head to reopen this teacher if you need to complete it.',
+      );
+      return;
+    }
     final teacherLabel = staff != null ? '${staff.name} ($code)' : 'Code $code';
     final isCtrl = slot.dutyMode == DutyMode.controlRoom ||
         slot.positionLabel.toUpperCase().contains('CONTROL');
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: GlassPalette.bgMid,
-        title: const Text(
+        backgroundColor: GlassPalette.surfaceDialog(ctx),
+        title: Text(
           'Start Assessment',
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+          style: TextStyle(
+            color: GlassPalette.inkPrimary(ctx),
+            fontWeight: FontWeight.w800,
+          ),
         ),
         content: Text(
           'Teacher: $teacherLabel\n'
           'Mode: ${isCtrl ? 'Control Room (No Time Limit)' : 'Class Assessment (15–30 min)'}\n'
           'Department: ${slot.department}\n\n'
           'Timer starts immediately upon confirmation.',
-          style: const TextStyle(color: GlassPalette.textSecondary, height: 1.4),
+          style: TextStyle(
+            color: GlassPalette.inkSecondary(ctx),
+            height: 1.4,
+          ),
         ),
         actions: [
           TextButton(
@@ -992,10 +1329,10 @@ class _AssessScreenState extends State<AssessScreen>
                         children: [
                           Text(
                             'Recording: ${_formatElapsed(secs)}',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 15,
                               fontWeight: FontWeight.w800,
-                              color: Colors.white,
+                              color: GlassPalette.inkPrimary(context),
                             ),
                           ),
                           Text(
@@ -1006,9 +1343,9 @@ class _AssessScreenState extends State<AssessScreen>
                                         false))
                                 ? 'Control Room: No Time Limit • Stops on Submit'
                                 : 'Class Standard: 15m min – 30m max • Stops on Submit',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 11,
-                              color: GlassPalette.textSecondary,
+                              color: GlassPalette.inkSecondary(context),
                             ),
                           ),
                         ],
@@ -1043,17 +1380,17 @@ class _AssessScreenState extends State<AssessScreen>
                       children: [
                         Text(
                           '${_category.label} • Week $_weekNumber',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 14.5,
                             fontWeight: FontWeight.w800,
-                            color: Colors.white,
+                            color: GlassPalette.inkPrimary(context),
                           ),
                         ),
                         Text(
                           '$_dayOfWeek ($dateStr)',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 12,
-                            color: GlassPalette.textSecondary,
+                            color: GlassPalette.inkSecondary(context),
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -1069,16 +1406,16 @@ class _AssessScreenState extends State<AssessScreen>
                       ),
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(14),
-                        color: Colors.white.withValues(alpha: 0.06),
+                        color: GlassPalette.subtleTileBg(context),
                         border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.14),
+                          color: GlassPalette.subtleTileBorder(context),
                         ),
                       ),
                       child: Row(
                         children: [
                           Icon(
                             Icons.person_outline_rounded,
-                            color: accent,
+                            color: GlassPalette.accentInk(context, accent),
                             size: 19,
                           ),
                           const SizedBox(width: 10),
@@ -1092,19 +1429,19 @@ class _AssessScreenState extends State<AssessScreen>
                                       : (_staffCodeCtrl.text.trim().isNotEmpty
                                           ? 'Teacher Code ${_staffCodeCtrl.text.trim()}'
                                           : 'Allocated Teacher'),
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 13.5,
                                     fontWeight: FontWeight.w800,
-                                    color: Colors.white,
+                                    color: GlassPalette.inkPrimary(context),
                                   ),
                                 ),
                                 if (_selectedStaff != null) ...[
                                   const SizedBox(height: 2),
                                   Text(
                                     _selectedStaff!.effectiveDepartment(),
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 11,
-                                      color: GlassPalette.textSecondary,
+                                      color: GlassPalette.inkSecondary(context),
                                     ),
                                   ),
                                 ],
@@ -1144,12 +1481,12 @@ class _AssessScreenState extends State<AssessScreen>
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text(
+                        Text(
                           'Mark Teacher ABSENT',
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
-                            color: GlassPalette.textSecondary,
+                            color: GlassPalette.inkSecondary(context),
                           ),
                         ),
                         Switch.adaptive(
@@ -1176,19 +1513,22 @@ class _AssessScreenState extends State<AssessScreen>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Row(
+                      Row(
                         children: [
                           Icon(
                             Icons.info_outline_rounded,
-                            color: GlassPalette.rose,
+                            color: GlassPalette.accentInk(
+                              context,
+                              GlassPalette.rose,
+                            ),
                           ),
-                          SizedBox(width: 8),
+                          const SizedBox(width: 8),
                           Text(
                             'Teacher Marked Absent',
                             style: TextStyle(
                               fontSize: 15,
                               fontWeight: FontWeight.w700,
-                              color: Colors.white,
+                              color: GlassPalette.inkPrimary(context),
                             ),
                           ),
                         ],
@@ -1206,13 +1546,13 @@ class _AssessScreenState extends State<AssessScreen>
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text(
+                    Text(
                       '10 PARAMETERS (0.0 – 4.0)',
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
                         letterSpacing: 1.0,
-                        color: GlassPalette.textMuted,
+                        color: GlassPalette.inkMuted(context),
                       ),
                     ),
                     GlassPill(
@@ -1239,70 +1579,134 @@ class _AssessScreenState extends State<AssessScreen>
                     raw,
                     param.subParameters.length,
                   );
-                  final bandColor = GlassPalette.colorForBand(band);
+                  final bandColor = GlassPalette.accentInk(
+                    context,
+                    GlassPalette.colorForBand(band),
+                  );
+                  final isUntouchedError =
+                      _showUntouchedErrors && !_touchedParams.contains(pIndex);
 
-                  return GlassCard(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    tintColor: isOpen ? accent : Colors.white,
-                    tintAlpha: isOpen ? 0.11 : 0.07,
-                    borderColor: isOpen
-                        ? accent.withValues(alpha: 0.40)
-                        : Colors.white.withValues(alpha: 0.16),
-                    padding: const EdgeInsets.all(14),
-                    child: Column(
-                      children: [
-                        InkWell(
-                          onTap: () {
-                            setState(() {
-                              _expandedParam = isOpen ? -1 : pIndex;
-                            });
-                          },
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 32,
-                                height: 32,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: bandColor.withValues(alpha: 0.20),
-                                  border: Border.all(
-                                    color: bandColor.withValues(alpha: 0.50),
-                                  ),
-                                ),
-                                child: Center(
-                                  child: Text(
-                                    '${param.number}',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w800,
-                                      fontSize: 13,
-                                      color: bandColor,
-                                    ),
-                                  ),
-                                ),
+                  return KeyedSubtree(
+                    key: _paramKeys[pIndex],
+                    child: Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      decoration: isUntouchedError
+                          ? BoxDecoration(
+                              borderRadius: BorderRadius.circular(25),
+                              border: Border.all(
+                                color: GlassPalette.rose,
+                                width: 2.4,
                               ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      param.title,
-                                      style: const TextStyle(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w700,
-                                        color: Colors.white,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: GlassPalette.rose.withValues(alpha: 0.25),
+                                  blurRadius: 12,
+                                ),
+                              ],
+                            )
+                          : null,
+                      child: GlassCard(
+                        tintColor: isUntouchedError
+                            ? GlassPalette.rose
+                            : (isOpen ? accent : null),
+                        tintAlpha: isUntouchedError
+                            ? 0.14
+                            : (isOpen ? 0.11 : 0.07),
+                        borderColor: isUntouchedError
+                            ? GlassPalette.rose
+                            : (isOpen
+                                ? accent.withValues(alpha: 0.40)
+                                : GlassPalette.subtleTileBorder(context)),
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          children: [
+                            InkWell(
+                              onTap: () {
+                                setState(() {
+                                  _touchedParams.add(pIndex);
+                                  _expandedParam = isOpen ? -1 : pIndex;
+                                });
+                              },
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 32,
+                                    height: 32,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: (isUntouchedError
+                                              ? GlassPalette.rose
+                                              : bandColor)
+                                          .withValues(alpha: 0.22),
+                                      border: Border.all(
+                                        color: isUntouchedError
+                                            ? GlassPalette.rose
+                                            : bandColor.withValues(alpha: 0.50),
+                                        width: isUntouchedError ? 2.2 : 1.0,
                                       ),
                                     ),
-                                    Text(
-                                      'Weight: ${param.unitWeight} • ${band.label}',
-                                      style: const TextStyle(
-                                        fontSize: 11.5,
-                                        color: GlassPalette.textMuted,
+                                    child: Center(
+                                      child: Text(
+                                        '${param.number}',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 13,
+                                          color: isUntouchedError
+                                              ? GlassPalette.accentInk(
+                                                  context,
+                                                  GlassPalette.rose,
+                                                )
+                                              : bandColor,
+                                        ),
                                       ),
                                     ),
-                                  ],
-                                ),
-                              ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          param.title,
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w700,
+                                            color:
+                                                GlassPalette.inkPrimary(context),
+                                          ),
+                                        ),
+                                        Row(
+                                          children: [
+                                            Flexible(
+                                              child: Text(
+                                                'Weight: ${param.unitWeight} • ${band.label}',
+                                                style: TextStyle(
+                                                  fontSize: 11.5,
+                                                  color: GlassPalette.inkMuted(
+                                                      context),
+                                                ),
+                                              ),
+                                            ),
+                                            if (isUntouchedError) ...[
+                                              const SizedBox(width: 6),
+                                              Text(
+                                                '• Grade Parameter',
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w800,
+                                                  color: GlassPalette.accentInk(
+                                                    context,
+                                                    GlassPalette.rose,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                               Column(
                                 crossAxisAlignment: CrossAxisAlignment.end,
                                 children: [
@@ -1316,9 +1720,9 @@ class _AssessScreenState extends State<AssessScreen>
                                   ),
                                   Text(
                                     '/ ${param.maxRawScore.toInt()}',
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 10,
-                                      color: GlassPalette.textMuted,
+                                      color: GlassPalette.inkMuted(context),
                                     ),
                                   ),
                                 ],
@@ -1328,13 +1732,16 @@ class _AssessScreenState extends State<AssessScreen>
                                 isOpen
                                     ? Icons.expand_less_rounded
                                     : Icons.expand_more_rounded,
-                                color: GlassPalette.textMuted,
+                                color: GlassPalette.inkMuted(context),
                               ),
                             ],
                           ),
                         ),
                         if (isOpen) ...[
-                          const Divider(height: 22, color: Colors.white12),
+                          Divider(
+                            height: 22,
+                            color: GlassPalette.dividerColor(context),
+                          ),
                           ...List.generate(param.subParameters.length, (sIdx) {
                             final subParam = param.subParameters[sIdx];
                             final val = subList[sIdx];
@@ -1354,9 +1761,11 @@ class _AssessScreenState extends State<AssessScreen>
                                       Expanded(
                                         child: Text(
                                           '${sIdx + 1}. ${subParam.title}',
-                                          style: const TextStyle(
+                                          style: TextStyle(
                                             fontSize: 12.5,
-                                            color: GlassPalette.textSecondary,
+                                            color: GlassPalette.inkSecondary(
+                                              context,
+                                            ),
                                             fontWeight: FontWeight.w500,
                                           ),
                                         ),
@@ -1373,8 +1782,14 @@ class _AssessScreenState extends State<AssessScreen>
                                             fontSize: 13.5,
                                             fontWeight: FontWeight.w800,
                                             color: errText != null
-                                                ? GlassPalette.rose
-                                                : subColor,
+                                                ? GlassPalette.accentInk(
+                                                    context,
+                                                    GlassPalette.rose,
+                                                  )
+                                                : GlassPalette.accentInk(
+                                                    context,
+                                                    subColor,
+                                                  ),
                                           ),
                                           decoration: InputDecoration(
                                             isDense: true,
@@ -1384,8 +1799,10 @@ class _AssessScreenState extends State<AssessScreen>
                                               vertical: 6,
                                             ),
                                             filled: true,
-                                            fillColor: Colors.white
-                                                .withValues(alpha: 0.08),
+                                            fillColor:
+                                                GlassPalette.subtleTileBg(
+                                              context,
+                                            ),
                                             enabledBorder: OutlineInputBorder(
                                               borderRadius:
                                                   BorderRadius.circular(10),
@@ -1497,14 +1914,18 @@ class _AssessScreenState extends State<AssessScreen>
                                 label: 'Next →',
                                 color: accent,
                                 selected: true,
-                                onTap: () =>
-                                    setState(() => _expandedParam = pIndex + 1),
+                                onTap: () => setState(() {
+                                  _touchedParams.add(pIndex + 1);
+                                  _expandedParam = pIndex + 1;
+                                }),
                               ),
                             ),
                         ],
                       ],
                     ),
-                  );
+                  ),
+                ),
+              );
                 }),
                 const SizedBox(height: 12),
                 GlassCard(
@@ -1530,10 +1951,8 @@ class _AssessScreenState extends State<AssessScreen>
                     _persistActiveSnapshot();
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
-                        backgroundColor: GlassPalette.bgIndigo,
                         content: Text(
                           'Saved on device: ${staged.reportNumber}. It will send automatically when you submit this assessment.',
-                          style: const TextStyle(color: Colors.white),
                         ),
                       ),
                     );
@@ -1546,9 +1965,12 @@ class _AssessScreenState extends State<AssessScreen>
                           shape: BoxShape.circle,
                           color: GlassPalette.rose.withValues(alpha: 0.18),
                         ),
-                        child: const Icon(
+                        child: Icon(
                           Icons.camera_enhance_rounded,
-                          color: GlassPalette.rose,
+                          color: GlassPalette.accentInk(
+                            context,
+                            GlassPalette.rose,
+                          ),
                           size: 20,
                         ),
                       ),
@@ -1561,27 +1983,30 @@ class _AssessScreenState extends State<AssessScreen>
                               _stagedExceptions.isEmpty
                                   ? 'Report Compliance Exception & Evidence'
                                   : 'Compliance Exceptions (${_stagedExceptions.length} Staged on Device)',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 13.5,
                                 fontWeight: FontWeight.w800,
-                                color: Colors.white,
+                                color: GlassPalette.inkPrimary(context),
                               ),
                             ),
                             Text(
                               _stagedExceptions.isEmpty
                                   ? 'Built-in photo/video camera • Sends when assessment is submitted'
                                   : 'Tap to add another • Will upload to Backblaze & Compliance on Submit',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 11,
-                                color: GlassPalette.textSecondary,
+                                color: GlassPalette.inkSecondary(context),
                               ),
                             ),
                           ],
                         ),
                       ),
-                      const Icon(
+                      Icon(
                         Icons.chevron_right_rounded,
-                        color: GlassPalette.rose,
+                        color: GlassPalette.accentInk(
+                          context,
+                          GlassPalette.rose,
+                        ),
                       ),
                     ],
                   ),
@@ -1614,18 +2039,18 @@ class _AssessScreenState extends State<AssessScreen>
                       if (!_isAbsent) ...[
                         Text(
                           'Raw ${rawTotal.toStringAsFixed(1)} / 196',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 11.5,
-                            color: GlassPalette.textSecondary,
+                            color: GlassPalette.inkSecondary(context),
                             fontWeight: FontWeight.w600,
                           ),
                         ),
                         Text(
                           '${_category.isWeighted ? 'Weighted' : 'Direct'}: ${projectedTotal.toStringAsFixed(2)}',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w800,
-                            color: Colors.white,
+                            color: GlassPalette.inkPrimary(context),
                           ),
                         ),
                       ] else
@@ -1682,15 +2107,21 @@ class _AssessScreenState extends State<AssessScreen>
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: GlassPalette.bgMid,
-        title: const Text(
+        backgroundColor: GlassPalette.surfaceDialog(ctx),
+        title: Text(
           'Reset All Scores?',
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+          style: TextStyle(
+            color: GlassPalette.inkPrimary(ctx),
+            fontWeight: FontWeight.w800,
+          ),
         ),
-        content: const Text(
+        content: Text(
           'Are you sure you want to reset all parameter scores back to 3.0? '
           'Your assessment timer will continue running.',
-          style: TextStyle(color: GlassPalette.textSecondary, height: 1.4),
+          style: TextStyle(
+            color: GlassPalette.inkSecondary(ctx),
+            height: 1.4,
+          ),
         ),
         actions: [
           TextButton(
@@ -1715,7 +2146,8 @@ class _AssessScreenState extends State<AssessScreen>
   }
 
   Future<void> _pickClass(BuildContext context) async {
-    final classes = widget.store.classes;
+    final classes = List<SchoolClass>.from(widget.store.classes)
+      ..sort(DailySheetService.compareClassesChronologically);
     if (classes.isEmpty) return;
     final searchCtrl = TextEditingController();
 
@@ -1738,16 +2170,16 @@ class _AssessScreenState extends State<AssessScreen>
             minChildSize: 0.4,
             builder: (_, scrollCtrl) => GlassCard(
               borderRadius: 28,
-              tintColor: GlassPalette.bgMid,
-              tintAlpha: 0.92,
+              tintColor: GlassPalette.surfaceDialog(ctx),
+              tintAlpha: 0.96,
               child: Column(
                 children: [
-                  const Text(
+                  Text(
                     'Select Class',
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w800,
-                      color: Colors.white,
+                      color: GlassPalette.inkPrimary(ctx),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -1767,15 +2199,15 @@ class _AssessScreenState extends State<AssessScreen>
                         return ListTile(
                           title: Text(
                             cls.name,
-                            style: const TextStyle(
-                              color: Colors.white,
+                            style: TextStyle(
+                              color: GlassPalette.inkPrimary(ctx),
                               fontWeight: FontWeight.w700,
                             ),
                           ),
                           subtitle: Text(
                             '${cls.level} • ${cls.section}',
-                            style: const TextStyle(
-                              color: GlassPalette.textMuted,
+                            style: TextStyle(
+                              color: GlassPalette.inkMuted(ctx),
                               fontSize: 11.5,
                             ),
                           ),
@@ -1798,7 +2230,8 @@ class _AssessScreenState extends State<AssessScreen>
   }
 
   List<SchoolSubject> _subjectsForSelectedTeacher() {
-    final all = widget.store.subjects;
+    final all = List<SchoolSubject>.from(widget.store.subjects)
+      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     final staff = _selectedStaff;
     if (staff == null) return all;
     final dept = staff.effectiveDepartment().trim().toLowerCase();
@@ -1845,16 +2278,16 @@ class _AssessScreenState extends State<AssessScreen>
             minChildSize: 0.4,
             builder: (_, scrollCtrl) => GlassCard(
               borderRadius: 28,
-              tintColor: GlassPalette.bgMid,
-              tintAlpha: 0.92,
+              tintColor: GlassPalette.surfaceDialog(ctx),
+              tintAlpha: 0.96,
               child: Column(
                 children: [
-                  const Text(
+                  Text(
                     'Select Subject',
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w800,
-                      color: Colors.white,
+                      color: GlassPalette.inkPrimary(ctx),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -1874,15 +2307,15 @@ class _AssessScreenState extends State<AssessScreen>
                         return ListTile(
                           title: Text(
                             subj.name,
-                            style: const TextStyle(
-                              color: Colors.white,
+                            style: TextStyle(
+                              color: GlassPalette.inkPrimary(ctx),
                               fontWeight: FontWeight.w700,
                             ),
                           ),
                           subtitle: Text(
                             subj.disciplineGroup,
-                            style: const TextStyle(
-                              color: GlassPalette.textMuted,
+                            style: TextStyle(
+                              color: GlassPalette.inkMuted(ctx),
                               fontSize: 11.5,
                             ),
                           ),
@@ -1915,10 +2348,8 @@ class _AssessScreenState extends State<AssessScreen>
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            backgroundColor: GlassPalette.bgIndigo,
             content: Text(
               'Successful: Draft saved for ${draft.matchedTeacherName}. Timer continues.',
-              style: const TextStyle(color: Colors.white),
             ),
           ),
         );
@@ -1948,6 +2379,44 @@ class _AssessScreenState extends State<AssessScreen>
   /// Final Submit: stops timer immediately, submits online or queues Type 1
   /// Offline Submission (locked from editing, auto-uploads online, NO Excel).
   Future<void> _submit() async {
+    if (!_isAbsent) {
+      final untouched = <int>[
+        for (var i = 0; i < kAssessmentRubric.length; i++)
+          if (!_touchedParams.contains(i)) i,
+      ];
+      if (untouched.isNotEmpty) {
+        final first = untouched.first;
+        setState(() {
+          _showUntouchedErrors = true;
+          _expandedParam = first;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final ctx = _paramKeys[first].currentContext;
+          if (ctx != null) {
+            Scrollable.ensureVisible(
+              ctx,
+              duration: const Duration(milliseconds: 420),
+              curve: Curves.easeOutCubic,
+              alignment: 0.12,
+            );
+          }
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: GlassPalette.rose,
+            content: Text(
+              'Please do the parameter grading for Parameter ${first + 1} '
+              '(${kAssessmentRubric[first].title}) — ${untouched.length} parameter(s) untouched.',
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        );
+        return;
+      }
+    }
     setState(() => _saving = true);
     try {
       final sub = _buildSubmission(finalizing: true);
@@ -1960,12 +2429,10 @@ class _AssessScreenState extends State<AssessScreen>
         _ticker?.cancel();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            backgroundColor: GlassPalette.bgIndigo,
             content: Text(
               syncedLive
                   ? 'Successful: Submitted ${sub.matchedTeacherName} (${sub.formattedDuration})'
                   : 'Successful: Queued ${sub.matchedTeacherName} offline (${sub.formattedDuration}). Auto-uploads when online.',
-              style: const TextStyle(color: Colors.white),
             ),
           ),
         );
@@ -1982,7 +2449,9 @@ class _AssessScreenState extends State<AssessScreen>
           _photoAttachments = [];
           _stagedExceptions = [];
           _isAbsent = false;
-          _expandedParam = 0;
+          _expandedParam = -1;
+          _touchedParams.clear();
+          _showUntouchedErrors = false;
         });
         widget.onSubmitted();
       }
@@ -2024,6 +2493,7 @@ class _DbPickerTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final hasValue = value != null && value!.trim().isNotEmpty;
+    final accentInk = GlassPalette.accentInk(context, accent);
     return InkWell(
       borderRadius: BorderRadius.circular(16),
       onTap: onTap,
@@ -2031,18 +2501,18 @@ class _DbPickerTile extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(16),
-          color: Colors.white.withValues(alpha: hasValue ? 0.11 : 0.06),
+          color: GlassPalette.subtleTileBg(context),
           border: Border.all(
             color: hasValue
-                ? accent.withValues(alpha: 0.5)
-                : Colors.white.withValues(alpha: 0.16),
+                ? accentInk.withValues(alpha: 0.5)
+                : GlassPalette.subtleTileBorder(context),
           ),
         ),
         child: Row(
           children: [
             Icon(
               icon,
-              color: hasValue ? accent : GlassPalette.textMuted,
+              color: hasValue ? accentInk : GlassPalette.inkMuted(context),
               size: 20,
             ),
             const SizedBox(width: 12),
@@ -2055,7 +2525,9 @@ class _DbPickerTile extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 13.5,
                       fontWeight: hasValue ? FontWeight.w800 : FontWeight.w600,
-                      color: hasValue ? Colors.white : GlassPalette.textMuted,
+                      color: hasValue
+                          ? GlassPalette.inkPrimary(context)
+                          : GlassPalette.inkMuted(context),
                     ),
                   ),
                   if (subtitle.isNotEmpty) ...[
@@ -2064,9 +2536,9 @@ class _DbPickerTile extends StatelessWidget {
                       subtitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 11,
-                        color: GlassPalette.textMuted,
+                        color: GlassPalette.inkMuted(context),
                       ),
                     ),
                   ],
@@ -2075,7 +2547,7 @@ class _DbPickerTile extends StatelessWidget {
             ),
             Icon(
               Icons.keyboard_arrow_down_rounded,
-              color: hasValue ? accent : GlassPalette.textMuted,
+              color: hasValue ? accentInk : GlassPalette.inkMuted(context),
             ),
           ],
         ),

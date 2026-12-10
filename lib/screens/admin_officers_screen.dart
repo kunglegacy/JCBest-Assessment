@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../utils/duration_formatter.dart';
 import '../models/assessment_models.dart';
 import '../models/phase2_models.dart';
 import '../services/date_guardrail.dart';
@@ -133,10 +134,10 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                 children: [
                   Text(
                     'Officers & Users (${users.length})',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 16.5,
                       fontWeight: FontWeight.w800,
-                      color: Colors.white,
+                      color: GlassPalette.inkPrimary(context),
                     ),
                   ),
                   ElevatedButton.icon(
@@ -239,10 +240,10 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
         const SizedBox(height: 12),
 
         if (users.isEmpty)
-          const GlassCard(
+          GlassCard(
             child: Text(
               'No users found.',
-              style: TextStyle(color: GlassPalette.textSecondary),
+              style: TextStyle(color: GlassPalette.inkSecondary(context)),
             ),
           )
         else
@@ -261,19 +262,19 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
             final classAvgSecs = act?.classAvgDurationSeconds ?? 0;
             final classAvgStr = (act?.classAssessments ?? 0) == 0 || classAvgSecs == 0
                 ? '—'
-                : '${classAvgSecs ~/ 60}m ${(classAvgSecs % 60).toString().padLeft(2, '0')}s';
+                : DurationFormatter.formatSeconds(classAvgSecs);
             final ctrlAvgSecs = act?.controlRoomAvgDurationSeconds ?? 0;
             final ctrlAvgStr = ctrlAvgSecs == 0
                 ? '—'
-                : '${ctrlAvgSecs ~/ 60}m ${(ctrlAvgSecs % 60).toString().padLeft(2, '0')}s';
+                : DurationFormatter.formatSeconds(ctrlAvgSecs);
 
             return GlassCard(
               margin: const EdgeInsets.only(bottom: 10),
-              tintColor: user.isSuspended ? GlassPalette.rose : Colors.white,
+              tintColor: user.isSuspended ? GlassPalette.rose : null,
               tintAlpha: user.isSuspended ? 0.10 : 0.08,
               borderColor: user.isSuspended
                   ? GlassPalette.rose.withValues(alpha: 0.35)
-                  : Colors.white.withValues(alpha: 0.18),
+                  : GlassPalette.subtleTileBorder(context),
               onTap: () => _openOfficerMonitorSheet(context, user),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -286,17 +287,17 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                           children: [
                             Text(
                               user.fullName,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 15,
                                 fontWeight: FontWeight.w800,
-                                color: Colors.white,
+                                color: GlassPalette.inkPrimary(context),
                               ),
                             ),
                             Text(
                               user.email,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 11.5,
-                                color: GlassPalette.textMuted,
+                                color: GlassPalette.inkMuted(context),
                               ),
                             ),
                           ],
@@ -320,6 +321,25 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                         color: user.isAdmin
                             ? GlassPalette.amber
                             : GlassPalette.cyan,
+                        fontSize: 10.5,
+                      ),
+                      if (user.isLeadership)
+                        const GlassPill(
+                          label: 'Leadership',
+                          icon: Icons.workspace_premium_rounded,
+                          color: GlassPalette.amber,
+                          selected: true,
+                          fontSize: 10.5,
+                        ),
+                      GlassPill(
+                        label: user.residencyLabel,
+                        icon: user.isResident
+                            ? Icons.home_work_rounded
+                            : Icons.directions_walk_rounded,
+                        color: user.isResident
+                            ? GlassPalette.indigo
+                            : GlassPalette.inkSecondary(context),
+                        selected: user.isResident,
                         fontSize: 10.5,
                       ),
                       if (!user.isAdmin) ...[
@@ -494,8 +514,8 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
             minChildSize: 0.5,
             builder: (_, scrollCtrl) => GlassCard(
               borderRadius: 28,
-              tintColor: GlassPalette.bgMid,
-              tintAlpha: 0.95,
+              tintColor: GlassPalette.surfaceDialog(ctx),
+              tintAlpha: 0.96,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -507,17 +527,20 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                           children: [
                             Text(
                               officer.fullName,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 16.5,
                                 fontWeight: FontWeight.w800,
-                                color: Colors.white,
+                                color: GlassPalette.inkPrimary(ctx),
                               ),
                             ),
                             Text(
                               'Completed $submittedCount/$allocatedCount (${sheetFilter.label})',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 12,
-                                color: GlassPalette.cyan,
+                                color: GlassPalette.accentInk(
+                                  ctx,
+                                  GlassPalette.cyan,
+                                ),
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
@@ -683,111 +706,120 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                                             crossAxisAlignment:
                                                 CrossAxisAlignment.start,
                                             children: [
-                                              Text(
-                                                item.staff?.name ??
-                                                    'Code ${item.code}',
-                                                style: const TextStyle(
-                                                  fontSize: 13.5,
-                                                  fontWeight: FontWeight.w700,
-                                                  color: Colors.white,
-                                                ),
-                                              ),
-                                              Text(
-                                                '${item.staff?.effectiveDepartment() ?? item.slot.category.label} • Wk ${item.slot.weekNumber} ${item.slot.dayOfWeek}',
-                                                style: const TextStyle(
-                                                  fontSize: 11,
-                                                  color: GlassPalette.textMuted,
-                                                ),
-                                              ),
-                                            ],
+                                        Text(
+                                          item.staff?.name ??
+                                              'Code ${item.code}',
+                                          style: TextStyle(
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: GlassPalette.inkPrimary(ctx),
                                           ),
                                         ),
-                                        const GlassPill(
-                                          label: 'Pending',
-                                          color: GlassPalette.rose,
-                                          selected: true,
-                                          fontSize: 10.5,
+                                        Text(
+                                          '${item.staff?.effectiveDepartment() ?? item.slot.category.label} • Wk ${item.slot.weekNumber} ${item.slot.dayOfWeek}',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: GlassPalette.inkMuted(ctx),
+                                          ),
                                         ),
                                       ],
                                     ),
-                                  );
-                                },
-                              ))
-                        : (officerSubs.isEmpty
-                        ? Center(
-                            child: Text(
-                              'No submitted assessments for ${sheetFilter.label}.',
-                              style: const TextStyle(color: GlassPalette.textMuted),
-                            ),
-                          )
-                        : ListView.builder(
-                            controller: scrollCtrl,
-                            itemCount: officerSubs.length,
-                            itemBuilder: (_, idx) {
-                              final sub = officerSubs[idx];
-                              final total = ScoringEngine.projectSingleSubmission(
-                                submission: sub,
-                                config: store.config,
-                              ).fold<double>(0.0, (a, b) => a + b);
+                                  ),
+                                  const GlassPill(
+                                    label: 'Pending',
+                                    color: GlassPalette.rose,
+                                    selected: true,
+                                    fontSize: 10.5,
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ))
+                  : (officerSubs.isEmpty
+                  ? Center(
+                      child: Text(
+                        'No submitted assessments for ${sheetFilter.label}.',
+                        style: TextStyle(color: GlassPalette.inkMuted(ctx)),
+                      ),
+                    )
+                  : ListView.builder(
+                      controller: scrollCtrl,
+                      itemCount: officerSubs.length,
+                      itemBuilder: (_, idx) {
+                        final sub = officerSubs[idx];
+                        final total = ScoringEngine.projectSingleSubmission(
+                          submission: sub,
+                          config: store.config,
+                        ).fold<double>(0.0, (a, b) => a + b);
 
-                              final comp = sub.durationCompliance;
-                              final durColor = comp == DurationCompliance.onTarget
-                                  ? GlassPalette.emerald
-                                  : (comp == DurationCompliance.unrecorded
-                                      ? GlassPalette.textMuted
-                                      : GlassPalette.rose);
+                        final comp = sub.durationCompliance;
+                        final durColor = comp == DurationCompliance.onTarget
+                            ? GlassPalette.accentInk(
+                                ctx,
+                                GlassPalette.emerald,
+                              )
+                            : (comp == DurationCompliance.unrecorded
+                                ? GlassPalette.inkMuted(ctx)
+                                : GlassPalette.accentInk(
+                                    ctx,
+                                    GlassPalette.rose,
+                                  ));
 
-                              return GlassCard(
-                                margin: const EdgeInsets.only(bottom: 8),
+                        return GlassCard(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          onTap: () => _openTenParameterSheet(ctx, sub),
+                          child: Row(
+                            children: [
+                              Container(
                                 padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 10,
+                                  horizontal: 8,
+                                  vertical: 4,
                                 ),
-                                onTap: () => _openTenParameterSheet(ctx, sub),
-                                child: Row(
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(8),
+                                  color: GlassPalette.cyan
+                                      .withValues(alpha: 0.16),
+                                ),
+                                child: Text(
+                                  sub.teacherCode.isNotEmpty
+                                      ? sub.teacherCode
+                                      : '—',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                    color: GlassPalette.accentInk(
+                                      ctx,
+                                      GlassPalette.cyan,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.start,
                                   children: [
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 4,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        borderRadius: BorderRadius.circular(8),
-                                        color: GlassPalette.cyan
-                                            .withValues(alpha: 0.16),
-                                      ),
-                                      child: Text(
-                                        sub.teacherCode.isNotEmpty
-                                            ? sub.teacherCode
-                                            : '—',
-                                        style: const TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w800,
-                                          color: GlassPalette.cyan,
-                                        ),
+                                    Text(
+                                      sub.matchedTeacherName,
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: GlassPalette.inkPrimary(ctx),
                                       ),
                                     ),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            sub.matchedTeacherName,
-                                            style: const TextStyle(
-                                              fontSize: 13.5,
-                                              fontWeight: FontWeight.w700,
-                                              color: Colors.white,
-                                            ),
-                                          ),
-                                          Text(
-                                            '${sub.classRoom} • ${sub.subject} • Wk ${sub.weekNumber} ${sub.dayOfWeek}',
-                                            style: const TextStyle(
-                                              fontSize: 11,
-                                              color: GlassPalette.textMuted,
-                                            ),
-                                          ),
+                                    Text(
+                                      '${sub.classRoom} • ${sub.subject} • Wk ${sub.weekNumber} ${sub.dayOfWeek}',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: GlassPalette.inkMuted(ctx),
+                                      ),
+                                    ),
                                           const SizedBox(height: 3),
                                           Row(
                                             children: [
@@ -863,8 +895,8 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
         minChildSize: 0.45,
         builder: (_, scrollCtrl) => GlassCard(
           borderRadius: 28,
-          tintColor: GlassPalette.bgMid,
-          tintAlpha: 0.95,
+          tintColor: GlassPalette.surfaceDialog(ctx),
+          tintAlpha: 0.96,
           child: ListView(
             controller: scrollCtrl,
             children: [
@@ -877,17 +909,17 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                       children: [
                         Text(
                           '${sub.matchedTeacherName} (${sub.teacherCode})',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.w800,
-                            color: Colors.white,
+                            color: GlassPalette.inkPrimary(ctx),
                           ),
                         ),
                         Text(
                           '${sub.classRoom} • ${sub.subject} • ${sub.formattedDuration}',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 12,
-                            color: GlassPalette.textSecondary,
+                            color: GlassPalette.inkSecondary(ctx),
                           ),
                         ),
                       ],
@@ -905,12 +937,12 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                 ],
               ),
               const SizedBox(height: 14),
-              const Text(
+              Text(
                 '10 Parameter Scores',
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w800,
-                  color: Colors.white,
+                  color: GlassPalette.inkPrimary(ctx),
                 ),
               ),
               const SizedBox(height: 8),
@@ -922,7 +954,10 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                   raw,
                   param.subParameters.length,
                 );
-                final color = GlassPalette.colorForBand(band);
+                final color = GlassPalette.accentInk(
+                  ctx,
+                  GlassPalette.colorForBand(band),
+                );
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: Row(
@@ -931,8 +966,8 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                         width: 24,
                         child: Text(
                           '${param.number}.',
-                          style: const TextStyle(
-                            color: GlassPalette.textMuted,
+                          style: TextStyle(
+                            color: GlassPalette.inkMuted(ctx),
                             fontSize: 12,
                           ),
                         ),
@@ -940,8 +975,8 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                       Expanded(
                         child: Text(
                           param.title,
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
+                            color: GlassPalette.inkPrimary(ctx),
                             fontSize: 12.5,
                             fontWeight: FontWeight.w600,
                           ),
@@ -963,20 +998,20 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
               }),
               if (sub.notes.isNotEmpty) ...[
                 const SizedBox(height: 10),
-                const Text(
+                Text(
                   'Notes',
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w700,
-                    color: Colors.white,
+                    color: GlassPalette.inkPrimary(ctx),
                   ),
                 ),
                 const SizedBox(height: 4),
                 Text(
                   sub.notes,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 12,
-                    color: GlassPalette.textSecondary,
+                    color: GlassPalette.inkSecondary(ctx),
                   ),
                 ),
               ],
@@ -992,16 +1027,21 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
     final emailCtrl = TextEditingController();
     final passCtrl = TextEditingController();
     var role = UserRole.directorate;
+    var isResident = false;
+    var isLeadership = false;
     String? errorMsg;
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) => AlertDialog(
-          backgroundColor: GlassPalette.bgMid,
-          title: const Text(
+          backgroundColor: GlassPalette.surfaceDialog(ctx),
+          title: Text(
             'Add Officer / User',
-            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+            style: TextStyle(
+              color: GlassPalette.inkPrimary(ctx),
+              fontWeight: FontWeight.w800,
+            ),
           ),
           content: SingleChildScrollView(
             child: SizedBox(
@@ -1031,8 +1071,8 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                   const SizedBox(height: 12),
                   DropdownButtonFormField<UserRole>(
                     initialValue: role,
-                    dropdownColor: GlassPalette.bgMid,
-                    style: const TextStyle(color: Colors.white),
+                    dropdownColor: GlassPalette.surfaceDialog(ctx),
+                    style: TextStyle(color: GlassPalette.inkPrimary(ctx)),
                     decoration: const InputDecoration(labelText: 'Role'),
                     items: const [
                       DropdownMenuItem(
@@ -1046,6 +1086,50 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                     ],
                     onChanged: (v) {
                       if (v != null) setDlgState(() => role = v);
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<bool>(
+                    initialValue: isResident,
+                    dropdownColor: GlassPalette.surfaceDialog(ctx),
+                    style: TextStyle(color: GlassPalette.inkPrimary(ctx)),
+                    decoration: const InputDecoration(
+                      labelText: 'Residency',
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: false,
+                        child: Text('Off School'),
+                      ),
+                      DropdownMenuItem(
+                        value: true,
+                        child: Text('On School'),
+                      ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDlgState(() => isResident = v);
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<bool>(
+                    initialValue: isLeadership,
+                    dropdownColor: GlassPalette.surfaceDialog(ctx),
+                    style: TextStyle(color: GlassPalette.inkPrimary(ctx)),
+                    decoration: const InputDecoration(
+                      labelText: 'Leadership',
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: false,
+                        child: Text('No'),
+                      ),
+                      DropdownMenuItem(
+                        value: true,
+                        child: Text('Yes'),
+                      ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDlgState(() => isLeadership = v);
                     },
                   ),
                   if (errorMsg != null) ...[
@@ -1105,6 +1189,8 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                           password: pass,
                           role: role,
                           dutyMode: DutyMode.classAssessment,
+                          isResident: isResident,
+                          isLeadership: isLeadership,
                         );
                         if (ctx.mounted) Navigator.of(ctx).pop();
                         if (context.mounted) {
@@ -1134,6 +1220,8 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
   ) async {
     final nameCtrl = TextEditingController(text: user.fullName);
     var role = user.role;
+    var isResident = user.isResident;
+    var isLeadership = user.isLeadership;
     var status = user.status;
     var saving = false;
 
@@ -1141,10 +1229,13 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) => AlertDialog(
-          backgroundColor: GlassPalette.bgMid,
-          title: const Text(
+          backgroundColor: GlassPalette.surfaceDialog(ctx),
+          title: Text(
             'Edit User',
-            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+            style: TextStyle(
+              color: GlassPalette.inkPrimary(ctx),
+              fontWeight: FontWeight.w800,
+            ),
           ),
           content: SingleChildScrollView(
             child: SizedBox(
@@ -1163,8 +1254,8 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                       initialValue: role == UserRole.superAdmin
                           ? UserRole.admin
                           : role,
-                      dropdownColor: GlassPalette.bgMid,
-                      style: const TextStyle(color: Colors.white),
+                      dropdownColor: GlassPalette.surfaceDialog(ctx),
+                      style: TextStyle(color: GlassPalette.inkPrimary(ctx)),
                       decoration: const InputDecoration(labelText: 'Role'),
                       items: const [
                         DropdownMenuItem(
@@ -1183,9 +1274,12 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                     const SizedBox(height: 6),
                     SwitchListTile.adaptive(
                       contentPadding: EdgeInsets.zero,
-                      title: const Text(
+                      title: Text(
                         'Active Status',
-                        style: TextStyle(color: Colors.white, fontSize: 13.5),
+                        style: TextStyle(
+                          color: GlassPalette.inkPrimary(ctx),
+                          fontSize: 13.5,
+                        ),
                       ),
                       value: status == AccountStatus.active,
                       onChanged: (v) => setDlgState(() {
@@ -1194,6 +1288,50 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                       }),
                     ),
                   ],
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<bool>(
+                    initialValue: isResident,
+                    dropdownColor: GlassPalette.surfaceDialog(ctx),
+                    style: TextStyle(color: GlassPalette.inkPrimary(ctx)),
+                    decoration: const InputDecoration(
+                      labelText: 'Residency',
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: false,
+                        child: Text('Off School'),
+                      ),
+                      DropdownMenuItem(
+                        value: true,
+                        child: Text('On School'),
+                      ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDlgState(() => isResident = v);
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<bool>(
+                    initialValue: isLeadership,
+                    dropdownColor: GlassPalette.surfaceDialog(ctx),
+                    style: TextStyle(color: GlassPalette.inkPrimary(ctx)),
+                    decoration: const InputDecoration(
+                      labelText: 'Leadership',
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: false,
+                        child: Text('No'),
+                      ),
+                      DropdownMenuItem(
+                        value: true,
+                        child: Text('Yes'),
+                      ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDlgState(() => isLeadership = v);
+                    },
+                  ),
                   const SizedBox(height: 10),
                   SizedBox(
                     width: double.infinity,
@@ -1251,6 +1389,63 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                       ),
                     ),
                   ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: GlassPalette.cyan,
+                        side: BorderSide(
+                          color: GlassPalette.cyan.withValues(alpha: 0.55),
+                        ),
+                      ),
+                      onPressed: saving
+                          ? null
+                          : () async {
+                              final ok = await showGlassConfirmDialog(
+                                ctx,
+                                title: 'Reset Secret Question?',
+                                message:
+                                    'Clear ${user.fullName}\'s secret question? They will be asked to set a new one on next login.',
+                                confirmLabel: 'Reset Question',
+                                confirmColor: GlassPalette.cyan,
+                                icon: Icons.help_outline_rounded,
+                              );
+                              if (!ok || !ctx.mounted) return;
+                              setDlgState(() => saving = true);
+                              try {
+                                await widget.store
+                                    .resetUserSecretQuestion(user);
+                                if (ctx.mounted) {
+                                  setDlgState(() => saving = false);
+                                }
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        'Successful: Secret question reset for ${user.fullName}.',
+                                      ),
+                                    ),
+                                  );
+                                }
+                              } catch (e) {
+                                if (ctx.mounted) {
+                                  setDlgState(() => saving = false);
+                                }
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text('Failed: $e')),
+                                  );
+                                }
+                              }
+                            },
+                      icon: const Icon(Icons.help_outline_rounded, size: 18),
+                      label: const Text(
+                        'Reset Secret Question',
+                        style: TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -1288,6 +1483,8 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                           dutyMode: user.dutyMode,
                           status: status,
                           phone: '',
+                          isResident: isResident,
+                          isLeadership: isLeadership,
                         );
                         if (ctx.mounted) Navigator.of(ctx).pop();
                         if (context.mounted) {
@@ -1355,14 +1552,17 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: GlassPalette.bgMid,
-        title: const Text(
+        backgroundColor: GlassPalette.surfaceDialog(ctx),
+        title: Text(
           'Delete Directorate Member?',
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+          style: TextStyle(
+            color: GlassPalette.inkPrimary(ctx),
+            fontWeight: FontWeight.w800,
+          ),
         ),
         content: Text(
           'Are you sure you want to permanently remove ${user.fullName} from Auth and all school access?',
-          style: const TextStyle(color: GlassPalette.textSecondary),
+          style: TextStyle(color: GlassPalette.inkSecondary(ctx)),
         ),
         actions: [
           TextButton(

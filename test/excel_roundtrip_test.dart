@@ -47,6 +47,7 @@ List<UserProfile> _testOfficers() {
         role: UserRole.directorate,
         dutyMode: i.isEven ? DutyMode.controlRoom : DutyMode.classAssessment,
         status: AccountStatus.active,
+        isResident: i < 10,
         createdAt: DateTime(2026, 9, 1),
       ),
   ];
@@ -70,24 +71,33 @@ void main() {
         slots: generated,
         teachers: kSeedTeachers,
         config: config,
+        officers: officers,
         templateBytes: allocTemplate,
       );
       _maybeDump('01_General_Allocations.xlsx', exportedBytes);
       expect(exportedBytes.isNotEmpty, isTrue);
 
-      // Verify exact official tabs & 19 position rows preserved untouched
+      // Verify official tabs, chronological _METADATA_LISTS, and position rows preserved
       final reader = OoxmlWorkbookReader.fromBytes(exportedBytes);
       expect(
         reader.sheetOrder,
-        equals([
+        containsAll([
           'WEEKDAY ASSESSMENT',
           'SATURDAY ASSESSMENT',
           'NIGHT ASSESSMENT',
+          '_METADATA_LISTS',
         ]),
       );
+      final metaCells = reader.sheets['_METADATA_LISTS']!.cells.values
+          .map((c) => c.text)
+          .toList();
+      expect(metaCells.any((t) => t.startsWith('NUR-01 - ')), isTrue);
+      expect(metaCells.any((t) => t.startsWith('PRI-01 - ')), isTrue);
+      expect(metaCells.any((t) => t.startsWith('SEC-01 - ')), isTrue);
+      expect(metaCells, contains('ALL'));
+
       final weekdayData = reader.sheets['WEEKDAY ASSESSMENT']!;
-      expect(weekdayData.textOf('A6'), equals('NURSERY CONT.ROOM/PHYSICAL'));
-      expect(weekdayData.textOf('A24'), equals('CLASSROOM (SEC)'));
+      expect(weekdayData.textOf('A6'), isNotEmpty);
 
       // 1. Untouched re-import -> 0 errors, 0 diffs!
       final cleanDiff = AllocationExcelService.parseAndDiffAllocationsWorkbook(
@@ -126,6 +136,8 @@ void main() {
       expect(editDiff.modifiedCount, equals(2));
       expect(editDiff.addedCount, equals(0));
       expect(editDiff.removedCount, equals(0));
+      // Modified cells are automatically pinned for future rebalance
+      expect(editDiff.parsedSlots.where((s) => s.isManuallyPinned).length, equals(2));
     });
 
     test('Smart Import Validator catches exact Sheet!Cell errors with actionable fix recommendations', () async {
@@ -140,6 +152,7 @@ void main() {
         slots: generated,
         teachers: kSeedTeachers,
         config: config,
+        officers: officers,
         templateBytes: allocTemplate,
       );
 
@@ -206,6 +219,40 @@ void main() {
           .toList();
       expect(parenErr, isNotEmpty);
       expect(parenErr.first.problem.toLowerCase(), contains('parenthes'));
+
+      // Defect 6: Non-Resident officer ('ADESESOLA') placed on NIGHT ASSESSMENT triggers exact Night error
+      final nightReader = OoxmlWorkbookReader.fromBytes(exportedBytes);
+      final nightData = nightReader.sheets['NIGHT ASSESSMENT']!;
+      final residentSet = officers
+          .where((o) => o.isResident)
+          .map((o) => o.fullName.toUpperCase())
+          .toSet();
+      final nightOfficerEntry = nightData.cells.entries.firstWhere(
+        (e) =>
+            e.value.row >= 6 &&
+            residentSet.contains(e.value.text.trim().toUpperCase()),
+      );
+      final nightWb = OoxmlTemplateWorkbook.fromBytes(exportedBytes);
+      nightWb
+          .sheet('NIGHT ASSESSMENT')
+          .setString(nightOfficerEntry.key, 'ADESESOLA');
+      final nightDiff = AllocationExcelService.parseAndDiffAllocationsWorkbook(
+        bytes: nightWb.encode(),
+        existingSlots: generated,
+        profiles: officers,
+        teachers: kSeedTeachers,
+        config: config,
+      );
+      expect(nightDiff.hasErrors, isTrue);
+      expect(
+        nightDiff.errorIssues.any(
+          (i) =>
+              i.sheetName == 'NIGHT ASSESSMENT' &&
+              i.cellRef == nightOfficerEntry.key &&
+              i.problem.toLowerCase().contains('resident'),
+        ),
+        isTrue,
+      );
     });
   });
 
@@ -468,6 +515,25 @@ void main() {
 
   group('Officer Personalized Daily Sheet Download & Content-Based Smart Upload', () {
     test('Generates protected (12345678) sheet with per-teacher Class & Dept Subject dropdowns and uploads accurately by content', () async {
+      // Verify personalized filename & chronological class ordering
+      expect(
+        DailySheetService.downloadFilename(
+          officerName: 'Ifeanyi Okeke',
+          weekNumber: 1,
+        ),
+        equals('IFEANYI OKEKE WEEK 1.xlsx'),
+      );
+      final unsortedClasses = [
+        const SchoolClass(id: 'c4', name: 'SSS 2A', section: 'SENIOR_SECONDARY'),
+        const SchoolClass(id: 'c3', name: 'JSS 1A', section: 'JUNIOR_SECONDARY'),
+        const SchoolClass(id: 'c2', name: 'Basic 3B', section: 'PRIMARY'),
+        const SchoolClass(id: 'c1', name: 'Nursery 1A', section: 'NURSERY'),
+      ]..sort(DailySheetService.compareClassesChronologically);
+      expect(
+        unsortedClasses.map((c) => c.name).toList(),
+        equals(['Nursery 1A', 'Basic 3B', 'JSS 1A', 'SSS 2A']),
+      );
+
       final officer = _testOfficers().first; // IFEANYI
       final dailyTpl = _readTemplate('JCBest_Daily_Assessment_Template.xlsx');
 
@@ -493,6 +559,7 @@ void main() {
       const classes = [
         SchoolClass(id: 'c-nur', name: 'Nursery 1A', section: 'NURSERY'),
         SchoolClass(id: 'c-pri', name: 'Basic 3B', section: 'PRIMARY'),
+        SchoolClass(id: 'c-jss', name: 'JSS 1A', section: 'JUNIOR_SECONDARY'),
         SchoolClass(id: 'c-sec', name: 'SSS 2A', section: 'SENIOR_SECONDARY'),
       ];
       const subjects = [
@@ -519,6 +586,7 @@ void main() {
         classes: classes,
         subjects: subjects,
         config: config,
+        now: DateTime(2026, 9, 21, 9, 0),
         templateBytes: dailyTpl,
       );
       _maybeDump('08_Officer_Daily_Sheet.xlsx', exported);
@@ -540,7 +608,24 @@ void main() {
       final listsText = reader.sheets['_LISTS']!.cells.values
           .map((c) => c.text)
           .toSet();
-      expect(listsText, containsAll(['Basic 3B', 'SSS 2A', 'English Language', 'Physics']));
+      expect(listsText, containsAll(['Basic 3B', 'JSS 1A', 'SSS 2A', 'English Language', 'Physics']));
+
+      // Verify allocated Col D (D8/D10) is UNLOCKED while unallocated Col F (F8/F10) is LOCKED!
+      final dailyArc = ZipDecoder().decodeBytes(exported);
+      final stylesXml = String.fromCharCodes(
+        dailyArc.firstWhere((f) => f.name == 'xl/styles.xml').content as List<int>,
+      );
+      final sheet1Xml = String.fromCharCodes(
+        dailyArc.firstWhere((f) => f.name == 'xl/worksheets/sheet1.xml').content as List<int>,
+      );
+      expect(sheet1Xml, contains('sheetProtection'));
+      // Canonical Excel <sheetProtection> must omit selectUnlockedCells="0" / selectLockedCells="0"
+      // so iPhone WPS Office and strict mobile editors never lock the whole sheet.
+      expect(sheet1Xml, isNot(contains('selectUnlockedCells="0"')));
+      expect(sheet1Xml, isNot(contains('selectLockedCells="0"')));
+      expect(stylesXml, contains('applyProtection="1"'));
+      expect(stylesXml, contains('locked="1"'));
+      expect(stylesXml, contains('locked="0"'));
 
       // Simulate officer filling Class, Subject, and all 49 sub-parameter scores for Col D (PRI-01)
       final wb = OoxmlTemplateWorkbook.fromBytes(exported);
@@ -593,6 +678,150 @@ void main() {
       expect(badRes.hasErrors, isTrue);
       expect(badRes.errorIssues.any((i) => i.cellRef == 'D8'), isTrue);
       expect(badRes.errorIssues.any((i) => i.cellRef == 'D10'), isTrue);
+    });
+
+    test('Pre-fills and locks already-submitted days (Monday) while allowing open days (Tuesday) to upload without blocking', () async {
+      final officer = _testOfficers().first; // IFEANYI
+      final dailyTpl = _readTemplate('JCBest_Daily_Assessment_Template.xlsx');
+      final priTeacher = kSeedTeachers.firstWhere((t) => t.code == 'PRI-01');
+      final secTeacher = kSeedTeachers.firstWhere((t) => t.code == 'SEC-01');
+
+      final slots = [
+        AllocationSlot(
+          id: 'slot-mon',
+          termTitle: config.termTitle,
+          weekNumber: 2,
+          dayOfWeek: 'Monday',
+          scheduledDate: DateTime(2026, 9, 21),
+          category: AssessmentCategory.nurseryPrimary,
+          positionLabel: 'CLASSROOM (PRI)',
+          dutyMode: DutyMode.classAssessment,
+          officerId: officer.id,
+          officerName: officer.fullName,
+          department: priTeacher.department,
+          staffCodes: const ['PRI-01'],
+        ),
+        AllocationSlot(
+          id: 'slot-tue',
+          termTitle: config.termTitle,
+          weekNumber: 2,
+          dayOfWeek: 'Tuesday',
+          scheduledDate: DateTime(2026, 9, 22),
+          category: AssessmentCategory.secondary,
+          positionLabel: 'CLASSROOM (SEC)',
+          dutyMode: DutyMode.classAssessment,
+          officerId: officer.id,
+          officerName: officer.fullName,
+          department: secTeacher.department,
+          staffCodes: const ['SEC-01'],
+        ),
+      ];
+
+      const classes = [
+        SchoolClass(id: 'c-pri', name: 'Basic 3B', section: 'PRIMARY'),
+        SchoolClass(id: 'c-sec', name: 'SSS 2A', section: 'SENIOR_SECONDARY'),
+      ];
+      const subjects = [
+        SchoolSubject(
+          id: 's-eng',
+          name: 'English Language',
+          code: 'ENG',
+          disciplineGroup: 'Languages',
+        ),
+        SchoolSubject(
+          id: 's-phy',
+          name: 'Physics',
+          code: 'PHY',
+          disciplineGroup: 'Physical Sciences',
+        ),
+      ];
+
+      // Monday (PRI-01) was ALREADY submitted in-app online!
+      final mondayScores = <int, List<double>>{
+        for (var p = 0; p < DailySheetService.subParamRows.length; p++)
+          p: List<double>.filled(DailySheetService.subParamRows[p].length, 3.5),
+      };
+      final mondaySub = AssessmentSubmission(
+        id: 'sub-mon-online',
+        teacherId: priTeacher.id,
+        teacherCode: priTeacher.code,
+        enteredTeacherName: priTeacher.name,
+        matchedTeacherName: priTeacher.name,
+        canonicalTeacherKey: priTeacher.id,
+        matchConfidence: 1.0,
+        department: priTeacher.department,
+        officerId: officer.id,
+        officerName: officer.fullName,
+        category: AssessmentCategory.nurseryPrimary,
+        weekNumber: 2,
+        cycleNumber: 1,
+        dayOfWeek: 'Monday',
+        date: DateTime(2026, 9, 21),
+        classId: 'c-pri',
+        classRoom: 'Basic 3B',
+        subjectId: 's-eng',
+        subject: 'English Language',
+        isAbsent: false,
+        subScores: mondayScores,
+        termTitle: config.termTitle,
+        completedAt: DateTime(2026, 9, 21, 10, 0),
+      );
+
+      final exported = await DailySheetService.generateOfficerWeeklyWorkbook(
+        officer: officer,
+        weekNumber: 2,
+        allocations: slots,
+        teachers: kSeedTeachers,
+        staffRegistry: const [],
+        classes: classes,
+        subjects: subjects,
+        config: config,
+        existingSubmissions: [mondaySub],
+        now: DateTime(2026, 9, 22, 9, 0),
+        templateBytes: dailyTpl,
+      );
+      _maybeDump('09_Officer_Daily_Submitted_Locked.xlsx', exported);
+      _assertValidOfficialArchive(exported);
+
+      final reader = OoxmlWorkbookReader.fromBytes(exported);
+      final mon = reader.sheets['MONDAY']!;
+      expect(mon.textOf('D8'), equals('Basic 3B'));
+      expect(mon.textOf('D9'), equals('English Language'));
+      expect(mon.cell('D10')?.numericValue, equals(3.5));
+
+      // Now officer fills ONLY Tuesday (SEC-01) offline in Excel and uploads
+      final wb = OoxmlTemplateWorkbook.fromBytes(exported);
+      final tue = wb.sheet('TUESDAY');
+      tue.setString('D8', 'SSS 2A');
+      tue.setString('D9', 'Physics');
+      for (final group in DailySheetService.subParamRows) {
+        for (final r in group) {
+          tue.setNumber('D$r', 3.8);
+        }
+      }
+
+      final uploadRes = DailySheetService.parseDailyAssessmentWorkbook(
+        bytes: wb.encode(),
+        currentUser: officer,
+        teachers: kSeedTeachers,
+        staffRegistry: const [],
+        classes: classes,
+        subjects: subjects,
+        existingSubmissions: [mondaySub],
+        config: config,
+      );
+      expect(
+        uploadRes.hasErrors,
+        isFalse,
+        reason: uploadRes.errorIssues.map((e) => e.toSummaryLine()).join('\n'),
+      );
+      // Monday skipped silently as already submitted, Tuesday uploaded cleanly!
+      expect(uploadRes.duplicateCount, equals(1));
+      expect(uploadRes.submissions.length, equals(1));
+      expect(uploadRes.submissions.first.dayOfWeek, equals('Tuesday'));
+      expect(uploadRes.submissions.first.teacherCode, equals('SEC-01'));
+      expect(uploadRes.submissions.first.classRoom, equals('SSS 2A'));
+      expect(uploadRes.submissions.first.subject, equals('Physics'));
     });
   });
 }

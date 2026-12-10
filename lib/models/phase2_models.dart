@@ -195,6 +195,8 @@ class UserProfile {
     this.secretQuestion = '',
     this.secretAnswer = '',
     this.isOwner = false,
+    this.isResident = false,
+    this.isLeadership = false,
   });
 
   /// Supabase Auth `user_id` (`auth.users.id`).
@@ -210,6 +212,18 @@ class UserProfile {
   final String secretQuestion;
   final String secretAnswer;
   final bool isOwner;
+
+  /// `true` = On School (resident, eligible for Night Assessment).
+  /// `false` = Off School (non-resident, prioritized for Saturday, never Night).
+  final bool isResident;
+
+  /// `true` = Directorate Leadership (strictly excluded from Weekday, Saturday,
+  /// Night allocations, officer effort ledgers, and Excel officer dropdowns).
+  final bool isLeadership;
+
+  String get residencyLabel => isResident ? 'On School' : 'Off School';
+  String get leadershipLabel => isLeadership ? 'Yes' : 'No';
+  bool get isEligibleForAllocation => isActive && !isLeadership;
 
   bool get hasSecretQuestion =>
       secretQuestion.trim().isNotEmpty && secretAnswer.trim().isNotEmpty;
@@ -232,6 +246,8 @@ class UserProfile {
     String? secretQuestion,
     String? secretAnswer,
     bool? isOwner,
+    bool? isResident,
+    bool? isLeadership,
   }) {
     return UserProfile(
       id: id ?? this.id,
@@ -246,6 +262,8 @@ class UserProfile {
       secretQuestion: secretQuestion ?? this.secretQuestion,
       secretAnswer: secretAnswer ?? this.secretAnswer,
       isOwner: isOwner ?? this.isOwner,
+      isResident: isResident ?? this.isResident,
+      isLeadership: isLeadership ?? this.isLeadership,
     );
   }
 
@@ -261,10 +279,24 @@ class UserProfile {
         'secret_question': secretQuestion,
         'secret_answer': secretAnswer,
         'is_owner': isOwner,
+        'is_resident': isResident,
+        'is_leadership': isLeadership,
         'created_at': createdAt.toIso8601String(),
       };
 
   factory UserProfile.fromJson(Map<String, dynamic> json) {
+    final resRaw = json['is_resident'] ?? json['isResident'] ?? json['residency'];
+    final parsedResident = switch (resRaw) {
+      bool b => b,
+      String s => s.trim().toLowerCase().contains('on'),
+      _ => false,
+    };
+    final leadRaw = json['is_leadership'] ?? json['isLeadership'];
+    final parsedLeadership = switch (leadRaw) {
+      bool b => b,
+      String s => s.trim().toLowerCase() == 'true' || s.trim().toLowerCase() == 'yes',
+      _ => false,
+    };
     return UserProfile(
       id: (json['user_id'] as String?) ?? (json['id'] as String?) ?? '',
       email: (json['email'] as String?) ?? '',
@@ -281,6 +313,8 @@ class UserProfile {
       secretQuestion: (json['secret_question'] as String?) ?? '',
       secretAnswer: (json['secret_answer'] as String?) ?? '',
       isOwner: (json['is_owner'] as bool?) ?? false,
+      isResident: parsedResident,
+      isLeadership: parsedLeadership,
       createdAt: json['created_at'] != null
           ? DateTime.tryParse(json['created_at'] as String) ?? DateTime.now()
           : DateTime.now(),
@@ -395,6 +429,80 @@ extension TeacherLeadershipRoleX on TeacherLeadershipRole {
   }
 }
 
+/// Explicit School Level for every teacher in `public.staff`, powering
+/// section-accurate allocation bucketing & Class dropdown filtering.
+enum TeacherSchoolLevel {
+  nurseryKg,
+  juniorPrimary,
+  seniorPrimary,
+  juniorSecondary,
+  seniorSecondary,
+}
+
+extension TeacherSchoolLevelX on TeacherSchoolLevel {
+  String get dbValue {
+    switch (this) {
+      case TeacherSchoolLevel.nurseryKg:
+        return 'NURSERY_KG';
+      case TeacherSchoolLevel.juniorPrimary:
+        return 'JUNIOR_PRIMARY';
+      case TeacherSchoolLevel.seniorPrimary:
+        return 'SENIOR_PRIMARY';
+      case TeacherSchoolLevel.juniorSecondary:
+        return 'JUNIOR_SECONDARY';
+      case TeacherSchoolLevel.seniorSecondary:
+        return 'SENIOR_SECONDARY';
+    }
+  }
+
+  String get label {
+    switch (this) {
+      case TeacherSchoolLevel.nurseryKg:
+        return 'NURSERY/KG';
+      case TeacherSchoolLevel.juniorPrimary:
+        return 'JUNIOR PRIMARY';
+      case TeacherSchoolLevel.seniorPrimary:
+        return 'SENIOR PRIMARY';
+      case TeacherSchoolLevel.juniorSecondary:
+        return 'JUNIOR SECONDARY';
+      case TeacherSchoolLevel.seniorSecondary:
+        return 'SENIOR SECONDARY';
+    }
+  }
+
+  static TeacherSchoolLevel fromRaw(String? raw, {String staffCode = ''}) {
+    final norm = (raw ?? '')
+        .trim()
+        .toUpperCase()
+        .replaceAll(RegExp(r'[\s\-/]+'), '_');
+    if (norm.contains('NURSERY') ||
+        norm.contains('NURSARY') ||
+        norm.contains('KG') ||
+        norm.contains('CRECHE')) {
+      return TeacherSchoolLevel.nurseryKg;
+    }
+    if (norm.contains('JUNIOR') && norm.contains('PRI')) {
+      return TeacherSchoolLevel.juniorPrimary;
+    }
+    if (norm.contains('SENIOR') && norm.contains('PRI')) {
+      return TeacherSchoolLevel.seniorPrimary;
+    }
+    if (norm.contains('PRI')) {
+      return TeacherSchoolLevel.seniorPrimary;
+    }
+    if (norm.contains('JUNIOR') && norm.contains('SEC')) {
+      return TeacherSchoolLevel.juniorSecondary;
+    }
+    if (norm.contains('SENIOR') && norm.contains('SEC')) {
+      return TeacherSchoolLevel.seniorSecondary;
+    }
+    final codeU = staffCode.trim().toUpperCase();
+    if (codeU.startsWith('NUR')) return TeacherSchoolLevel.nurseryKg;
+    if (codeU.startsWith('PRI')) return TeacherSchoolLevel.seniorPrimary;
+    return TeacherSchoolLevel.seniorSecondary;
+  }
+}
+
 /// Shared `public.staff` table record.
 class StaffMember {
   const StaffMember({
@@ -409,6 +517,9 @@ class StaffMember {
     this.subjects = '',
     this.active = true,
     this.leadershipRole = TeacherLeadershipRole.none,
+    this.nightCode = '',
+    this.nightClassDay = '',
+    this.isAssessableTeacher,
     bool? isHeadStaff,
   }) : _explicitHeadStaff = isHeadStaff ?? false;
 
@@ -423,12 +534,27 @@ class StaffMember {
   final String subjects;
   final bool active;
   final TeacherLeadershipRole leadershipRole;
+
+  /// Night School tutor code (e.g. `1B`, `7G`, `12B`) when the teacher takes
+  /// Night classes. Determines Boys (`B`) vs Girls (`G`) wing eligibility.
+  final String nightCode;
+
+  /// Day of Night Class (`Monday` .. `Sunday`, or `''` if not applicable).
+  final String nightClassDay;
+
+  /// Explicit DB override for teaching eligibility (`null` = auto-filter ops codes).
+  final bool? isAssessableTeacher;
   final bool _explicitHeadStaff;
 
   bool get isHod => leadershipRole.isHod;
 
   /// HODs and Principals/Head Teachers are automatically Head Staff.
   bool get isHeadStaff => leadershipRole.isHeadStaff || _explicitHeadStaff;
+
+  bool get hasNightDuty => nightCode.trim().isNotEmpty;
+
+  TeacherSchoolLevel get schoolLevelEnum =>
+      TeacherSchoolLevelX.fromRaw(schoolSection, staffCode: staffCode);
 
   /// Returns the department name if this staff member is an HOD, else empty.
   String get hodDepartment => isHod ? effectiveDepartment() : '';
@@ -445,6 +571,9 @@ class StaffMember {
     String? subjects,
     bool? active,
     TeacherLeadershipRole? leadershipRole,
+    String? nightCode,
+    String? nightClassDay,
+    bool? isAssessableTeacher,
     bool? isHeadStaff,
   }) {
     final nextLead = leadershipRole ?? this.leadershipRole;
@@ -460,6 +589,9 @@ class StaffMember {
       subjects: subjects ?? this.subjects,
       active: active ?? this.active,
       leadershipRole: nextLead,
+      nightCode: nightCode ?? this.nightCode,
+      nightClassDay: nightClassDay ?? this.nightClassDay,
+      isAssessableTeacher: isAssessableTeacher ?? this.isAssessableTeacher,
       isHeadStaff: isHeadStaff ?? (nextLead.isHeadStaff || _explicitHeadStaff),
     );
   }
@@ -512,6 +644,10 @@ class StaffMember {
         'subjects': subjects,
         'active': active,
         'leadership_role': leadershipRole.dbValue,
+        'night_code': nightCode,
+        'night_class_day': nightClassDay,
+        if (isAssessableTeacher != null)
+          'is_assessable_teacher': isAssessableTeacher,
         'is_hod': isHod,
         'is_head_staff': isHeadStaff,
       };
@@ -525,6 +661,7 @@ class StaffMember {
       isHodFlag: isHodFlag,
     );
     final explicitHead = (json['is_head_staff'] as bool?) ?? false;
+    final assessRaw = json['is_assessable_teacher'] ?? json['isAssessableTeacher'];
     return StaffMember(
       id: json['id'].toString(),
       staffCode: (json['staff_code'] as String?) ?? '',
@@ -537,6 +674,9 @@ class StaffMember {
       subjects: (json['subjects'] as String?) ?? '',
       active: (json['active'] as bool?) ?? true,
       leadershipRole: parsedLead,
+      nightCode: (json['night_code'] as String?) ?? '',
+      nightClassDay: (json['night_class_day'] as String?) ?? '',
+      isAssessableTeacher: assessRaw is bool ? assessRaw : null,
       isHeadStaff: explicitHead || parsedLead.isHeadStaff,
     );
   }
@@ -653,12 +793,14 @@ class AllocationSlot {
     required this.officerName,
     required this.department,
     required this.staffCodes,
+    this.isManuallyPinned = false,
+    this.weightedEffort = 1.0,
   });
 
   final String id;
   final String termTitle;
-  final int weekNumber; // 1..9
-  final String dayOfWeek; // Monday..Friday, Night, Saturday
+  final int weekNumber; // 1..11
+  final String dayOfWeek; // Monday..Sunday, Night, Saturday
   final DateTime scheduledDate;
   final AssessmentCategory category;
   final String positionLabel;
@@ -667,6 +809,8 @@ class AllocationSlot {
   final String officerName;
   final String department;
   final List<String> staffCodes;
+  final bool isManuallyPinned;
+  final double weightedEffort;
 
   AllocationSlot copyWith({
     String? id,
@@ -681,6 +825,8 @@ class AllocationSlot {
     String? officerName,
     String? department,
     List<String>? staffCodes,
+    bool? isManuallyPinned,
+    double? weightedEffort,
   }) {
     return AllocationSlot(
       id: id ?? this.id,
@@ -695,6 +841,8 @@ class AllocationSlot {
       officerName: officerName ?? this.officerName,
       department: department ?? this.department,
       staffCodes: staffCodes ?? this.staffCodes,
+      isManuallyPinned: isManuallyPinned ?? this.isManuallyPinned,
+      weightedEffort: weightedEffort ?? this.weightedEffort,
     );
   }
 
@@ -711,6 +859,7 @@ class AllocationSlot {
         'officer_name': officerName,
         'department': department,
         'staff_codes': staffCodes,
+        'is_manually_pinned': isManuallyPinned,
       };
 
   factory AllocationSlot.fromJson(Map<String, dynamic> json) {
@@ -747,6 +896,10 @@ class AllocationSlot {
           '',
       department: (json['department'] as String?) ?? '',
       staffCodes: (codesRaw as List<dynamic>).map((e) => e.toString()).toList(),
+      isManuallyPinned:
+          (json['is_manually_pinned'] as bool?) ??
+          (json['isManuallyPinned'] as bool?) ??
+          false,
     );
   }
 }
@@ -877,6 +1030,8 @@ enum CodeAssessmentStatus {
   draftOffline,
   pending,
   lockedFuture,
+  missedPast,
+  unlockedMercy,
 }
 
 class OfficerActivitySummary {
@@ -1002,4 +1157,263 @@ class OfficerPersonalAnalytics {
   final List<TeacherAppraisalResult> top5Highest;
   final List<TeacherAppraisalResult> top4Lowest;
   final List<AssessmentSubmission> recentAssessments;
+}
+
+/// Minimal row shape consumed by [TeacherRecordSummary.summarizeForStaffList]
+/// so Supabase DB queries and local offline cache share one exact aggregator.
+typedef TeacherHistoryRowInput = ({
+  String id,
+  String? staffId,
+  String staffCode,
+  String snapshotCode,
+  String matchedName,
+  String enteredName,
+  String snapshotName,
+  int weekNumber,
+  DateTime? date,
+  bool isDraft,
+});
+
+/// Aggregated appraisal history metadata for one [StaffMember], used to drive
+/// Admin consent dialogs on Teacher Name Change, Single Delete, and Bulk Delete.
+class TeacherRecordSummary {
+  const TeacherRecordSummary({
+    required this.staffId,
+    required this.teacherName,
+    required this.teacherCode,
+    required this.recordCount,
+    required this.weeksRecorded,
+    this.firstRecordDate,
+    this.assessmentIds = const [],
+    this.draftIds = const [],
+  });
+
+  final String staffId;
+  final String teacherName;
+  final String teacherCode;
+  final int recordCount;
+  final int weeksRecorded;
+  final DateTime? firstRecordDate;
+  final List<String> assessmentIds;
+  final List<String> draftIds;
+
+  bool get hasRecords => recordCount > 0;
+
+  String get firstRecordDateLabel {
+    final dt = firstRecordDate;
+    if (dt == null) return '—';
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    return '${dt.day} ${months[dt.month - 1]} ${dt.year}';
+  }
+
+  /// Shared single-source matcher linking an appraisal/draft row to [staff].
+  static bool recordMatchesStaff({
+    required StaffMember staff,
+    String? recordStaffId,
+    required String recordCode,
+    required String recordSnapshotCode,
+    required String recordMatchedName,
+    required String recordEnteredName,
+    required String recordSnapshotName,
+  }) {
+    final sid = (recordStaffId ?? '').trim();
+    if (sid.isNotEmpty) {
+      return sid == staff.id;
+    }
+    final normStaffName = staff.name.trim().toLowerCase();
+    final normStaffCode = staff.staffCode.trim().toUpperCase();
+    final candidates = <String>{
+      recordSnapshotName.trim().toLowerCase(),
+      recordMatchedName.trim().toLowerCase(),
+      recordEnteredName.trim().toLowerCase(),
+    }..remove('');
+
+    final codes = <String>{
+      recordSnapshotCode.trim().toUpperCase(),
+      recordCode.trim().toUpperCase(),
+    }..remove('');
+
+    if (normStaffName.isNotEmpty && candidates.contains(normStaffName)) {
+      return true;
+    }
+    if (normStaffCode.isNotEmpty && codes.contains(normStaffCode)) {
+      // Unlinked code-matched records belong to this staff member unless they
+      // carry an explicitly different teacher name snapshot from prior staff.
+      return candidates.isEmpty;
+    }
+    return false;
+  }
+
+  static Map<String, TeacherRecordSummary> summarizeForStaffList({
+    required List<StaffMember> staffList,
+    required List<TeacherHistoryRowInput> rows,
+  }) {
+    final out = <String, TeacherRecordSummary>{};
+    for (final staff in staffList) {
+      final assessmentIds = <String>[];
+      final draftIds = <String>[];
+      final weeks = <int>{};
+      DateTime? earliest;
+
+      for (final row in rows) {
+        if (!recordMatchesStaff(
+          staff: staff,
+          recordStaffId: row.staffId,
+          recordCode: row.staffCode,
+          recordSnapshotCode: row.snapshotCode,
+          recordMatchedName: row.matchedName,
+          recordEnteredName: row.enteredName,
+          recordSnapshotName: row.snapshotName,
+        )) {
+          continue;
+        }
+        if (row.isDraft) {
+          if (!draftIds.contains(row.id)) draftIds.add(row.id);
+          continue;
+        }
+        if (!assessmentIds.contains(row.id)) {
+          assessmentIds.add(row.id);
+          if (row.weekNumber > 0) weeks.add(row.weekNumber);
+          final dt = row.date;
+          if (dt != null && (earliest == null || dt.isBefore(earliest))) {
+            earliest = dt;
+          }
+        }
+      }
+
+      out[staff.id] = TeacherRecordSummary(
+        staffId: staff.id,
+        teacherName: staff.name.trim(),
+        teacherCode: staff.staffCode.trim(),
+        recordCount: assessmentIds.length,
+        weeksRecorded: weeks.length,
+        firstRecordDate: earliest,
+        assessmentIds: List<String>.unmodifiable(assessmentIds),
+        draftIds: List<String>.unmodifiable(draftIds),
+      );
+    }
+    return out;
+  }
+}
+
+/// Admin-granted 48-hour (2-day) mercy unlock for a specific missed
+/// `(officer, teacherCode, assessmentDate, scheduleType)` assessment.
+class AssessmentMercyUnlock {
+  const AssessmentMercyUnlock({
+    required this.id,
+    required this.termId,
+    required this.weekNumber,
+    required this.assessmentDate,
+    required this.scheduleType,
+    required this.officerId,
+    required this.teacherCode,
+    this.unlockedByAdminId,
+    required this.unlockedAt,
+    required this.expiresAt,
+    this.reason,
+  });
+
+  final String id;
+  final String termId;
+  final int weekNumber;
+  final DateTime assessmentDate;
+  final String scheduleType; // 'weekday' | 'saturday' | 'night'
+  final String officerId;
+  final String teacherCode;
+  final String? unlockedByAdminId;
+  final DateTime unlockedAt;
+  final DateTime expiresAt;
+  final String? reason;
+
+  bool isActive({DateTime? now}) {
+    final ref = (now ?? DateTime.now()).toUtc();
+    final exp = expiresAt.toUtc();
+    return !ref.isAfter(exp);
+  }
+
+  String remainingLabel({DateTime? now}) {
+    final ref = (now ?? DateTime.now()).toUtc();
+    final diff = expiresAt.toUtc().difference(ref);
+    if (diff.isNegative) return 'Expired';
+    final days = diff.inDays;
+    final hours = diff.inHours % 24;
+    final mins = diff.inMinutes % 60;
+    if (days > 0) return '${days}d ${hours}h';
+    if (hours > 0) return '${hours}h ${mins}m';
+    return '${mins.clamp(1, 59)}m';
+  }
+
+  static String scheduleTypeForSlot(AllocationSlot slot) {
+    final dayLower = slot.dayOfWeek.trim().toLowerCase();
+    if (slot.category == AssessmentCategory.nightSchool || dayLower == 'night') {
+      return 'night';
+    }
+    if (slot.category == AssessmentCategory.saturdaySchool ||
+        dayLower.contains('sat') ||
+        dayLower.contains('sun')) {
+      return 'saturday';
+    }
+    return 'weekday';
+  }
+
+  bool matchesTarget({
+    required String officerId,
+    required String teacherCode,
+    required DateTime assessmentDate,
+    required String scheduleType,
+  }) {
+    if (this.officerId.trim() != officerId.trim()) return false;
+    if (this.teacherCode.trim().toUpperCase() !=
+        teacherCode.trim().toUpperCase()) {
+      return false;
+    }
+    if (this.scheduleType.trim().toLowerCase() !=
+        scheduleType.trim().toLowerCase()) {
+      return false;
+    }
+    return this.assessmentDate.year == assessmentDate.year &&
+        this.assessmentDate.month == assessmentDate.month &&
+        this.assessmentDate.day == assessmentDate.day;
+  }
+
+  Map<String, dynamic> toDbJson() => {
+        'id': id,
+        'term_id': termId,
+        'week_number': weekNumber,
+        'assessment_date': assessmentDate.toIso8601String().split('T').first,
+        'schedule_type': scheduleType,
+        'officer_id': officerId,
+        'teacher_code': teacherCode.trim().toUpperCase(),
+        'unlocked_by_admin_id': unlockedByAdminId,
+        'unlocked_at': unlockedAt.toUtc().toIso8601String(),
+        'expires_at': expiresAt.toUtc().toIso8601String(),
+        if (reason != null && reason!.trim().isNotEmpty) 'reason': reason!.trim(),
+      };
+
+  factory AssessmentMercyUnlock.fromJson(Map<String, dynamic> json) {
+    final rawDate = (json['assessment_date'] as String?) ?? '';
+    final parsedDate = DateTime.tryParse(rawDate) ?? DateTime.now();
+    return AssessmentMercyUnlock(
+      id: (json['id'] ?? '').toString(),
+      termId: (json['term_id'] as String?) ?? '',
+      weekNumber: (json['week_number'] as num?)?.toInt() ?? 1,
+      assessmentDate: DateTime(parsedDate.year, parsedDate.month, parsedDate.day),
+      scheduleType: (json['schedule_type'] as String?) ?? 'weekday',
+      officerId: (json['officer_id'] ?? '').toString(),
+      teacherCode: (json['teacher_code'] as String?) ?? '',
+      unlockedByAdminId: json['unlocked_by_admin_id']?.toString(),
+      unlockedAt: json['unlocked_at'] != null
+          ? DateTime.tryParse(json['unlocked_at'] as String)?.toUtc() ??
+              DateTime.now().toUtc()
+          : DateTime.now().toUtc(),
+      expiresAt: json['expires_at'] != null
+          ? DateTime.tryParse(json['expires_at'] as String)?.toUtc() ??
+              DateTime.now().toUtc()
+          : DateTime.now().toUtc(),
+      reason: json['reason'] as String?,
+    );
+  }
 }

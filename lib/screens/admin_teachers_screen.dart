@@ -17,6 +17,27 @@ class AdminTeachersScreen extends StatefulWidget {
 
   final AppraisalStore store;
 
+  /// Strictly valid Night School assessment days matching `NIGHT ASSESSMENT`
+  /// workbook columns (`MON`, `TUES`, `THURS`, `SAT/SUN`).
+  static const List<({String value, String label})> validNightClassDays = [
+    (value: '', label: 'None'),
+    (value: 'Monday', label: 'Monday (MON)'),
+    (value: 'Tuesday', label: 'Tuesday (TUES)'),
+    (value: 'Thursday', label: 'Thursday (THURS)'),
+    (value: 'Sat/Sun', label: 'Sat/Sun (SAT/SUN)'),
+  ];
+
+  /// Safely normalizes legacy DB values (e.g. `Saturday`/`Sunday` -> `Sat/Sun`,
+  /// legacy invalid `Friday`/`Wednesday` -> `''`) so the dropdown never crashes.
+  static String normalizeNightClassDayValue(String? raw) {
+    final norm = (raw ?? '').trim().toLowerCase();
+    if (norm.startsWith('mon')) return 'Monday';
+    if (norm.startsWith('tue')) return 'Tuesday';
+    if (norm.startsWith('thu')) return 'Thursday';
+    if (norm.startsWith('sat') || norm.startsWith('sun')) return 'Sat/Sun';
+    return '';
+  }
+
   @override
   State<AdminTeachersScreen> createState() => _AdminTeachersScreenState();
 }
@@ -24,6 +45,9 @@ class AdminTeachersScreen extends StatefulWidget {
 class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   bool _showInactive = false;
+  bool _selectionMode = false;
+  final Set<String> _selectedIds = {};
+  bool _bulkBusy = false;
 
   @override
   void dispose() {
@@ -53,20 +77,42 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
           tintAlpha: 0.10,
           borderColor: GlassPalette.cyan.withValues(alpha: 0.28),
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text(
                     'Teachers (${staffList.length})',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 16.5,
                       fontWeight: FontWeight.w800,
-                      color: Colors.white,
+                      color: GlassPalette.inkPrimary(context),
                     ),
                   ),
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
+                      GlassPill(
+                        label: _selectionMode ? 'Cancel Select' : 'Select',
+                        icon: _selectionMode
+                            ? Icons.close_rounded
+                            : Icons.checklist_rounded,
+                        color: GlassPalette.amber,
+                        selected: _selectionMode,
+                        fontSize: 11,
+                        onTap: _bulkBusy
+                            ? null
+                            : () => setState(() {
+                                  _selectionMode = !_selectionMode;
+                                  if (!_selectionMode) _selectedIds.clear();
+                                }),
+                      ),
                       GlassPill(
                         label: _showInactive ? 'All Status' : 'Active Only',
                         color: GlassPalette.violet,
@@ -74,17 +120,23 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                         fontSize: 11,
                         onTap: () => setState(() => _showInactive = !_showInactive),
                       ),
-                      const SizedBox(width: 8),
                       ElevatedButton.icon(
                         style: ElevatedButton.styleFrom(
                           backgroundColor: GlassPalette.cyan,
                           foregroundColor: GlassPalette.bgDeep,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
                         ),
                         onPressed: () => _openStaffEditor(context, null),
-                        icon: const Icon(Icons.add_rounded, size: 18),
+                        icon: const Icon(Icons.add_rounded, size: 17),
                         label: const Text(
                           'Add Teacher',
-                          style: TextStyle(fontWeight: FontWeight.w800),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                          ),
                         ),
                       ),
                     ],
@@ -98,16 +150,75 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                 prefixIcon: Icons.search_rounded,
                 onChanged: (_) => setState(() {}),
               ),
+              if (_selectionMode) ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    GlassPill(
+                      label: 'Select All (${staffList.length})',
+                      icon: Icons.select_all_rounded,
+                      color: GlassPalette.cyan,
+                      selected: staffList.isNotEmpty &&
+                          staffList.every((s) => _selectedIds.contains(s.id)),
+                      fontSize: 11,
+                      onTap: _bulkBusy || staffList.isEmpty
+                          ? null
+                          : () => setState(() {
+                                final allSelected = staffList
+                                    .every((s) => _selectedIds.contains(s.id));
+                                if (allSelected) {
+                                  _selectedIds.clear();
+                                } else {
+                                  _selectedIds
+                                      .addAll(staffList.map((s) => s.id));
+                                }
+                              }),
+                    ),
+                    const SizedBox(width: 8),
+                    if (_selectedIds.isNotEmpty)
+                      GlassPill(
+                        label: 'Clear',
+                        color: GlassPalette.inkMuted(context),
+                        fontSize: 11,
+                        onTap: _bulkBusy
+                            ? null
+                            : () => setState(() => _selectedIds.clear()),
+                      ),
+                    const Spacer(),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: GlassPalette.rose,
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: _bulkBusy || _selectedIds.isEmpty
+                          ? null
+                          : () {
+                              final chosen = staffList
+                                  .where((s) => _selectedIds.contains(s.id))
+                                  .toList();
+                              _confirmBulkDelete(context, chosen);
+                            },
+                      icon: const Icon(Icons.delete_sweep_rounded, size: 18),
+                      label: Text(
+                        _bulkBusy
+                            ? 'Deleting...'
+                            : 'Delete Selected (${_selectedIds.length})',
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
         const SizedBox(height: 12),
 
         if (staffList.isEmpty)
-          const GlassCard(
+          GlassCard(
             child: Text(
               'No teachers found.',
-              style: TextStyle(color: GlassPalette.textSecondary),
+              style: TextStyle(color: GlassPalette.inkSecondary(context)),
             ),
           )
         else
@@ -120,37 +231,116 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
             final avgStr =
                 result.hasScores ? result.finalAverage.toStringAsFixed(2) : '—';
             final bandColor = result.hasScores
-                ? GlassPalette.colorForBand(result.ratingBand)
-                : GlassPalette.textMuted;
+                ? GlassPalette.accentInk(
+                    context,
+                    GlassPalette.colorForBand(result.ratingBand),
+                  )
+                : GlassPalette.inkMuted(context);
 
+            final isSelected = _selectedIds.contains(staff.id);
             return GlassCard(
-              margin: const EdgeInsets.only(bottom: 10),
-              tintColor: staff.active ? Colors.white : GlassPalette.rose,
-              tintAlpha: staff.active ? 0.08 : 0.10,
-              onTap: () => _openTeacherSummary(
-                context,
-                staff: staff,
-                result: result,
-                submissions: subs,
-                allocHistory: allocHistory,
-              ),
+              margin: const EdgeInsets.only(bottom: 12),
+              tintColor: isSelected
+                  ? GlassPalette.amber
+                  : (staff.active ? null : GlassPalette.rose),
+              tintAlpha: isSelected ? 0.14 : (staff.active ? 0.08 : 0.10),
+              borderColor: isSelected
+                  ? GlassPalette.amber.withValues(alpha: 0.45)
+                  : null,
+              onTap: _selectionMode
+                  ? () => setState(() {
+                        if (isSelected) {
+                          _selectedIds.remove(staff.id);
+                        } else {
+                          _selectedIds.add(staff.id);
+                        }
+                      })
+                  : () => _openTeacherSummary(
+                        context,
+                        staff: staff,
+                        result: result,
+                        submissions: subs,
+                        allocHistory: allocHistory,
+                      ),
               child: Row(
                 children: [
+                  if (_selectionMode) ...[
+                    Checkbox(
+                      value: isSelected,
+                      activeColor: GlassPalette.amber,
+                      checkColor: GlassPalette.bgDeep,
+                      onChanged: _bulkBusy
+                          ? null
+                          : (checked) => setState(() {
+                                if (checked == true) {
+                                  _selectedIds.add(staff.id);
+                                } else {
+                                  _selectedIds.remove(staff.id);
+                                }
+                              }),
+                    ),
+                    const SizedBox(width: 4),
+                  ],
                   Container(
+                    constraints: const BoxConstraints(minWidth: 34),
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 6,
+                      horizontal: 9,
+                      vertical: 7,
                     ),
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(10),
-                      color: GlassPalette.cyan.withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(12),
+                      gradient: GlassPalette.isLight(context)
+                          ? LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [
+                                Color.alphaBlend(
+                                  GlassPalette.cyan.withValues(alpha: 0.10),
+                                  GlassPalette.lightCardTop,
+                                ),
+                                Color.alphaBlend(
+                                  GlassPalette.cyan.withValues(alpha: 0.18),
+                                  GlassPalette.lightCardBottom,
+                                ),
+                              ],
+                            )
+                          : null,
+                      color: GlassPalette.isLight(context)
+                          ? null
+                          : GlassPalette.cyan.withValues(alpha: 0.15),
+                      border: Border.all(
+                        color: GlassPalette.isLight(context)
+                            ? Colors.white.withValues(alpha: 0.90)
+                            : GlassPalette.cyan.withValues(alpha: 0.30),
+                        width: 1.15,
+                      ),
+                      boxShadow: GlassPalette.isLight(context)
+                          ? [
+                              const BoxShadow(
+                                color: GlassPalette.lightShadowLight,
+                                blurRadius: 5,
+                                offset: Offset(-2, -2),
+                              ),
+                              BoxShadow(
+                                color: GlassPalette.lightShadowDark
+                                    .withValues(alpha: 0.65),
+                                blurRadius: 6,
+                                offset: const Offset(2, 3),
+                              ),
+                            ]
+                          : null,
                     ),
-                    child: Text(
-                      staff.staffCode,
-                      style: const TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w800,
-                        color: GlassPalette.cyan,
+                    child: Center(
+                      child: Text(
+                        staff.staffCode,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          color: GlassPalette.accentInk(
+                            context,
+                            GlassPalette.cyan,
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -164,10 +354,10 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                             Expanded(
                               child: Text(
                                 staff.name,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 14,
                                   fontWeight: FontWeight.w800,
-                                  color: Colors.white,
+                                  color: GlassPalette.inkPrimary(context),
                                 ),
                               ),
                             ),
@@ -183,21 +373,25 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                         Text(
                           [
                             staff.effectiveDepartment(),
+                            staff.schoolLevelEnum.label,
+                            if (staff.hasNightDuty)
+                              'Night ${staff.nightCode}${staff.nightClassDay.isNotEmpty ? ' (${staff.nightClassDay})' : ''}',
                             if (staff.leadershipRole !=
                                 TeacherLeadershipRole.none)
                               staff.isHod
                                   ? 'HOD (${staff.effectiveDepartment()}) • Head Staff'
                                   : '${staff.leadershipRole.shortLabel} • Head Staff',
-                            if (staff.assignedLocation.isNotEmpty)
-                              staff.assignedLocation,
                           ].join(' • '),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 11,
                             color: staff.isHeadStaff
-                                ? GlassPalette.amber
-                                : GlassPalette.textMuted,
+                                ? GlassPalette.accentInk(
+                                    context,
+                                    GlassPalette.amber,
+                                  )
+                                : GlassPalette.inkMuted(context),
                             fontWeight: staff.isHeadStaff
                                 ? FontWeight.w600
                                 : FontWeight.w400,
@@ -229,10 +423,10 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                       ),
                       child: Text(
                         '$submittedCount/$allocatedCount',
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w800,
-                          color: Colors.white,
+                          color: GlassPalette.inkPrimary(context),
                         ),
                       ),
                     ),
@@ -245,7 +439,10 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                     ),
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(10),
-                      color: bandColor.withValues(alpha: 0.18),
+                      color: (result.hasScores
+                              ? GlassPalette.colorForBand(result.ratingBand)
+                              : GlassPalette.inkMuted(context))
+                          .withValues(alpha: 0.18),
                     ),
                     child: Text(
                       avgStr,
@@ -258,10 +455,10 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                   ),
                   IconButton(
                     tooltip: 'Edit Teacher',
-                    icon: const Icon(
+                    icon: Icon(
                       Icons.edit_outlined,
                       size: 18,
-                      color: GlassPalette.textSecondary,
+                      color: GlassPalette.inkSecondary(context),
                     ),
                     onPressed: () => _openStaffEditor(context, staff),
                   ),
@@ -272,7 +469,9 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                       size: 18,
                       color: GlassPalette.rose,
                     ),
-                    onPressed: () => _confirmDeleteStaff(context, staff),
+                    onPressed: _bulkBusy
+                        ? null
+                        : () => _confirmDeleteStaff(context, staff),
                   ),
                 ],
               ),
@@ -347,8 +546,8 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
         minChildSize: 0.5,
         builder: (_, scrollCtrl) => GlassCard(
           borderRadius: 28,
-          tintColor: GlassPalette.bgMid,
-          tintAlpha: 0.95,
+          tintColor: GlassPalette.surfaceDialog(ctx),
+          tintAlpha: 0.96,
           child: ListView(
             controller: scrollCtrl,
             children: [
@@ -360,24 +559,27 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                       children: [
                         Text(
                           '${staff.name} (${staff.staffCode})',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 17,
                             fontWeight: FontWeight.w800,
-                            color: Colors.white,
+                            color: GlassPalette.inkPrimary(ctx),
                           ),
                         ),
                         Text(
                           '${staff.effectiveDepartment()}${staff.subjects.isNotEmpty ? ' • ${staff.subjects}' : ''}',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 12,
-                            color: GlassPalette.textSecondary,
+                            color: GlassPalette.inkSecondary(ctx),
                           ),
                         ),
                       ],
                     ),
                   ),
                   IconButton(
-                    icon: const Icon(Icons.edit_rounded, color: GlassPalette.cyan),
+                    icon: Icon(
+                      Icons.edit_rounded,
+                      color: GlassPalette.accentInk(ctx, GlassPalette.cyan),
+                    ),
                     onPressed: () {
                       Navigator.of(ctx).pop();
                       _openStaffEditor(context, staff);
@@ -426,17 +628,20 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                           children: [
                             Text(
                               '${submissions.length}/${allocHistory.length}',
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 14,
                                 fontWeight: FontWeight.w800,
-                                color: Colors.white,
+                                color: GlassPalette.inkPrimary(ctx),
                               ),
                             ),
-                            const Text(
+                            Text(
                               'Schedule ↗',
                               style: TextStyle(
                                 fontSize: 10,
-                                color: GlassPalette.cyan,
+                                color: GlassPalette.accentInk(
+                                  ctx,
+                                  GlassPalette.cyan,
+                                ),
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
@@ -451,12 +656,12 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
               ),
               const SizedBox(height: 16),
 
-              const Text(
+              Text(
                 '10-Parameter Summary',
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w800,
-                  color: Colors.white,
+                  color: GlassPalette.inkPrimary(ctx),
                 ),
               ),
               const SizedBox(height: 8),
@@ -471,8 +676,8 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                         width: 24,
                         child: Text(
                           '${p.number}.',
-                          style: const TextStyle(
-                            color: GlassPalette.textMuted,
+                          style: TextStyle(
+                            color: GlassPalette.inkMuted(ctx),
                             fontSize: 12,
                           ),
                         ),
@@ -480,8 +685,8 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                       Expanded(
                         child: Text(
                           p.title,
-                          style: const TextStyle(
-                            color: Colors.white,
+                          style: TextStyle(
+                            color: GlassPalette.inkPrimary(ctx),
                             fontSize: 12.5,
                             fontWeight: FontWeight.w600,
                           ),
@@ -489,8 +694,8 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                       ),
                       Text(
                         result.hasScores ? val.toStringAsFixed(2) : '—',
-                        style: const TextStyle(
-                          color: GlassPalette.cyan,
+                        style: TextStyle(
+                          color: GlassPalette.accentInk(ctx, GlassPalette.cyan),
                           fontSize: 13,
                           fontWeight: FontWeight.w800,
                         ),
@@ -501,19 +706,22 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
               }),
               const SizedBox(height: 14),
 
-              const Text(
+              Text(
                 'Assessments Recorded',
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w800,
-                  color: Colors.white,
+                  color: GlassPalette.inkPrimary(ctx),
                 ),
               ),
               const SizedBox(height: 8),
               if (submissions.isEmpty)
-                const Text(
+                Text(
                   'No assessments submitted yet.',
-                  style: TextStyle(color: GlassPalette.textMuted, fontSize: 12),
+                  style: TextStyle(
+                    color: GlassPalette.inkMuted(ctx),
+                    fontSize: 12,
+                  ),
                 )
               else
                 ...submissions.map((sub) {
@@ -526,16 +734,16 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                     contentPadding: EdgeInsets.zero,
                     title: Text(
                       '${sub.officerName} • Wk ${sub.weekNumber} ${sub.dayOfWeek}',
-                      style: const TextStyle(
-                        color: Colors.white,
+                      style: TextStyle(
+                        color: GlassPalette.inkPrimary(ctx),
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
                     subtitle: Text(
                       '${sub.classRoom} • ${sub.subject} • ${sub.formattedDuration}',
-                      style: const TextStyle(
-                        color: GlassPalette.textMuted,
+                      style: TextStyle(
+                        color: GlassPalette.inkMuted(ctx),
                         fontSize: 11.5,
                       ),
                     ),
@@ -543,9 +751,12 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                       sub.isAbsent ? 'ABSENT' : total.toStringAsFixed(2),
                       style: TextStyle(
                         fontWeight: FontWeight.w800,
-                        color: sub.isAbsent
-                            ? GlassPalette.rose
-                            : GlassPalette.emerald,
+                        color: GlassPalette.accentInk(
+                          ctx,
+                          sub.isAbsent
+                              ? GlassPalette.rose
+                              : GlassPalette.emerald,
+                        ),
                       ),
                     ),
                   );
@@ -573,26 +784,26 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
         minChildSize: 0.45,
         builder: (_, scrollCtrl) => GlassCard(
           borderRadius: 28,
-          tintColor: GlassPalette.bgMid,
-          tintAlpha: 0.95,
+          tintColor: GlassPalette.surfaceDialog(ctx),
+          tintAlpha: 0.96,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
                 '${staff.name} (${staff.staffCode}) — Schedule',
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w800,
-                  color: Colors.white,
+                  color: GlassPalette.inkPrimary(ctx),
                 ),
               ),
               const SizedBox(height: 10),
               Expanded(
                 child: allocHistory.isEmpty
-                    ? const Center(
+                    ? Center(
                         child: Text(
                           'No allocations found for this teacher.',
-                          style: TextStyle(color: GlassPalette.textMuted),
+                          style: TextStyle(color: GlassPalette.inkMuted(ctx)),
                         ),
                       )
                     : ListView.builder(
@@ -626,6 +837,7 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                             stLabel = 'Pending';
                           }
 
+                          final stInk = GlassPalette.accentInk(ctx, stColor);
                           return ListTile(
                             dense: true,
                             contentPadding: EdgeInsets.zero,
@@ -643,22 +855,22 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                                 style: TextStyle(
                                   fontSize: 11,
                                   fontWeight: FontWeight.w800,
-                                  color: stColor,
+                                  color: stInk,
                                 ),
                               ),
                             ),
                             title: Text(
                               '${slot.dayOfWeek} ($dateStr)',
-                              style: const TextStyle(
-                                color: Colors.white,
+                              style: TextStyle(
+                                color: GlassPalette.inkPrimary(ctx),
                                 fontSize: 13,
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
                             subtitle: Text(
                               'Officer: ${slot.officerName}',
-                              style: const TextStyle(
-                                color: GlassPalette.textSecondary,
+                              style: TextStyle(
+                                color: GlassPalette.inkSecondary(ctx),
                                 fontSize: 11.5,
                               ),
                             ),
@@ -683,50 +895,290 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
     BuildContext context,
     StaffMember staff,
   ) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: GlassPalette.bgMid,
-        title: const Text(
-          'Delete Teacher?',
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
-        ),
-        content: Text(
-          'Are you sure you want to delete ${staff.name} (${staff.staffCode})?',
-          style: const TextStyle(color: GlassPalette.textSecondary),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: GlassPalette.rose,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed == true) {
-      try {
-        await widget.store.deleteStaffMember(staff);
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Successful: Deleted ${staff.name}.')),
-          );
-        }
-      } catch (e) {
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Failed: $e')),
-          );
-        }
+    if (_bulkBusy) return;
+    setState(() => _bulkBusy = true);
+    final Map<String, TeacherRecordSummary> summaries;
+    try {
+      summaries = await widget.store.inspectTeacherAppraisalHistory([staff]);
+    } catch (e) {
+      if (mounted) setState(() => _bulkBusy = false);
+      if (context.mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text('Failed to check appraisal records: $e')),
+        );
       }
+      return;
     }
+    if (mounted) setState(() => _bulkBusy = false);
+    if (!context.mounted) return;
+
+    final summary = summaries[staff.id];
+    var shouldDelete = false;
+    var deleteRecordsToo = false;
+
+    if (summary == null || !summary.hasRecords) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: GlassPalette.surfaceDialog(ctx),
+          title: Text(
+            'Delete Teacher?',
+            style: TextStyle(
+              color: GlassPalette.inkPrimary(ctx),
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          content: Text(
+            'Are you sure you want to delete ${staff.name} (${staff.staffCode})?',
+            style: TextStyle(color: GlassPalette.inkSecondary(ctx)),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: GlassPalette.rose,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Delete'),
+            ),
+          ],
+        ),
+      );
+      shouldDelete = confirmed == true;
+    } else {
+      final decision = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: GlassPalette.surfaceDialog(ctx),
+          title: Text(
+            'Delete Teacher — Appraisal Records Detected',
+            style: TextStyle(
+              color: GlassPalette.inkPrimary(ctx),
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 460),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${staff.name} (Code ${staff.staffCode}) has ${summary.recordCount} appraisal record(s) across ${summary.weeksRecorded} week(s).\n\n'
+                  'Do you want to delete their appraisal records as well, or keep the records for reporting?',
+                  style: TextStyle(
+                    color: GlassPalette.inkSecondary(ctx),
+                    height: 1.4,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(12),
+                    color: GlassPalette.rose.withValues(alpha: 0.12),
+                    border: Border.all(
+                      color: GlassPalette.rose.withValues(alpha: 0.38),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.warning_amber_rounded,
+                        color: GlassPalette.accentInk(ctx, GlassPalette.rose),
+                        size: 18,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Choosing "Delete Teacher & Appraisal Records" permanently removes their scores from reports.',
+                          style: TextStyle(
+                            color: GlassPalette.inkPrimary(ctx),
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: GlassPalette.cyan,
+                foregroundColor: GlassPalette.bgDeep,
+              ),
+              onPressed: () => Navigator.of(ctx).pop('keep'),
+              child: const Text(
+                'Delete Teacher Only (Keep Records)',
+                style: TextStyle(fontWeight: FontWeight.w800),
+              ),
+            ),
+            OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                backgroundColor: GlassPalette.rose.withValues(alpha: 0.16),
+                foregroundColor: GlassPalette.accentInk(ctx, GlassPalette.rose),
+                side: const BorderSide(color: GlassPalette.rose, width: 1.4),
+              ),
+              onPressed: () => Navigator.of(ctx).pop('delete_all'),
+              child: Text(
+                'Delete Teacher & Appraisal Records',
+                style: TextStyle(
+                  color: GlassPalette.accentInk(ctx, GlassPalette.rose),
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (decision == null) return;
+      shouldDelete = true;
+      deleteRecordsToo = decision == 'delete_all';
+    }
+
+    if (!shouldDelete || !context.mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    widget.store
+        .deleteStaffWithConsent(
+          staffToDelete: [staff],
+          summariesByStaffId: summaries,
+          deleteRecordsForStaffIds: deleteRecordsToo ? {staff.id} : const {},
+        )
+        .then((_) {
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text(
+            deleteRecordsToo
+                ? 'Successful: Deleted ${staff.name} and their appraisal records.'
+                : 'Successful: Deleted ${staff.name} (appraisal records kept).',
+          ),
+        ),
+      );
+    }).catchError((Object e) {
+      messenger?.showSnackBar(
+        SnackBar(content: Text('Failed: $e')),
+      );
+    });
+  }
+
+  Future<void> _confirmBulkDelete(
+    BuildContext context,
+    List<StaffMember> selectedStaff,
+  ) async {
+    if (selectedStaff.isEmpty || _bulkBusy) return;
+    setState(() => _bulkBusy = true);
+    final Map<String, TeacherRecordSummary> summaries;
+    try {
+      summaries = await widget.store.inspectTeacherAppraisalHistory(selectedStaff);
+    } catch (e) {
+      if (mounted) setState(() => _bulkBusy = false);
+      if (context.mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text('Failed to check appraisal records: $e')),
+        );
+      }
+      return;
+    }
+    if (mounted) setState(() => _bulkBusy = false);
+    if (!context.mounted) return;
+
+    final withRecords = [
+      for (final s in selectedStaff)
+        if ((summaries[s.id]?.hasRecords ?? false)) s,
+    ];
+    final zeroRecordCount = selectedStaff.length - withRecords.length;
+
+    Set<String>? consentedDeleteRecordIds;
+    if (withRecords.isEmpty) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: GlassPalette.surfaceDialog(ctx),
+          title: Text(
+            'Delete ${selectedStaff.length} Teacher(s)?',
+            style: TextStyle(
+              color: GlassPalette.inkPrimary(ctx),
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          content: Text(
+            'None of the selected ${selectedStaff.length} teacher(s) have appraisal records. Permanently delete them?',
+            style: TextStyle(color: GlassPalette.inkSecondary(ctx)),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: GlassPalette.rose,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Delete Selected'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+      consentedDeleteRecordIds = <String>{};
+    } else {
+      consentedDeleteRecordIds = await showDialog<Set<String>>(
+        context: context,
+        builder: (ctx) => _BulkDeleteConsentDialog(
+          selectedCount: selectedStaff.length,
+          withRecords: withRecords,
+          zeroRecordCount: zeroRecordCount,
+          summaries: summaries,
+          initialThreshold: widget.store.config.defaultDeleteRecordsWeekThreshold,
+        ),
+      );
+    }
+
+    if (consentedDeleteRecordIds == null || !context.mounted) return;
+
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final count = selectedStaff.length;
+    setState(() {
+      _selectedIds.clear();
+      _selectionMode = false;
+    });
+
+    widget.store
+        .deleteStaffWithConsent(
+          staffToDelete: selectedStaff,
+          summariesByStaffId: summaries,
+          deleteRecordsForStaffIds: consentedDeleteRecordIds,
+        )
+        .then((_) {
+      final delHist = withRecords
+          .where((s) => consentedDeleteRecordIds!.contains(s.id))
+          .length;
+      final keptHist = withRecords.length - delHist;
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text(
+            'Successful: Removed $count teacher(s) ($delHist histories deleted, $keptHist kept).',
+          ),
+        ),
+      );
+    }).catchError((Object e) {
+      messenger?.showSnackBar(
+        SnackBar(content: Text('Failed: $e')),
+      );
+    });
   }
 
   Future<void> _openStaffEditor(
@@ -736,6 +1188,14 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
     final isNew = existing == null;
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final codeCtrl = TextEditingController(text: existing?.staffCode ?? '');
+    final nightCodeCtrl =
+        TextEditingController(text: existing?.nightCode ?? '');
+    var selectedSchoolLevel = existing != null
+        ? existing.schoolLevelEnum
+        : TeacherSchoolLevel.seniorSecondary;
+    var selectedNightDay = AdminTeachersScreen.normalizeNightClassDayValue(
+      existing?.nightClassDay,
+    );
 
     final divisionOptions = <String>[
       ...widget.store.divisions,
@@ -770,11 +1230,11 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) => AlertDialog(
-          backgroundColor: GlassPalette.bgMid,
+          backgroundColor: GlassPalette.surfaceDialog(ctx),
           title: Text(
             isNew ? 'Add Teacher' : 'Edit Teacher',
-            style: const TextStyle(
-              color: Colors.white,
+            style: TextStyle(
+              color: GlassPalette.inkPrimary(ctx),
               fontWeight: FontWeight.w800,
             ),
           ),
@@ -792,19 +1252,107 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                   const SizedBox(height: 10),
                   GlassTextField(
                     controller: codeCtrl,
-                    hint: 'Staff Code (e.g. 12 or JCB-T-190)',
+                    hint: 'Day Code (e.g. 12 or PRI-01)',
                     prefixIcon: Icons.badge_outlined,
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<TeacherSchoolLevel>(
+                    initialValue: selectedSchoolLevel,
+                    isExpanded: true,
+                    dropdownColor: GlassPalette.surfaceDialog(ctx),
+                    style: TextStyle(
+                      color: GlassPalette.inkPrimary(ctx),
+                      fontSize: 13.5,
+                    ),
+                    decoration: InputDecoration(
+                      labelText: 'School Level',
+                      prefixIcon: Icon(
+                        Icons.stairs_rounded,
+                        color: GlassPalette.accentInk(
+                          ctx,
+                          GlassPalette.emerald,
+                        ),
+                      ),
+                    ),
+                    items: TeacherSchoolLevel.values
+                        .map(
+                          (lvl) => DropdownMenuItem<TeacherSchoolLevel>(
+                            value: lvl,
+                            child: Text(lvl.label),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) {
+                        setDlgState(() => selectedSchoolLevel = v);
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  LayoutBuilder(
+                    builder: (lbCtx, constraints) {
+                      final isCompact = constraints.maxWidth < 380;
+                      final nightCodeField = GlassTextField(
+                        controller: nightCodeCtrl,
+                        hint: 'Night Code (e.g. 1B / 1G)',
+                        prefixIcon: Icons.nights_stay_outlined,
+                      );
+                      final nightDayDropdown = DropdownButtonFormField<String>(
+                        initialValue: selectedNightDay,
+                        dropdownColor: GlassPalette.surfaceDialog(lbCtx),
+                        isExpanded: true,
+                        style: TextStyle(
+                          color: GlassPalette.inkPrimary(lbCtx),
+                          fontSize: 13,
+                        ),
+                        decoration: const InputDecoration(
+                          labelText: 'Day of Night Class',
+                        ),
+                        items: AdminTeachersScreen.validNightClassDays
+                            .map(
+                              (d) => DropdownMenuItem<String>(
+                                value: d.value,
+                                child: Text(
+                                  d.label,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (v) {
+                          setDlgState(() => selectedNightDay = v ?? '');
+                        },
+                      );
+                      if (isCompact) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            nightCodeField,
+                            const SizedBox(height: 10),
+                            nightDayDropdown,
+                          ],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          Expanded(child: nightCodeField),
+                          const SizedBox(width: 8),
+                          Expanded(child: nightDayDropdown),
+                        ],
+                      );
+                    },
                   ),
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
                     initialValue: selectedDivision,
-                    dropdownColor: GlassPalette.bgMid,
-                    style: const TextStyle(color: Colors.white),
-                    decoration: const InputDecoration(
+                    isExpanded: true,
+                    dropdownColor: GlassPalette.surfaceDialog(ctx),
+                    style: TextStyle(color: GlassPalette.inkPrimary(ctx)),
+                    decoration: InputDecoration(
                       labelText: 'Division',
                       prefixIcon: Icon(
                         Icons.apartment_rounded,
-                        color: GlassPalette.textMuted,
+                        color: GlassPalette.inkMuted(ctx),
                       ),
                     ),
                     items: divisionOptions
@@ -822,13 +1370,14 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                   const SizedBox(height: 10),
                   DropdownButtonFormField<String>(
                     initialValue: selectedDept,
-                    dropdownColor: GlassPalette.bgMid,
-                    style: const TextStyle(color: Colors.white),
-                    decoration: const InputDecoration(
+                    isExpanded: true,
+                    dropdownColor: GlassPalette.surfaceDialog(ctx),
+                    style: TextStyle(color: GlassPalette.inkPrimary(ctx)),
+                    decoration: InputDecoration(
                       labelText: 'Department',
                       prefixIcon: Icon(
                         Icons.account_tree_outlined,
-                        color: GlassPalette.textMuted,
+                        color: GlassPalette.inkMuted(ctx),
                       ),
                     ),
                     items: deptOptions
@@ -846,13 +1395,17 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                   const SizedBox(height: 10),
                   DropdownButtonFormField<TeacherLeadershipRole>(
                     initialValue: selectedLeadership,
-                    dropdownColor: GlassPalette.bgMid,
-                    style: const TextStyle(color: Colors.white, fontSize: 13.5),
-                    decoration: const InputDecoration(
+                    isExpanded: true,
+                    dropdownColor: GlassPalette.surfaceDialog(ctx),
+                    style: TextStyle(
+                      color: GlassPalette.inkPrimary(ctx),
+                      fontSize: 13.5,
+                    ),
+                    decoration: InputDecoration(
                       labelText: 'Leadership Role',
                       prefixIcon: Icon(
                         Icons.workspace_premium_outlined,
-                        color: GlassPalette.amber,
+                        color: GlassPalette.accentInk(ctx, GlassPalette.amber),
                       ),
                     ),
                     items: TeacherLeadershipRole.values
@@ -870,7 +1423,27 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                         .toList(),
                     onChanged: (v) {
                       if (v != null) {
-                        setDlgState(() => selectedLeadership = v);
+                        setDlgState(() {
+                          selectedLeadership = v;
+                          switch (v) {
+                            case TeacherLeadershipRole.headTeacherJuniorPrimary:
+                              selectedSchoolLevel =
+                                  TeacherSchoolLevel.juniorPrimary;
+                            case TeacherLeadershipRole.headTeacherSeniorPrimary:
+                              selectedSchoolLevel =
+                                  TeacherSchoolLevel.seniorPrimary;
+                            case TeacherLeadershipRole
+                                  .vicePrincipalJuniorSecondary:
+                              selectedSchoolLevel =
+                                  TeacherSchoolLevel.juniorSecondary;
+                            case TeacherLeadershipRole
+                                  .vicePrincipalSeniorSecondary:
+                              selectedSchoolLevel =
+                                  TeacherSchoolLevel.seniorSecondary;
+                            default:
+                              break;
+                          }
+                        });
                       }
                     },
                   ),
@@ -892,9 +1465,12 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                   const SizedBox(height: 6),
                   SwitchListTile.adaptive(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text(
+                    title: Text(
                       'Active',
-                      style: TextStyle(color: Colors.white, fontSize: 13.5),
+                      style: TextStyle(
+                        color: GlassPalette.inkPrimary(ctx),
+                        fontSize: 13.5,
+                      ),
                     ),
                     value: active,
                     onChanged: (v) => setDlgState(() => active = v),
@@ -916,33 +1492,136 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
               onPressed: saving
                   ? null
                   : () async {
-                      if (nameCtrl.text.trim().isEmpty ||
-                          codeCtrl.text.trim().isEmpty) {
+                      final newName = nameCtrl.text.trim();
+                      final newCode = codeCtrl.text.trim();
+                      if (newName.isEmpty || newCode.isEmpty) {
                         return;
                       }
-                      final confirmed = await showGlassConfirmDialog(
-                        ctx,
-                        title: isNew ? 'Confirm Add Teacher' : 'Confirm Save Teacher',
-                        message:
-                            'Save ${nameCtrl.text.trim()} (Code ${codeCtrl.text.trim()}) in $selectedDept ($selectedDivision)?',
-                        confirmLabel: isNew ? 'Add Teacher' : 'Save Changes',
-                        confirmColor: GlassPalette.cyan,
-                        icon: Icons.badge_rounded,
-                      );
+
+                      final isNameChanged = !isNew &&
+                          existing.name.trim().toLowerCase() !=
+                              newName.toLowerCase();
+
+                      var removeOldRecords = false;
+                      TeacherRecordSummary? oldSummary;
+                      var confirmed = false;
+
+                      if (isNameChanged) {
+                        setDlgState(() => saving = true);
+                        try {
+                          final map = await widget.store
+                              .inspectTeacherAppraisalHistory([existing]);
+                          oldSummary = map[existing.id];
+                        } catch (e) {
+                          if (!ctx.mounted) return;
+                          setDlgState(() => saving = false);
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Failed to check appraisal records: $e',
+                                ),
+                              ),
+                            );
+                          }
+                          return;
+                        }
+                        if (!ctx.mounted) return;
+                        setDlgState(() => saving = false);
+                      }
+
+                      if (oldSummary != null && oldSummary.hasRecords) {
+                        final action = await showDialog<String>(
+                          context: ctx,
+                          builder: (cCtx) => AlertDialog(
+                            backgroundColor: GlassPalette.surfaceDialog(cCtx),
+                            title: Text(
+                              'Teacher Name Changed — Appraisal Records Found',
+                              style: TextStyle(
+                                color: GlassPalette.inkPrimary(cCtx),
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            content: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 460),
+                              child: Text(
+                                'You changed ${existing!.name} (Code ${existing.staffCode}) to $newName.\n\n'
+                                '${existing.name} currently has ${oldSummary!.recordCount} appraisal record(s) '
+                                'spanning ${oldSummary.weeksRecorded} week(s) (since ${oldSummary.firstRecordDateLabel}).\n\n'
+                                'If this is a new teacher replacing ${existing.name}, would you like to remove ${existing.name}\'s old appraisal records or keep them?',
+                                style: TextStyle(
+                                  color: GlassPalette.inkSecondary(cCtx),
+                                  height: 1.4,
+                                ),
+                              ),
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.of(cCtx).pop(),
+                                child: const Text('Cancel'),
+                              ),
+                              ElevatedButton(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: GlassPalette.cyan,
+                                  foregroundColor: GlassPalette.bgDeep,
+                                ),
+                                onPressed: () =>
+                                    Navigator.of(cCtx).pop('keep'),
+                                child: const Text(
+                                  'Keep Appraisal Records',
+                                  style: TextStyle(fontWeight: FontWeight.w800),
+                                ),
+                              ),
+                              OutlinedButton(
+                                style: OutlinedButton.styleFrom(
+                                  backgroundColor:
+                                      GlassPalette.rose.withValues(alpha: 0.16),
+                                  foregroundColor: GlassPalette.accentInk(
+                                    cCtx,
+                                    GlassPalette.rose,
+                                  ),
+                                  side: const BorderSide(
+                                    color: GlassPalette.rose,
+                                    width: 1.4,
+                                  ),
+                                ),
+                                onPressed: () =>
+                                    Navigator.of(cCtx).pop('remove'),
+                                child: Text(
+                                  'Remove Old Records & Save',
+                                  style: TextStyle(
+                                    color: GlassPalette.accentInk(
+                                      cCtx,
+                                      GlassPalette.rose,
+                                    ),
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (action == null) return;
+                        confirmed = true;
+                        removeOldRecords = action == 'remove';
+                      } else {
+                        confirmed = await showGlassConfirmDialog(
+                          ctx,
+                          title: isNew
+                              ? 'Confirm Add Teacher'
+                              : 'Confirm Save Teacher',
+                          message:
+                              'Save $newName (Code $newCode) in $selectedDept ($selectedDivision)?',
+                          confirmLabel: isNew ? 'Add Teacher' : 'Save Changes',
+                          confirmColor: GlassPalette.cyan,
+                          icon: Icons.badge_rounded,
+                        );
+                      }
+
                       if (!confirmed || !ctx.mounted) return;
                       setDlgState(() => saving = true);
                       try {
-                        final nextSection = switch (selectedLeadership) {
-                          TeacherLeadershipRole.headTeacherJuniorPrimary =>
-                            'JUNIOR_PRIMARY',
-                          TeacherLeadershipRole.headTeacherSeniorPrimary =>
-                            'SENIOR_PRIMARY',
-                          TeacherLeadershipRole.vicePrincipalJuniorSecondary =>
-                            'JUNIOR_SECONDARY',
-                          TeacherLeadershipRole.vicePrincipalSeniorSecondary =>
-                            'SENIOR_SECONDARY',
-                          _ => existing?.schoolSection ?? 'SENIOR_SECONDARY',
-                        };
+                        final nextSection = selectedSchoolLevel.dbValue;
                         final item = (existing ??
                                 const StaffMember(
                                   id: '',
@@ -951,8 +1630,10 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                                   department: 'Academic',
                                 ))
                             .copyWith(
-                          name: nameCtrl.text.trim(),
-                          staffCode: codeCtrl.text.trim(),
+                          name: newName,
+                          staffCode: newCode,
+                          nightCode: nightCodeCtrl.text.trim().toUpperCase(),
+                          nightClassDay: selectedNightDay,
                           department: selectedDivision,
                           staffGroup: selectedDept,
                           schoolSection: nextSection,
@@ -963,13 +1644,22 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                               : selectedLeadership.label,
                           active: active,
                         );
-                        await widget.store.saveStaffMember(item, isNew: isNew);
+                        await widget.store.saveStaffMemberWithConsent(
+                          item,
+                          isNew: isNew,
+                          removeOldRecords: removeOldRecords,
+                          oldRecordSummary: oldSummary,
+                        );
                         if (ctx.mounted) Navigator.of(ctx).pop();
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
                               content: Text(
-                                'Successful: ${isNew ? 'Added' : 'Updated'} ${item.name}.',
+                                isNew
+                                    ? 'Successful: Added ${item.name}.'
+                                    : (removeOldRecords
+                                        ? 'Successful: Replaced with ${item.name} and removed old records.'
+                                        : 'Successful: Updated ${item.name}.'),
                               ),
                             ),
                           );
@@ -1015,20 +1705,371 @@ class _StatBox extends StatelessWidget {
               style: TextStyle(
                 fontSize: 14,
                 fontWeight: FontWeight.w800,
-                color: color,
+                color: GlassPalette.accentInk(context, color),
               ),
             ),
             const SizedBox(height: 2),
             Text(
               label,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 10,
-                color: GlassPalette.textSecondary,
+                color: GlassPalette.inkSecondary(context),
               ),
             ),
           ],
         ),
       ),
+    );
+  }
+}
+
+class _BulkDeleteConsentDialog extends StatefulWidget {
+  const _BulkDeleteConsentDialog({
+    required this.selectedCount,
+    required this.withRecords,
+    required this.zeroRecordCount,
+    required this.summaries,
+    required this.initialThreshold,
+  });
+
+  final int selectedCount;
+  final List<StaffMember> withRecords;
+  final int zeroRecordCount;
+  final Map<String, TeacherRecordSummary> summaries;
+  final int initialThreshold;
+
+  @override
+  State<_BulkDeleteConsentDialog> createState() =>
+      _BulkDeleteConsentDialogState();
+}
+
+class _BulkDeleteConsentDialogState extends State<_BulkDeleteConsentDialog> {
+  late int _threshold;
+  late TextEditingController _thresholdCtrl;
+  late Map<String, bool> _deleteRecordMap;
+
+  @override
+  void initState() {
+    super.initState();
+    _threshold = widget.initialThreshold.clamp(1, 14);
+    _thresholdCtrl = TextEditingController(text: '$_threshold');
+    _deleteRecordMap = {
+      for (final s in widget.withRecords)
+        s.id: (widget.summaries[s.id]?.weeksRecorded ?? 0) < _threshold,
+    };
+  }
+
+  @override
+  void dispose() {
+    _thresholdCtrl.dispose();
+    super.dispose();
+  }
+
+  void _setThresholdAndRefresh(int val, {bool syncText = true}) {
+    setState(() {
+      _threshold = val.clamp(1, 14);
+      for (final s in widget.withRecords) {
+        _deleteRecordMap[s.id] =
+            (widget.summaries[s.id]?.weeksRecorded ?? 0) < _threshold;
+      }
+      if (syncText && _thresholdCtrl.text != '$_threshold') {
+        _thresholdCtrl.text = '$_threshold';
+        _thresholdCtrl.selection = TextSelection.collapsed(
+          offset: _thresholdCtrl.text.length,
+        );
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final deleteHistCount = _deleteRecordMap.values.where((v) => v).length;
+    final keepHistCount = widget.withRecords.length - deleteHistCount;
+
+    return AlertDialog(
+      backgroundColor: GlassPalette.surfaceDialog(context),
+      title: Text(
+        'Bulk Delete & Appraisal Consent',
+        style: TextStyle(
+          color: GlassPalette.inkPrimary(context),
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+      content: SizedBox(
+        width: 580,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(14),
+                color: GlassPalette.amber.withValues(alpha: 0.12),
+                border: Border.all(
+                  color: GlassPalette.amber.withValues(alpha: 0.42),
+                ),
+              ),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    'Delete appraisal records for teachers with fewer than',
+                    style: TextStyle(
+                      color: GlassPalette.inkPrimary(context),
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: 'Decrease weeks',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: _threshold <= 1
+                            ? null
+                            : () => _setThresholdAndRefresh(_threshold - 1),
+                        icon: Icon(
+                          Icons.remove_circle_outline_rounded,
+                          color: GlassPalette.accentInk(
+                            context,
+                            GlassPalette.amber,
+                          ),
+                          size: 20,
+                        ),
+                      ),
+                      SizedBox(
+                        width: 52,
+                        child: TextField(
+                          controller: _thresholdCtrl,
+                          keyboardType: TextInputType.number,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: GlassPalette.inkPrimary(context),
+                            fontWeight: FontWeight.w800,
+                            fontSize: 13.5,
+                          ),
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 7,
+                            ),
+                          ),
+                          onChanged: (raw) {
+                            final parsed = int.tryParse(raw.trim());
+                            if (parsed != null &&
+                                parsed >= 1 &&
+                                parsed <= 14) {
+                              _setThresholdAndRefresh(
+                                parsed,
+                                syncText: false,
+                              );
+                            }
+                          },
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Increase weeks',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: _threshold >= 14
+                            ? null
+                            : () => _setThresholdAndRefresh(_threshold + 1),
+                        icon: Icon(
+                          Icons.add_circle_outline_rounded,
+                          color: GlassPalette.accentInk(
+                            context,
+                            GlassPalette.amber,
+                          ),
+                          size: 20,
+                        ),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    'week(s) of records',
+                    style: TextStyle(
+                      color: GlassPalette.inkPrimary(context),
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: GlassPalette.accentInk(
+                        context,
+                        GlassPalette.amber,
+                      ),
+                      side: BorderSide(
+                        color: GlassPalette.amber.withValues(alpha: 0.65),
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                    ),
+                    onPressed: () {
+                      final parsed =
+                          int.tryParse(_thresholdCtrl.text.trim()) ??
+                              _threshold;
+                      _setThresholdAndRefresh(parsed);
+                    },
+                    child: const Text(
+                      'Apply Threshold',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 240,
+              child: SingleChildScrollView(
+                child: Column(
+                  children: widget.withRecords.map((staff) {
+                    final summary = widget.summaries[staff.id]!;
+                    final willDelete = _deleteRecordMap[staff.id] ?? false;
+                    final below = summary.weeksRecorded < _threshold;
+                    final statusText = below
+                        ? (willDelete
+                            ? '< $_threshold week(s) (Will delete records)'
+                            : '< $_threshold week(s) (Will keep records)')
+                        : (willDelete
+                            ? '≥ $_threshold week(s) (Will delete records)'
+                            : '≥ $_threshold week(s) (Will keep records)');
+                    final pillColor =
+                        willDelete ? GlassPalette.rose : GlassPalette.emerald;
+
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        color: GlassPalette.subtleTileBg(context),
+                        border: Border.all(
+                          color: pillColor.withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '${staff.name} (${staff.staffCode})',
+                                  style: TextStyle(
+                                    color: GlassPalette.inkPrimary(context),
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  children: [
+                                    GlassPill(
+                                      label:
+                                          '${summary.weeksRecorded} wk(s) • ${summary.recordCount} record(s)',
+                                      color: GlassPalette.cyan,
+                                      fontSize: 10.5,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 3,
+                                      ),
+                                    ),
+                                    GlassPill(
+                                      label: statusText,
+                                      color: pillColor,
+                                      selected: true,
+                                      fontSize: 10.5,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 3,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Checkbox(
+                                value: willDelete,
+                                activeColor: GlassPalette.rose,
+                                onChanged: (v) {
+                                  setState(() {
+                                    _deleteRecordMap[staff.id] = v ?? false;
+                                  });
+                                },
+                              ),
+                              Text(
+                                'Delete records?',
+                                style: TextStyle(
+                                  color: GlassPalette.inkMuted(context),
+                                  fontSize: 10,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+            ),
+            if (widget.zeroRecordCount > 0) ...[
+              const SizedBox(height: 6),
+              Text(
+                '+ ${widget.zeroRecordCount} selected teacher(s) with no appraisal records',
+                style: TextStyle(
+                  color: GlassPalette.inkSecondary(context),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: GlassPalette.rose,
+            foregroundColor: Colors.white,
+          ),
+          onPressed: () {
+            final ids = <String>{
+              for (final e in _deleteRecordMap.entries)
+                if (e.value) e.key,
+            };
+            Navigator.of(context).pop(ids);
+          },
+          child: Text(
+            'Confirm Delete (${widget.selectedCount} teachers removed • $deleteHistCount appraisal histories deleted • $keepHistCount histories kept)',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      ],
     );
   }
 }

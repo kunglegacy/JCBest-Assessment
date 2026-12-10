@@ -194,6 +194,8 @@ Deno.serve(async (req: Request) => {
         payload.duty_mode === 'control_room'
           ? 'control_room'
           : 'class_assessment';
+      const isResident = payload.is_resident === true;
+      const isLeadership = payload.is_leadership === true;
 
       if (!email || !email.includes('@')) {
         return jsonResponse({ error: 'Valid email is required.' }, 400);
@@ -255,6 +257,8 @@ Deno.serve(async (req: Request) => {
         full_name: fullName,
         app_role: appRole,
         duty_mode: dutyMode,
+        is_resident: isResident,
+        is_leadership: isLeadership,
         status: 'active',
       };
 
@@ -291,6 +295,10 @@ Deno.serve(async (req: Request) => {
         payload.duty_mode === 'control_room'
           ? 'control_room'
           : 'class_assessment';
+      const hasResidentParam = typeof payload.is_resident === 'boolean';
+      const isResident = payload.is_resident === true;
+      const hasLeadershipParam = typeof payload.is_leadership === 'boolean';
+      const isLeadership = payload.is_leadership === true;
       const status = payload.status === 'suspended' ? 'suspended' : 'active';
       const phone = String(payload.phone ?? '').trim();
 
@@ -327,6 +335,8 @@ Deno.serve(async (req: Request) => {
           full_name: fullName,
           app_role: appRole,
           duty_mode: dutyMode,
+          ...(hasResidentParam ? { is_resident: isResident } : {}),
+          ...(hasLeadershipParam ? { is_leadership: isLeadership } : {}),
           status: finalStatus,
           phone,
         })
@@ -506,6 +516,41 @@ Deno.serve(async (req: Request) => {
       });
 
       return jsonResponse({ reset: true, user_id: targetUserId });
+    }
+
+    if (action === 'reset_secret_question') {
+      const targetUserId = String(payload.user_id ?? '').trim();
+      if (!targetUserId) {
+        return jsonResponse({ error: 'user_id is required.' }, 400);
+      }
+
+      const { data: updated, error: updErr } = await adminClient
+        .from('appraisal_user_roles')
+        .update({
+          secret_question: '',
+          secret_answer: '',
+        })
+        .eq('user_id', targetUserId)
+        .select()
+        .single();
+
+      if (updErr) {
+        return jsonResponse({ error: updErr.message }, 400);
+      }
+
+      await adminClient.from('appraisal_audit_logs').insert({
+        actor_user_id: callerId,
+        actor_name: callerRole.full_name,
+        action: 'secret_question_reset_by_admin',
+        entity_type: 'appraisal_user_roles',
+        entity_id: targetUserId,
+        details: {
+          full_name: updated.full_name ?? '',
+          email: updated.email ?? '',
+        },
+      });
+
+      return jsonResponse({ reset: true, profile: updated });
     }
 
     return jsonResponse({ error: `Unknown action: ${action}` }, 400);

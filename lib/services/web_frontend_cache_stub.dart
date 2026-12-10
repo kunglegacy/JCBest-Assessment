@@ -8,6 +8,8 @@ class WebFrontendCache {
 
   static bool isCached() => true;
 
+  static void clearCacheFlags() {}
+
   static Future<bool> downloadAll({
     void Function(int completed, int total)? onProgress,
   }) async =>

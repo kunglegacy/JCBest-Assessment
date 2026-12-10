@@ -7,12 +7,12 @@
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
   <meta name="description" content="JC-BEST Schools International Teacher Appraisal & Automated Allocation System">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#070B19">
+  <meta name="theme-color" id="jc-theme-color" content="#050814">
 
-  <!-- iOS & Desktop PWA meta tags -->
+  <!-- iOS & Desktop PWA meta tags (notch & Dynamic Island seamless color fill) -->
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-status-bar-style" id="jc-ios-status-bar" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="JC-BEST Appraisal">
   <link rel="apple-touch-icon" href="icons/logo.webp">
   <link rel="icon" type="image/x-icon" href="icons/favicon.ico"/>
@@ -24,12 +24,16 @@
   <link rel="preload" href="main.dart.js" as="script">
 
   <style>
+    :root {
+      --jc-bg: #050814;
+    }
     html, body {
       margin: 0;
       padding: 0;
       width: 100%;
       height: 100%;
-      background-color: #050814;
+      min-height: 100dvh;
+      background-color: var(--jc-bg);
       overflow: hidden;
       -webkit-tap-highlight-color: transparent;
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
@@ -110,6 +114,30 @@
   </div>
 
   <script>
+    window.jcSyncThemeColor = function (hex, isLight) {
+      try {
+        document.documentElement.style.setProperty('--jc-bg', hex);
+        document.documentElement.style.backgroundColor = hex;
+        if (document.body) document.body.style.backgroundColor = hex;
+        var meta = document.getElementById('jc-theme-color') || document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', hex);
+        var iosMeta = document.getElementById('jc-ios-status-bar') || document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+        if (iosMeta) iosMeta.setAttribute('content', isLight ? 'default' : 'black-translucent');
+      } catch (_) {}
+    };
+
+    (function () {
+      try {
+        var params = new URLSearchParams(window.location.search);
+        if (params.has('_u')) {
+          params.delete('_u');
+          var q = params.toString();
+          var clean = window.location.pathname + (q ? '?' + q : '') + window.location.hash;
+          window.history.replaceState(null, '', clean);
+        }
+      } catch (_) {}
+    })();
+
     window.addEventListener('flutter-first-frame', function () {
       var splash = document.getElementById('jc-splash');
       if (splash) {
@@ -121,6 +149,25 @@
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker
           .register('sw.js', { updateViaCache: 'none' })
+          .then(function (reg) {
+            window.__jcSwReg = reg;
+            function notifySwUpdate() {
+              try {
+                window.dispatchEvent(new CustomEvent('jc-sw-update-ready'));
+              } catch (_) {}
+            }
+            if (reg.waiting) notifySwUpdate();
+            reg.addEventListener('updatefound', function () {
+              var installing = reg.installing;
+              if (!installing) return;
+              installing.addEventListener('statechange', function () {
+                if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+                  notifySwUpdate();
+                }
+              });
+            });
+            try { reg.update(); } catch (_) {}
+          })
           .catch(function () {});
       }
     });

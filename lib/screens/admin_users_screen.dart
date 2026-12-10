@@ -48,7 +48,7 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -57,15 +57,15 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                           style: TextStyle(
                             fontSize: 17,
                             fontWeight: FontWeight.w800,
-                            color: Colors.white,
+                            color: GlassPalette.inkPrimary(context),
                           ),
                         ),
-                        SizedBox(height: 2),
+                        const SizedBox(height: 2),
                         Text(
                           'Creates a Supabase Auth user (or links an existing JC-BEST auth email) to the Appraisal app with Control Room or Class Assessment duty.',
                           style: TextStyle(
                             fontSize: 12,
-                            color: GlassPalette.textSecondary,
+                            color: GlassPalette.inkSecondary(context),
                           ),
                         ),
                       ],
@@ -98,10 +98,10 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
         const SizedBox(height: 14),
 
         if (filtered.isEmpty)
-          const GlassCard(
+          GlassCard(
             child: Text(
               'No user profiles found. Tap "Add User" to create your Directorate officers.',
-              style: TextStyle(color: GlassPalette.textSecondary),
+              style: TextStyle(color: GlassPalette.inkSecondary(context)),
             ),
           )
         else
@@ -114,11 +114,11 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
 
             return GlassCard(
               margin: const EdgeInsets.only(bottom: 10),
-              tintColor: user.isSuspended ? GlassPalette.rose : Colors.white,
+              tintColor: user.isSuspended ? GlassPalette.rose : null,
               tintAlpha: user.isSuspended ? 0.10 : 0.08,
               borderColor: user.isSuspended
                   ? GlassPalette.rose.withValues(alpha: 0.35)
-                  : Colors.white.withValues(alpha: 0.18),
+                  : GlassPalette.subtleTileBorder(context),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -130,17 +130,17 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                           children: [
                             Text(
                               user.fullName,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 15,
                                 fontWeight: FontWeight.w800,
-                                color: Colors.white,
+                                color: GlassPalette.inkPrimary(context),
                               ),
                             ),
                             Text(
                               user.email,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 12,
-                                color: GlassPalette.textMuted,
+                                color: GlassPalette.inkMuted(context),
                               ),
                             ),
                           ],
@@ -179,7 +179,10 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                     ],
                   ),
                   if (!isProtected) ...[
-                    const Divider(height: 20, color: Colors.white12),
+                    Divider(
+                      height: 20,
+                      color: GlassPalette.dividerColor(context),
+                    ),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
@@ -244,14 +247,17 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: GlassPalette.bgMid,
-        title: const Text(
+        backgroundColor: GlassPalette.surfaceDialog(ctx),
+        title: Text(
           'Delete User Account?',
-          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+          style: TextStyle(
+            color: GlassPalette.inkPrimary(ctx),
+            fontWeight: FontWeight.w800,
+          ),
         ),
         content: Text(
           'Permanently delete ${user.fullName} (${user.email})? Historical assessments will remain preserved for appraisal calculations.',
-          style: const TextStyle(color: GlassPalette.textSecondary),
+          style: TextStyle(color: GlassPalette.inkSecondary(ctx)),
         ),
         actions: [
           TextButton(
@@ -303,10 +309,13 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          backgroundColor: GlassPalette.bgMid,
-          title: const Text(
+          backgroundColor: GlassPalette.surfaceDialog(ctx),
+          title: Text(
             'Add Directorate Auth User',
-            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800),
+            style: TextStyle(
+              color: GlassPalette.inkPrimary(ctx),
+              fontWeight: FontWeight.w800,
+            ),
           ),
           content: SingleChildScrollView(
             child: Column(
@@ -344,11 +353,11 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                 const SizedBox(height: 10),
                 DropdownButtonFormField<UserRole>(
                   initialValue: role,
-                  dropdownColor: GlassPalette.bgIndigo,
-                  style: const TextStyle(color: Colors.white),
-                  decoration: const InputDecoration(
+                  dropdownColor: GlassPalette.surfaceDialog(ctx),
+                  style: TextStyle(color: GlassPalette.inkPrimary(ctx)),
+                  decoration: InputDecoration(
                     labelText: 'Appraisal App Role',
-                    labelStyle: TextStyle(color: GlassPalette.textMuted),
+                    labelStyle: TextStyle(color: GlassPalette.inkMuted(ctx)),
                   ),
                   items: const [UserRole.directorate, UserRole.admin]
                       .map(
@@ -362,11 +371,11 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                 const SizedBox(height: 8),
                 DropdownButtonFormField<DutyMode>(
                   initialValue: dutyMode,
-                  dropdownColor: GlassPalette.bgIndigo,
-                  style: const TextStyle(color: Colors.white),
-                  decoration: const InputDecoration(
+                  dropdownColor: GlassPalette.surfaceDialog(ctx),
+                  style: TextStyle(color: GlassPalette.inkPrimary(ctx)),
+                  decoration: InputDecoration(
                     labelText: 'Assessment Duty Tag',
-                    labelStyle: TextStyle(color: GlassPalette.textMuted),
+                    labelStyle: TextStyle(color: GlassPalette.inkMuted(ctx)),
                   ),
                   items: DutyMode.values
                       .map(
