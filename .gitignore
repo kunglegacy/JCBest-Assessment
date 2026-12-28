@@ -50,3 +50,9 @@ app.*.map.json
 
 # Supabase CLI temp state
 supabase/.temp/
+
+# Android release signing secrets (never commit)
+*.jks
+*.keystore
+android/key.properties
+android/KEYSTORE_SETUP.txt
