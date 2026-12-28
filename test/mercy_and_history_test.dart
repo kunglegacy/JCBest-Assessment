@@ -195,7 +195,7 @@ void main() {
     );
 
     testWidgets(
-      'Checklist 2: AdminConfigScreen removes Wednesday/Friday from Night/CBT & normalizes legacy config',
+      'Checklist 2: AdminConfigScreen supports Friday & Wednesday for CBT Days',
       (tester) async {
         tester.view.physicalSize = const Size(1280, 900);
         tester.view.devicePixelRatio = 1.0;
@@ -220,10 +220,10 @@ void main() {
 
         expect(find.text('MON'), findsOneWidget);
         expect(find.text('TUES'), findsOneWidget);
+        expect(find.text('WED'), findsOneWidget);
         expect(find.text('THURS'), findsOneWidget);
+        expect(find.text('FRI'), findsOneWidget);
         expect(find.text('SAT/SUN'), findsOneWidget);
-        expect(find.text('WED'), findsNothing);
-        expect(find.text('FRI'), findsNothing);
       },
     );
 
@@ -436,6 +436,7 @@ void main() {
         // Attempting to upload Teacher B (PRI-02, still locked) is REJECTED!
         final wbB = OoxmlTemplateWorkbook.fromBytes(exported);
         final wedB = wbB.sheet('WEDNESDAY');
+        wedB.setString('D8', 'NIL');
         wedB.setString('E8', 'Basic 3B');
         wedB.setString('E9', 'English Language');
         for (final g in DailySheetService.subParamRows) {
@@ -647,5 +648,124 @@ void main() {
         expect(find.textContaining('PRI-02'), findsWidgets);
       },
     );
+
+    test('Class target 15-40m, paused draft duration, and Night/Saturday Mercy Unlock', () async {
+      final officer = _officerUser();
+      final admin = _adminUser();
+      const config = AppraisalConfig();
+
+      // 1. 15-40 min class compliance bounds
+      final sub35m = AssessmentSubmission(
+        id: 'dur-35',
+        teacherId: 't-1',
+        teacherCode: 'PRI-01',
+        enteredTeacherName: 'TEACHER ONE',
+        matchedTeacherName: 'TEACHER ONE',
+        officerId: officer.id,
+        officerName: officer.fullName,
+        category: AssessmentCategory.nurseryPrimary,
+        weekNumber: 1,
+        cycleNumber: 1,
+        dayOfWeek: 'Monday',
+        date: DateTime(2026, 9, 14),
+        durationSeconds: 35 * 60,
+        subScores: const {0: [3.0, 3.0, 3.0, 3.0, 3.0]},
+      );
+      expect(sub35m.durationCompliance, DurationCompliance.onTarget);
+      expect(sub35m.durationCompliance.label, '15–40m');
+
+      final sub41m = AssessmentSubmission(
+        id: 'dur-41',
+        teacherId: 't-1',
+        teacherCode: 'PRI-01',
+        enteredTeacherName: 'TEACHER ONE',
+        matchedTeacherName: 'TEACHER ONE',
+        officerId: officer.id,
+        officerName: officer.fullName,
+        category: AssessmentCategory.nurseryPrimary,
+        weekNumber: 1,
+        cycleNumber: 1,
+        dayOfWeek: 'Monday',
+        date: DateTime(2026, 9, 14),
+        durationSeconds: 41 * 60,
+        subScores: const {0: [3.0, 3.0, 3.0, 3.0, 3.0]},
+      );
+      expect(sub41m.durationCompliance, DurationCompliance.overMax);
+      expect(sub41m.durationCompliance.label, 'Over 40m');
+
+      // 2. Night & Saturday Mercy Unlock + Draft timer pause
+      final nightSlot = AllocationSlot(
+        id: 'ng-wk1',
+        termTitle: config.termTitle,
+        weekNumber: 1,
+        dayOfWeek: 'Night',
+        scheduledDate: DateTime(2026, 9, 17),
+        category: AssessmentCategory.nightSchool,
+        positionLabel: 'NIGHT BOYS',
+        dutyMode: DutyMode.classAssessment,
+        officerId: officer.id,
+        officerName: officer.fullName,
+        department: 'NIGHT',
+        staffCodes: const ['1B'],
+      );
+      final satSlot = AllocationSlot(
+        id: 'sat-wk2',
+        termTitle: config.termTitle,
+        weekNumber: 2,
+        dayOfWeek: 'Saturday',
+        scheduledDate: DateTime(2026, 9, 26),
+        category: AssessmentCategory.saturdaySchool,
+        positionLabel: 'SATURDAY PRI',
+        dutyMode: DutyMode.classAssessment,
+        officerId: officer.id,
+        officerName: officer.fullName,
+        department: 'PRIMARY',
+        staffCodes: const ['PRI-02'],
+      );
+      final store = AppraisalStore(offlineTestMode: true)
+        ..seedTestSession(
+          user: admin,
+          allocations: [nightSlot, satSlot],
+          config: config,
+        );
+
+      final now = DateTime(2026, 9, 28, 10, 0);
+      await store.unlockMissedAssessments(
+        targets: [
+          (slot: nightSlot, teacherCode: '1B'),
+          (slot: satSlot, teacherCode: 'PRI-02'),
+        ],
+        now: now,
+      );
+      expect(store.isMercyUnlockedForSlot(nightSlot, '1B', now: now), isTrue);
+      expect(store.isMercyUnlockedForSlot(satSlot, 'PRI-02', now: now), isTrue);
+
+      // Draft preserves elapsed seconds (paused timer)
+      final draft = AssessmentSubmission(
+        id: 'draft-pause-1',
+        teacherId: 't-1',
+        teacherCode: 'PRI-01',
+        enteredTeacherName: 'TEACHER ONE',
+        matchedTeacherName: 'TEACHER ONE',
+        officerId: officer.id,
+        officerName: officer.fullName,
+        category: AssessmentCategory.nurseryPrimary,
+        weekNumber: 1,
+        cycleNumber: 1,
+        dayOfWeek: 'Monday',
+        date: DateTime(2026, 9, 14),
+        isDraft: true,
+        durationSeconds: 425,
+        subScores: {
+          for (var i = 0; i < kAssessmentRubric.length; i++)
+            i: List<double>.filled(
+              kAssessmentRubric[i].subParameters.length,
+              3.0,
+            ),
+        },
+      );
+      await store.saveOfflineDraft(draft);
+      expect(store.manualDrafts.first.durationSeconds, equals(425));
+    });
   });
 }

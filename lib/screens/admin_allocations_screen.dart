@@ -32,6 +32,14 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
   int _selectedWeek = 1;
   String? _selectedDay;
   bool _busy = false;
+  final TextEditingController _officerSearchCtrl = TextEditingController();
+  String _officerQuery = '';
+
+  @override
+  void dispose() {
+    _officerSearchCtrl.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -43,23 +51,13 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
         ? store.draftAllocations
         : store.allocations;
 
-    final filtered = activePlanSlots
-        .where((s) => s.weekNumber == selectedWeek)
-        .where(
-          (s) =>
-              _selectedDay == null ||
-              s.dayOfWeek.toLowerCase() == _selectedDay!.toLowerCase(),
-        )
-        .toList()
-      ..sort((a, b) {
-        final d = a.scheduledDate.compareTo(b.scheduledDate);
-        if (d != 0) return d;
-        return a.officerName.compareTo(b.officerName);
-      });
-
-    final activeDirCount = store.allProfiles
-        .where((p) => p.isEligibleForAllocation)
-        .length;
+    final officerEmailById = <String, String>{
+      for (final p in store.allProfiles) p.id.trim(): p.email.trim(),
+    };
+    final officerEmailByName = <String, String>{
+      for (final p in store.allProfiles)
+        p.fullName.trim().toUpperCase(): p.email.trim(),
+    };
 
     final assessableTeachers = store.teachers
         .where((t) => !TeacherCode.isNonTeachingOperational(t))
@@ -75,6 +73,42 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
         if (s.nightCode.trim().isNotEmpty)
           s.nightCode.trim().toUpperCase(): s.name,
     };
+
+    final queryLower = _officerQuery.trim().toLowerCase();
+    final filtered = activePlanSlots
+        .where((s) => s.weekNumber == selectedWeek)
+        .where(
+          (s) =>
+              _selectedDay == null ||
+              s.dayOfWeek.toLowerCase() == _selectedDay!.toLowerCase(),
+        )
+        .where((s) {
+          if (queryLower.isEmpty) return true;
+          if (s.officerName.toLowerCase().contains(queryLower)) return true;
+          final oid = (s.officerId ?? '').trim();
+          final email = (oid.isNotEmpty ? officerEmailById[oid] : null) ??
+              officerEmailByName[s.officerName.trim().toUpperCase()] ??
+              '';
+          if (email.toLowerCase().contains(queryLower)) return true;
+          if (s.department.toLowerCase().contains(queryLower)) return true;
+          for (final rawCode in s.staffCodes) {
+            final c = rawCode.trim();
+            if (c.toLowerCase().contains(queryLower)) return true;
+            final tName = teacherNameByCode[c.toUpperCase()] ?? '';
+            if (tName.toLowerCase().contains(queryLower)) return true;
+          }
+          return false;
+        })
+        .toList()
+      ..sort((a, b) {
+        final d = a.scheduledDate.compareTo(b.scheduledDate);
+        if (d != 0) return d;
+        return a.officerName.compareTo(b.officerName);
+      });
+
+    final activeDirCount = store.allProfiles
+        .where((p) => p.isEligibleForAllocation)
+        .length;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 110),
@@ -320,6 +354,140 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
         ],
         const SizedBox(height: 14),
 
+        // Officer Week Visibility Control (Admin only)
+        Builder(
+          builder: (ctx) {
+            final effectiveVisible = store.config.effectiveVisibleWeeks;
+            final visibleCount = effectiveVisible
+                .where((w) => w >= 1 && w <= totalWeeks)
+                .length;
+            return GlassCard(
+              tintColor: visibleCount == 0
+                  ? GlassPalette.rose
+                  : GlassPalette.emerald,
+              tintAlpha: 0.08,
+              borderColor: (visibleCount == 0
+                      ? GlassPalette.rose
+                      : GlassPalette.emerald)
+                  .withValues(alpha: 0.30),
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        visibleCount == 0
+                            ? Icons.visibility_off_rounded
+                            : Icons.visibility_rounded,
+                        size: 18,
+                        color: GlassPalette.accentInk(
+                          ctx,
+                          visibleCount == 0
+                              ? GlassPalette.rose
+                              : GlassPalette.emerald,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Officer Week Visibility ($visibleCount/$totalWeeks visible)',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                            color: GlassPalette.inkPrimary(ctx),
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size(0, 28),
+                        ),
+                        onPressed: _busy
+                            ? null
+                            : () async {
+                                final all = Set<int>.from(
+                                  List.generate(totalWeeks, (i) => i + 1),
+                                );
+                                await store.setVisibleWeeksForOfficers(all);
+                              },
+                        child: const Text(
+                          'Show All',
+                          style: TextStyle(fontSize: 11.5),
+                        ),
+                      ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size(0, 28),
+                        ),
+                        onPressed: _busy
+                            ? null
+                            : () => store.setVisibleWeeksForOfficers(const {}),
+                        child: Text(
+                          'Hide All',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: GlassPalette.accentInk(
+                              ctx,
+                              GlassPalette.rose,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    'Only selected weeks are visible & downloadable by officers. Admins always see all weeks.',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: GlassPalette.inkSecondary(ctx),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: List.generate(totalWeeks, (i) {
+                      final wk = i + 1;
+                      final isVisible = effectiveVisible.contains(wk);
+                      return GlassPill(
+                        label: 'Wk $wk',
+                        icon: isVisible
+                            ? Icons.visibility_rounded
+                            : Icons.visibility_off_rounded,
+                        color: isVisible
+                            ? GlassPalette.emerald
+                            : GlassPalette.rose,
+                        selected: isVisible,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 4,
+                        ),
+                        fontSize: 11,
+                        onTap: _busy
+                            ? null
+                            : () async {
+                                final next = Set<int>.from(effectiveVisible);
+                                if (isVisible) {
+                                  next.remove(wk);
+                                } else {
+                                  next.add(wk);
+                                }
+                                await store.setVisibleWeeksForOfficers(next);
+                              },
+                      );
+                    }),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 12),
+
         // Configured Active Weeks Selector (strictly 1..totalWeeks)
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
@@ -386,21 +554,64 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
             ],
           ),
         ),
+        // Officer Search Bar
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: GlassTextField(
+                controller: _officerSearchCtrl,
+                hint: 'Search officer name, email, or teacher code...',
+                prefixIcon: Icons.search_rounded,
+                onChanged: (val) => setState(() => _officerQuery = val),
+              ),
+            ),
+            if (_officerQuery.trim().isNotEmpty) ...[
+              const SizedBox(width: 8),
+              IconButton(
+                tooltip: 'Clear search',
+                onPressed: () {
+                  _officerSearchCtrl.clear();
+                  setState(() => _officerQuery = '');
+                },
+                icon: Icon(
+                  Icons.close_rounded,
+                  color: GlassPalette.inkSecondary(context),
+                ),
+              ),
+            ],
+          ],
+        ),
         const SizedBox(height: 12),
 
         if (filtered.isEmpty)
           GlassCard(
             child: Text(
-              _selectedDay == 'Night' &&
-                      activePlanSlots
-                          .where(
-                            (s) => s.category == AssessmentCategory.nightSchool,
-                          )
-                          .isEmpty
-                  ? 'No Night assessment codes found in database.'
-                  : 'No allocation slots for this filter yet. Click "Auto-Generate Plan" above.',
+              _officerQuery.trim().isNotEmpty
+                  ? 'No officer allocations match "${_officerQuery.trim()}" for Week $selectedWeek.'
+                  : (_selectedDay == 'Night' &&
+                          activePlanSlots
+                              .where(
+                                (s) =>
+                                    s.category ==
+                                    AssessmentCategory.nightSchool,
+                              )
+                              .isEmpty
+                      ? 'No Night assessment codes found in database.'
+                      : 'No allocation slots for this filter yet. Click "Auto-Generate Plan" above.'),
               style: TextStyle(color: GlassPalette.inkSecondary(context)),
             ),
+          )
+        else if (_selectedDay == null)
+          ..._buildGroupedOfficerCards(
+            context: context,
+            store: store,
+            slots: filtered,
+            activePlanSlots: activePlanSlots,
+            assessableTeachers: assessableTeachers,
+            teacherNameByCode: teacherNameByCode,
+            officerEmailById: officerEmailById,
+            officerEmailByName: officerEmailByName,
           )
         else
           ...List.generate(filtered.length, (slotIndex) {
@@ -411,6 +622,8 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                 slot.scheduledDate.toIso8601String().split('T').first;
             final isAllSupervision =
                 slot.officerName.trim().toUpperCase() == 'ALL';
+            final sortedSlotCodes = List<String>.from(slot.staffCodes)
+              ..sort(compareStaffCodesNaturally);
             return GlassCard(
               margin: const EdgeInsets.only(bottom: 10),
               tintColor: accent,
@@ -467,8 +680,6 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                                   : () => _openSplitSlotDialog(context, slot),
                             ),
                           if ((store.currentUser?.isAdmin ?? false) &&
-                              slot.category != AssessmentCategory.saturdaySchool &&
-                              slot.category != AssessmentCategory.nightSchool &&
                               DateGuardrail.isPastDate(
                                 slot.scheduledDate,
                                 now: widget.nowOverride,
@@ -552,7 +763,7 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                     runSpacing: 6,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      ...slot.staffCodes.map(
+                      ...sortedSlotCodes.map(
                         (c) => Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 8,
@@ -664,6 +875,442 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
           }),
       ],
     );
+  }
+
+  static int _daySortWeight(AllocationSlot slot) {
+    final d = slot.dayOfWeek.trim().toLowerCase();
+    if (d == 'monday') return 1;
+    if (d == 'tuesday') return 2;
+    if (d == 'wednesday') return 3;
+    if (d == 'thursday') return 4;
+    if (d == 'friday') return 5;
+    if (d == 'saturday') return 6;
+    if (d == 'night' || slot.category == AssessmentCategory.nightSchool) {
+      return 7;
+    }
+    return 8;
+  }
+
+  List<Widget> _buildGroupedOfficerCards({
+    required BuildContext context,
+    required AppraisalStore store,
+    required List<AllocationSlot> slots,
+    required List<AllocationSlot> activePlanSlots,
+    required List<TeacherProfile> assessableTeachers,
+    required Map<String, String> teacherNameByCode,
+    required Map<String, String> officerEmailById,
+    required Map<String, String> officerEmailByName,
+  }) {
+    final grouped = <String, List<AllocationSlot>>{};
+    for (final slot in slots) {
+      final oid = (slot.officerId ?? '').trim();
+      final key = oid.isNotEmpty
+          ? 'id:$oid'
+          : 'name:${slot.officerName.trim().toUpperCase()}';
+      grouped.putIfAbsent(key, () => <AllocationSlot>[]).add(slot);
+    }
+
+    final entries = grouped.entries.toList()
+      ..sort((a, b) {
+        final nameA = a.value.first.officerName.trim().toUpperCase();
+        final nameB = b.value.first.officerName.trim().toUpperCase();
+        final isAllA = nameA == 'ALL';
+        final isAllB = nameB == 'ALL';
+        if (isAllA != isAllB) return isAllA ? 1 : -1;
+        return nameA.compareTo(nameB);
+      });
+
+    return List.generate(entries.length, (officerIdx) {
+      final officerSlots = List<AllocationSlot>.from(entries[officerIdx].value)
+        ..sort((a, b) {
+          final w = _daySortWeight(a).compareTo(_daySortWeight(b));
+          if (w != 0) return w;
+          return a.scheduledDate.compareTo(b.scheduledDate);
+        });
+      final first = officerSlots.first;
+      final officerName = first.officerName.trim();
+      final isAllSupervision = officerName.toUpperCase() == 'ALL';
+      final oid = (first.officerId ?? '').trim();
+      final email = (oid.isNotEmpty ? officerEmailById[oid] : null) ??
+          officerEmailByName[officerName.toUpperCase()] ??
+          '';
+      final totalCodes =
+          officerSlots.fold<int>(0, (sum, s) => sum + s.staffCodes.length);
+      final initial =
+          officerName.isNotEmpty ? officerName.substring(0, 1).toUpperCase() : '?';
+
+      return GlassCard(
+        margin: const EdgeInsets.only(bottom: 12),
+        tintColor: isAllSupervision ? GlassPalette.violet : GlassPalette.cyan,
+        tintAlpha: 0.08,
+        borderColor: (isAllSupervision ? GlassPalette.violet : GlassPalette.cyan)
+            .withValues(alpha: 0.30),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 34,
+                  height: 34,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: (isAllSupervision
+                            ? GlassPalette.violet
+                            : GlassPalette.cyan)
+                        .withValues(alpha: 0.22),
+                    border: Border.all(
+                      color: (isAllSupervision
+                              ? GlassPalette.violet
+                              : GlassPalette.cyan)
+                          .withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: Text(
+                    initial,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w900,
+                      color: GlassPalette.accentInk(
+                        context,
+                        isAllSupervision
+                            ? GlassPalette.violet
+                            : GlassPalette.cyan,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${officerIdx + 1}. $officerName',
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w800,
+                          color: GlassPalette.inkPrimary(context),
+                        ),
+                      ),
+                      if (email.isNotEmpty)
+                        Text(
+                          email,
+                          style: TextStyle(
+                            fontSize: 11.2,
+                            color: GlassPalette.inkSecondary(context),
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                    ],
+                  ),
+                ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    GlassPill(
+                      label:
+                          '${officerSlots.length} ${officerSlots.length == 1 ? 'Day' : 'Days'}',
+                      color: GlassPalette.violet,
+                      selected: true,
+                      fontSize: 10,
+                    ),
+                    GlassPill(
+                      label: '$totalCodes codes',
+                      color: GlassPalette.cyan,
+                      selected: true,
+                      fontSize: 10,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            ...List.generate(officerSlots.length, (dayIdx) {
+              final slot = officerSlots[dayIdx];
+              final accent = GlassPalette.accentForCategory(slot.category);
+              final dateStr =
+                  slot.scheduledDate.toIso8601String().split('T').first;
+              final sortedSlotCodes = List<String>.from(slot.staffCodes)
+                ..sort(compareStaffCodesNaturally);
+
+              return Container(
+                margin: EdgeInsets.only(
+                  bottom: dayIdx == officerSlots.length - 1 ? 0 : 8,
+                ),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  color: accent.withValues(
+                    alpha: GlassPalette.isLight(context) ? 0.06 : 0.10,
+                  ),
+                  border: Border.all(
+                    color: accent.withValues(alpha: 0.28),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    LayoutBuilder(
+                      builder: (ctx, constraints) {
+                        final isCompact = constraints.maxWidth < 430;
+                        final dayHeader = Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 7,
+                              height: 7,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: accent,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                '${slot.dayOfWeek} ($dateStr)',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w800,
+                                  color: GlassPalette.inkPrimary(ctx),
+                                ),
+                              ),
+                            ),
+                          ],
+                        );
+                        final pills = Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            if (slot.isManuallyPinned)
+                              const GlassPill(
+                                label: 'Pinned',
+                                icon: Icons.push_pin_rounded,
+                                color: GlassPalette.emerald,
+                                selected: true,
+                                fontSize: 10,
+                              ),
+                            GlassPill(
+                              label: '${slot.staffCodes.length} codes',
+                              color: GlassPalette.cyan,
+                              selected: true,
+                              fontSize: 10,
+                            ),
+                            if (!isAllSupervision)
+                              GlassPill(
+                                label: 'Split',
+                                icon: Icons.call_split_rounded,
+                                color: GlassPalette.amber,
+                                selected: true,
+                                fontSize: 10,
+                                onTap: slot.staffCodes.isEmpty || _busy
+                                    ? null
+                                    : () => _openSplitSlotDialog(context, slot),
+                              ),
+                            if ((store.currentUser?.isAdmin ?? false) &&
+                                DateGuardrail.isPastDate(
+                                  slot.scheduledDate,
+                                  now: widget.nowOverride,
+                                ) &&
+                                slot.staffCodes.isNotEmpty)
+                              Builder(
+                                builder: (_) {
+                                  final schedType =
+                                      AssessmentMercyUnlock.scheduleTypeForSlot(
+                                    slot,
+                                  );
+                                  final slotOfficerId =
+                                      (slot.officerId ?? '').trim();
+                                  final activeCount =
+                                      slot.staffCodes.where((raw) {
+                                    final code = raw.trim().toUpperCase();
+                                    return store.mercyUnlocks.any(
+                                      (u) =>
+                                          u.isActive(now: widget.nowOverride) &&
+                                          u.matchesTarget(
+                                            officerId: slotOfficerId,
+                                            teacherCode: code,
+                                            assessmentDate: slot.scheduledDate,
+                                            scheduleType: schedType,
+                                          ),
+                                    );
+                                  }).length;
+                                  return GlassPill(
+                                    label: activeCount > 0
+                                        ? 'Unlock ($activeCount)'
+                                        : 'Unlock',
+                                    icon: activeCount > 0
+                                        ? Icons.lock_open_rounded
+                                        : Icons.lock_clock_rounded,
+                                    color: activeCount > 0
+                                        ? GlassPalette.emerald
+                                        : GlassPalette.rose,
+                                    selected: true,
+                                    fontSize: 10,
+                                    onTap: _busy
+                                        ? null
+                                        : () => _openUnlockSlotDialog(
+                                              context,
+                                              slot,
+                                              teacherNameByCode,
+                                            ),
+                                  );
+                                },
+                              ),
+                          ],
+                        );
+                        if (isCompact) {
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              dayHeader,
+                              const SizedBox(height: 6),
+                              pills,
+                            ],
+                          );
+                        }
+                        return Row(
+                          children: [
+                            Expanded(child: dayHeader),
+                            const SizedBox(width: 8),
+                            pills,
+                          ],
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${slot.category.label} • ${slot.positionLabel} • ${slot.department}',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: GlassPalette.accentInk(context, accent),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 7),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        ...sortedSlotCodes.map(
+                          (c) => Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(20),
+                              color: accent.withValues(alpha: 0.18),
+                              border: Border.all(
+                                color: accent.withValues(alpha: 0.42),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  c,
+                                  style: TextStyle(
+                                    color: GlassPalette.inkPrimary(context),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                if (!isAllSupervision && !_busy) ...[
+                                  const SizedBox(width: 4),
+                                  InkWell(
+                                    onTap: () => store.removeCodeFromSlot(
+                                      targetSlot: slot,
+                                      code: c,
+                                    ),
+                                    child: Icon(
+                                      Icons.close_rounded,
+                                      size: 13,
+                                      color: GlassPalette.accentInk(
+                                        context,
+                                        accent,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                        if (!isAllSupervision && assessableTeachers.isNotEmpty)
+                          SizedBox(
+                            width: 195,
+                            child: DropdownButtonFormField<String>(
+                              key: ValueKey(
+                                'grp_add_${slot.id}_${slot.staffCodes.length}',
+                              ),
+                              initialValue: null,
+                              isExpanded: true,
+                              isDense: true,
+                              dropdownColor: GlassPalette.surfaceDialog(context),
+                              hint: Text(
+                                '+ Add Code (Append)',
+                                style: TextStyle(
+                                  color: GlassPalette.accentInk(
+                                    context,
+                                    GlassPalette.cyan,
+                                  ),
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              style: TextStyle(
+                                color: GlassPalette.inkPrimary(context),
+                                fontSize: 11.5,
+                              ),
+                              decoration: const InputDecoration(
+                                isDense: true,
+                                contentPadding: EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                              ),
+                              items: assessableTeachers
+                                  .map(
+                                    (t) => DropdownMenuItem<String>(
+                                      value: t.code.trim().toUpperCase(),
+                                      child: Text(
+                                        '${t.code.trim().toUpperCase()} - ${t.name}',
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: _busy
+                                  ? null
+                                  : (selectedCode) {
+                                      if (selectedCode == null) return;
+                                      _handleAppendCodeOnSlot(
+                                        context: context,
+                                        slot: slot,
+                                        targetRowNumber: officerIdx + 1,
+                                        selectedCode: selectedCode,
+                                        teacherName:
+                                            teacherNameByCode[selectedCode] ??
+                                                selectedCode,
+                                        activePlanSlots: activePlanSlots,
+                                      );
+                                    },
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ],
+        ),
+      );
+    });
   }
 
   Future<void> _handleAppendCodeOnSlot({
@@ -1736,7 +2383,8 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
           final normalizedCodes = slot.staffCodes
               .map((c) => c.trim().toUpperCase())
               .where((c) => c.isNotEmpty)
-              .toList();
+              .toList()
+            ..sort(compareStaffCodesNaturally);
           final lockableCodes = normalizedCodes
               .where((c) => !isSubmitted(c) && activeUnlockFor(c) == null)
               .toList();

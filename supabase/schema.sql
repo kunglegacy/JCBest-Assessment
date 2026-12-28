@@ -169,20 +169,10 @@ ALTER TABLE public.appraisal_drafts ADD COLUMN IF NOT EXISTS draft_type TEXT NOT
 ALTER TABLE public.appraisal_drafts ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ;
 ALTER TABLE public.appraisal_drafts ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;
 ALTER TABLE public.appraisal_drafts ADD COLUMN IF NOT EXISTS duration_seconds INT NOT NULL DEFAULT 0;
-
--- 6. APPRAISAL AUDIT LOGS
-CREATE TABLE IF NOT EXISTS public.appraisal_audit_logs (
-  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  actor_user_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
-  actor_name    TEXT NOT NULL,
-  action        TEXT NOT NULL,
-  entity_type   TEXT NOT NULL,
-  entity_id     TEXT,
-  details       JSONB NOT NULL DEFAULT '{}'::jsonb,
-  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-CREATE INDEX IF NOT EXISTS idx_appraisal_audit_created ON public.appraisal_audit_logs(created_at DESC);
+ALTER TABLE public.appraisal_drafts ADD COLUMN IF NOT EXISTS assessment_context TEXT NOT NULL DEFAULT 'class_assessment';
+ALTER TABLE public.appraisal_drafts ADD COLUMN IF NOT EXISTS photo_attachments JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE public.appraisal_drafts ADD COLUMN IF NOT EXISTS teacher_name_snapshot TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.appraisal_drafts ADD COLUMN IF NOT EXISTS teacher_code_snapshot TEXT NOT NULL DEFAULT '';
 
 -- ============================================================================
 -- TRIGGERS: TIMESTAMPS, OWNER PROTECTION & ASSESSMENT GUARDRAILS
@@ -339,7 +329,6 @@ ALTER TABLE public.appraisal_term_config ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.appraisal_allocations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.appraisal_assessments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.appraisal_drafts ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.appraisal_audit_logs ENABLE ROW LEVEL SECURITY;
 
 -- appraisal_user_roles
 DROP POLICY IF EXISTS "appraisal_roles_select" ON public.appraisal_user_roles;
@@ -420,26 +409,17 @@ CREATE POLICY "appraisal_assess_officer_update"
 
 -- appraisal_drafts
 DROP POLICY IF EXISTS "appraisal_drafts_admin_select" ON public.appraisal_drafts;
-CREATE POLICY "appraisal_drafts_admin_select"
-  ON public.appraisal_drafts FOR SELECT
-  USING (public.appraisal_is_admin());
+DROP POLICY IF EXISTS "appraisal_drafts_admin_all" ON public.appraisal_drafts;
+CREATE POLICY "appraisal_drafts_admin_all"
+  ON public.appraisal_drafts FOR ALL
+  USING (public.appraisal_is_admin())
+  WITH CHECK (public.appraisal_is_admin());
 
 DROP POLICY IF EXISTS "appraisal_drafts_officer_all" ON public.appraisal_drafts;
 CREATE POLICY "appraisal_drafts_officer_all"
   ON public.appraisal_drafts FOR ALL
   USING (public.appraisal_is_active_user() AND officer_user_id = auth.uid())
   WITH CHECK (public.appraisal_is_active_user() AND officer_user_id = auth.uid());
-
--- appraisal_audit_logs
-DROP POLICY IF EXISTS "appraisal_audit_admin_select" ON public.appraisal_audit_logs;
-CREATE POLICY "appraisal_audit_admin_select"
-  ON public.appraisal_audit_logs FOR SELECT
-  USING (public.appraisal_is_admin());
-
-DROP POLICY IF EXISTS "appraisal_audit_active_insert" ON public.appraisal_audit_logs;
-CREATE POLICY "appraisal_audit_active_insert"
-  ON public.appraisal_audit_logs FOR INSERT
-  WITH CHECK (public.appraisal_is_active_user() AND actor_user_id = auth.uid());
 
 -- Ensure authenticated Appraisal users can read shared school tables, and Admins can manage staff
 GRANT SELECT ON public.staff TO authenticated;
@@ -521,8 +501,7 @@ BEGIN
     'appraisal_term_config',
     'appraisal_allocations',
     'appraisal_assessments',
-    'appraisal_drafts',
-    'appraisal_audit_logs'
+    'appraisal_drafts'
   ] LOOP
     IF NOT EXISTS (
       SELECT 1 FROM pg_publication_tables

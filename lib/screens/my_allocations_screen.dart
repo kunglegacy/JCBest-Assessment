@@ -49,16 +49,25 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
     final user = store.currentUser;
     final mySlots = store.myAllocations;
 
-    var maxWeek = 9;
+    var maxWeek = store.config.totalWeeks.clamp(1, 14);
     for (final s in mySlots) {
       if (s.weekNumber > maxWeek) maxWeek = s.weekNumber;
     }
     if (store.effectiveCurrentWeek > maxWeek) {
       maxWeek = store.effectiveCurrentWeek.clamp(1, 14);
     }
+    final visibleWeekOptions = List.generate(maxWeek, (i) => i + 1)
+        .where((wk) => store.isWeekVisibleToCurrentUser(wk))
+        .toList();
+    final activeSelectedWeek = (_selectedWeek != null &&
+            visibleWeekOptions.contains(_selectedWeek))
+        ? _selectedWeek
+        : null;
 
     final weekSlots = mySlots
-        .where((s) => _selectedWeek == null || s.weekNumber == _selectedWeek)
+        .where(
+          (s) => activeSelectedWeek == null || s.weekNumber == activeSelectedWeek,
+        )
         .where(
           (s) =>
               _selectedDay == null ||
@@ -304,14 +313,13 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
                   onTap: () => setState(() => _selectedWeek = null),
                 ),
               ),
-              ...List.generate(maxWeek, (i) {
-                final wk = i + 1;
+              ...visibleWeekOptions.map((wk) {
                 return Padding(
                   padding: const EdgeInsets.only(right: 7),
                   child: GlassPill(
                     label: 'Wk $wk',
                     color: GlassPalette.cyan,
-                    selected: _selectedWeek == wk,
+                    selected: activeSelectedWeek == wk,
                     onTap: () => setState(() => _selectedWeek = wk),
                   ),
                 );
@@ -476,7 +484,9 @@ class _MyAllocationsScreenState extends State<MyAllocationsScreen> {
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
-                    children: slot.staffCodes.map((code) {
+                    children: (List<String>.from(slot.staffCodes)
+                          ..sort(compareStaffCodesNaturally))
+                        .map((code) {
                       final status = store.statusForAllocationCode(slot, code);
                       final (badgeColor, badgeIcon, statusLabel) =
                           switch (status) {

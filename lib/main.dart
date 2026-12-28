@@ -14,16 +14,18 @@ import 'screens/admin_export_center_screen.dart';
 import 'screens/admin_panel_screen.dart';
 import 'screens/appraisal_screen.dart';
 import 'screens/assess_screen.dart';
+import 'screens/device_security_setup_screen.dart';
 import 'screens/directorate_home_screen.dart';
 import 'screens/history_screen.dart';
 import 'screens/officer_sheets_screen.dart';
 import 'screens/sign_in_screen.dart';
 import 'services/app_update_service.dart';
+import 'services/date_guardrail.dart';
+import 'services/device_notification_bridge.dart';
 import 'services/web_biometrics.dart';
 import 'services/web_theme_color.dart';
 import 'state/appraisal_store.dart';
 import 'theme/glass_theme.dart';
-import 'widgets/auth_security_widgets.dart';
 import 'widgets/glass_widgets.dart';
 import 'widgets/web_frontend_download_banner.dart';
 
@@ -41,10 +43,15 @@ Future<void> main() async {
 }
 
 class JcAppraisalApp extends StatefulWidget {
-  const JcAppraisalApp({super.key, this.store});
+  const JcAppraisalApp({
+    super.key,
+    this.store,
+    this.initialNotificationRoute,
+  });
 
   /// Optional injected store for deterministic automated tests.
   final AppraisalStore? store;
+  final String? initialNotificationRoute;
 
   @override
   State<JcAppraisalApp> createState() => _JcAppraisalAppState();
@@ -57,6 +64,7 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
       GlobalKey<ScaffoldMessengerState>();
   late final AppraisalStore _store;
   StreamSubscription<({String message, bool isError})>? _noticeSub;
+  StreamSubscription<String>? _notifTapSub;
   late final bool _ownsStore;
   int _tabIndex = 0;
   AssessmentCategory _activeCategory = AssessmentCategory.nurseryPrimary;
@@ -64,6 +72,17 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
   String? _boundTeacherCode;
   AssessmentSubmission? _draftToResume;
   bool _inAdminPanel = false;
+  int _adminPanelInitialTab = 0;
+  ({String? type, DateTime? date, int nonce})? _adminMissedRequest;
+  int _missedRequestNonce = 0;
+  int? _assessWeekFilter;
+  String? _assessStageTypeFilter;
+  String? _assessStageDayFilter;
+  bool? _assessOnlyToday;
+  int _assessRouteNonce = 0;
+  String? _pendingNotificationRoute;
+  String? _notifPermissionRequestedUserId;
+  UserProfile? _adminAssessOfficer;
   bool _biometricUnlocked = false;
   bool _biometricPrompted = false;
   bool _isAuthenticatingBiometrics = false;
@@ -77,10 +96,15 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
     WidgetsBinding.instance.addObserver(this);
     _ownsStore = widget.store == null;
     _store = widget.store ?? AppraisalStore();
+    _pendingNotificationRoute = widget.initialNotificationRoute;
     if (!_store.offlineTestMode) {
       _store.initialize();
       AppUpdateService.instance.startMonitoring();
+      _initDeviceNotifications();
     }
+    _notifTapSub = DeviceNotificationBridge.onNotificationTap.listen((route) {
+      handleNotificationRoute(route);
+    });
     _noticeSub = _store.backgroundNotices.listen((notice) {
       final messenger = _scaffoldMessengerKey.currentState;
       if (messenger == null) return;
@@ -100,9 +124,100 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
     });
   }
 
+  Future<void> _initDeviceNotifications() async {
+    final launchRoute = await DeviceNotificationBridge.initialize();
+    if (launchRoute != null && launchRoute.isNotEmpty) {
+      handleNotificationRoute(launchRoute);
+    }
+  }
+
+  /// Deep-links tapped OS notifications (Android NotificationManager & Web/PWA)
+  /// directly to the exact target Admin or Officer screen.
+  void handleNotificationRoute(String rawRoute) {
+    final trimmed = rawRoute.trim();
+    if (trimmed.isEmpty) return;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return;
+
+    if (!_store.isAuthenticated) {
+      _pendingNotificationRoute = trimmed;
+      return;
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _pendingNotificationRoute = null;
+      if (uri.host == 'admin' && _store.isAdmin) {
+        _adminAssessOfficer = null;
+        if (uri.path == '/review') {
+          _inAdminPanel = true;
+          _adminPanelInitialTab = 5;
+          _adminMissedRequest = null;
+        } else if (uri.path == '/unlocks') {
+          _inAdminPanel = true;
+          _adminPanelInitialTab = 4;
+          _adminMissedRequest = null;
+        } else if (uri.path == '/missed') {
+          final type = uri.queryParameters['type'];
+          final dateStr = uri.queryParameters['date'];
+          final parsedDate = dateStr != null ? DateTime.tryParse(dateStr) : null;
+          _inAdminPanel = true;
+          _adminPanelInitialTab = 0;
+          _adminMissedRequest = (
+            type: type,
+            date: parsedDate,
+            nonce: ++_missedRequestNonce,
+          );
+        } else if (uri.path == '/appraisal') {
+          _inAdminPanel = false;
+          _tabIndex = 1; // Appraisal tab
+        }
+      } else if (uri.host == 'officer' && !_store.isAdmin) {
+        _inAdminPanel = false;
+        _adminAssessOfficer = null;
+        if (uri.path == '/assess') {
+          final dateStr = uri.queryParameters['date'];
+          final cat = (uri.queryParameters['category'] ?? '').toLowerCase();
+          final code = uri.queryParameters['code'];
+          final parsedDate = dateStr != null ? DateTime.tryParse(dateStr) : null;
+
+          if (cat == 'night') {
+            _activeCategory = AssessmentCategory.nightSchool;
+          } else if (cat == 'saturday') {
+            _activeCategory = AssessmentCategory.saturdaySchool;
+          } else if (cat == 'weekday') {
+            _activeCategory = AssessmentCategory.nurseryPrimary;
+          }
+
+          _boundSlot = null;
+          _draftToResume = null;
+          _boundTeacherCode =
+              (code != null && code.trim().isNotEmpty) ? code.trim().toUpperCase() : null;
+          _assessWeekFilter = parsedDate != null
+              ? _store.config.weekForDate(parsedDate)
+              : null;
+          _assessStageTypeFilter = cat == 'night'
+              ? 'night'
+              : (cat == 'saturday'
+                  ? 'saturday'
+                  : (cat == 'weekday' ? 'weekdays' : null));
+          _assessStageDayFilter =
+              parsedDate != null ? DateGuardrail.formatYmd(parsedDate) : null;
+          _assessOnlyToday = parsedDate != null
+              ? (DateGuardrail.dateOnly(parsedDate) ==
+                  DateGuardrail.todayLagos())
+              : false;
+          _assessRouteNonce++;
+          _tabIndex = 1; // Assess tab
+        }
+      }
+    });
+  }
+
   @override
   void dispose() {
     _noticeSub?.cancel();
+    _notifTapSub?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     if (!_store.offlineTestMode) {
       AppUpdateService.instance.stopMonitoring();
@@ -122,6 +237,9 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
       }
     } else if (state == AppLifecycleState.resumed) {
       AppUpdateService.instance.checkForUpdate();
+      if (_store.isAuthenticated) {
+        unawaited(_store.evaluateNotificationsNow());
+      }
       final wasBackgrounded = _wentToBackground;
       _wentToBackground = false;
       if (wasBackgrounded &&
@@ -200,6 +318,104 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
     }
   }
 
+  Future<void> _promptSelectOfficerForAssess(BuildContext context) async {
+    final officers = _store.allProfiles
+        .where((p) => !p.isAdmin && p.isActive)
+        .toList()
+      ..sort((a, b) => a.fullName.compareTo(b.fullName));
+    if (officers.isEmpty) {
+      _scaffoldMessengerKey.currentState?.showSnackBar(
+        const SnackBar(
+          content: Text('No active Directorate Officers found to assess.'),
+        ),
+      );
+      return;
+    }
+    final chosen = await showDialog<UserProfile>(
+      context: _navKey.currentContext ?? context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: GlassPalette.surfaceDialog(ctx),
+        title: Text(
+          'Select Officer to Assess For',
+          style: TextStyle(
+            color: GlassPalette.inkPrimary(ctx),
+            fontWeight: FontWeight.w800,
+            fontSize: 16,
+          ),
+        ),
+        content: SizedBox(
+          width: 380,
+          height: 360,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Assessments saved here go into the selected officer\'s history and count toward their allocation, tagged "Assessed by Head".',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: GlassPalette.inkSecondary(ctx),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Expanded(
+                child: ListView.builder(
+                  itemCount: officers.length,
+                  itemBuilder: (_, i) {
+                    final o = officers[i];
+                    return ListTile(
+                      dense: true,
+                      leading: CircleAvatar(
+                        radius: 15,
+                        backgroundColor: GlassPalette.cyan.withValues(alpha: 0.2),
+                        child: Text(
+                          o.fullName.isNotEmpty
+                              ? o.fullName[0].toUpperCase()
+                              : 'O',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                            color: GlassPalette.accentInk(ctx, GlassPalette.cyan),
+                          ),
+                        ),
+                      ),
+                      title: Text(
+                        o.fullName,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: GlassPalette.inkPrimary(ctx),
+                        ),
+                      ),
+                      subtitle: Text(
+                        o.dutyMode.label,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: GlassPalette.inkMuted(ctx),
+                        ),
+                      ),
+                      onTap: () => Navigator.of(ctx).pop(o),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+        ],
+      ),
+    );
+    if (chosen != null && mounted) {
+      setState(() {
+        _inAdminPanel = false;
+        _adminAssessOfficer = chosen;
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
@@ -239,10 +455,16 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
             _biometricPrompted = false;
             _onboardPromptedUserId = null;
             _secretQuestionPromptedUserId = null;
+            _notifPermissionRequestedUserId = null;
             _inAdminPanel = false;
+            _adminPanelInitialTab = 0;
+            _adminMissedRequest = null;
+            _adminAssessOfficer = null;
             _draftToResume = null;
             return GlassBackdrop(
+              key: const ValueKey('root_glass_backdrop'),
               child: Scaffold(
+                key: const ValueKey('route_sign_in'),
                 backgroundColor: Colors.transparent,
                 body: SafeArea(
                   child: SignInScreen(store: _store),
@@ -261,38 +483,37 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
               _store.deviceBiometrics.requiresBiometricUnlockNow() &&
               !_biometricUnlocked;
 
-          if (!needsBiometricGate &&
-              needsSecretQuestion &&
-              _secretQuestionPromptedUserId != currentUserId) {
-            _secretQuestionPromptedUserId = currentUserId;
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              final navCtx = _navKey.currentContext;
-              if (mounted &&
-                  navCtx != null &&
-                  navCtx.mounted &&
-                  _store.isAuthenticated &&
-                  !(_store.currentUser?.hasSecretQuestion ?? true)) {
-                showSecretQuestionSetupDialog(navCtx, _store);
-              }
-            });
+          if (!needsBiometricGate && needsSecretQuestion) {
+            return GlassBackdrop(
+              key: const ValueKey('root_glass_backdrop'),
+              child: SecretQuestionSetupScreen(
+                key: const ValueKey('route_secret_setup'),
+                store: _store,
+              ),
+            );
           }
 
-          if (!needsBiometricGate &&
+          final needsBiometricOnboarding = !needsBiometricGate &&
               !needsSecretQuestion &&
               !_store.offlineTestMode &&
               !_store.isLoading &&
               currentUserId != null &&
-              !_store.deviceBiometrics.onboarded &&
-              _onboardPromptedUserId != currentUserId) {
-            _onboardPromptedUserId = currentUserId;
-            WidgetsBinding.instance.addPostFrameCallback((_) async {
-              if (kIsWeb && !(await WebBiometrics.isAvailable())) return;
-              if (mounted &&
-                  _store.isAuthenticated &&
-                  !_store.deviceBiometrics.onboarded) {
-                _triggerFirstDeviceBiometricOnboarding(currentUserId);
-              }
-            });
+              !_store.deviceBiometrics.onboarded;
+
+          if (needsBiometricOnboarding) {
+            return GlassBackdrop(
+              key: const ValueKey('root_glass_backdrop'),
+              child: BiometricSetupScreen(
+                key: const ValueKey('route_biometric_setup'),
+                store: _store,
+                isFirstLogin: true,
+                onDone: () {
+                  if (mounted) {
+                    setState(() => _biometricUnlocked = true);
+                  }
+                },
+              ),
+            );
           }
 
           if (needsBiometricGate) {
@@ -303,7 +524,9 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
               });
             }
             return GlassBackdrop(
+              key: const ValueKey('root_glass_backdrop'),
               child: Scaffold(
+                key: const ValueKey('route_biometric_gate'),
                 backgroundColor: Colors.transparent,
                 body: Center(
                   child: Padding(
@@ -362,14 +585,139 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
             );
           }
 
+              if (!kIsWeb &&
+                  !needsBiometricGate &&
+                  !needsSecretQuestion &&
+                  !_store.offlineTestMode &&
+                  currentUserId != null &&
+                  _notifPermissionRequestedUserId != currentUserId) {
+                _notifPermissionRequestedUserId = currentUserId;
+                WidgetsBinding.instance.addPostFrameCallback((_) async {
+                  final granted =
+                      await DeviceNotificationBridge.requestPermission();
+                  if (granted) {
+                    await _store.evaluateNotificationsNow();
+                  }
+                });
+              }
+
+              if (!needsBiometricGate &&
+                  _pendingNotificationRoute != null &&
+                  _pendingNotificationRoute!.isNotEmpty) {
+                final pending = _pendingNotificationRoute!;
+                _pendingNotificationRoute = null;
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  handleNotificationRoute(pending);
+                });
+              }
+
           final isAdmin = _store.isAdmin;
           if (isAdmin && _inAdminPanel) {
             return GlassBackdrop(
+              key: const ValueKey('root_glass_backdrop'),
               child: SafeArea(
+                key: const ValueKey('route_admin_panel'),
                 bottom: false,
                 child: AdminPanelScreen(
                   store: _store,
-                  onExitAdminPanel: () => setState(() => _inAdminPanel = false),
+                  initialTabIndex: _adminPanelInitialTab,
+                  missedDetailRequest: _adminMissedRequest,
+                  onExitAdminPanel: () => setState(() {
+                    _inAdminPanel = false;
+                    _adminPanelInitialTab = 0;
+                    _adminMissedRequest = null;
+                  }),
+                ),
+              ),
+            );
+          }
+          if (isAdmin && _adminAssessOfficer != null) {
+            final officer = _adminAssessOfficer!;
+            return GlassBackdrop(
+              key: const ValueKey('root_glass_backdrop'),
+              child: Scaffold(
+                key: ValueKey('route_admin_assess_${officer.id}'),
+                backgroundColor: Colors.transparent,
+                body: SafeArea(
+                  bottom: false,
+                  child: Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                        child: GlassCard(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                          child: Row(
+                            children: [
+                              GlassPill(
+                                label: 'Back',
+                                icon: Icons.arrow_back_rounded,
+                                color: GlassPalette.cyan,
+                                selected: true,
+                                fontSize: 11.5,
+                                onTap: () =>
+                                    setState(() => _adminAssessOfficer = null),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Assess • ${officer.fullName}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w800,
+                                        color: GlassPalette.inkPrimary(context),
+                                      ),
+                                    ),
+                                    Text(
+                                      'Assessed by Head • Saves to officer history',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: GlassPalette.accentInk(
+                                          context,
+                                          GlassPalette.violet,
+                                        ),
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              GlassPill(
+                                label: 'Switch Officer',
+                                icon: Icons.swap_horiz_rounded,
+                                color: GlassPalette.violet,
+                                selected: true,
+                                fontSize: 11,
+                                onTap: () =>
+                                    _promptSelectOfficerForAssess(context),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: AssessScreen(
+                          key: ValueKey('admin_assess_${officer.id}'),
+                          store: _store,
+                          initialCategory: _activeCategory,
+                          targetOfficer: officer,
+                          assessedByAdminName: _store.currentUser?.fullName,
+                          onSubmitted: () =>
+                              setState(() => _adminAssessOfficer = null),
+                          onSavedDraft: () =>
+                              setState(() => _adminAssessOfficer = null),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             );
@@ -428,81 +776,91 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
 
           final safeIndex = _tabIndex.clamp(0, navItems.length - 1);
 
-          return LayoutBuilder(
-            builder: (context, constraints) {
-              final isDesktop = constraints.maxWidth >= 1024;
-              final pages = isAdmin
-                  ? [
-                      AdminAnalyticsScreen(
-                        store: _store,
-                        onOpenAppraisal: (cat) {
-                          setState(() {
-                            _activeCategory = cat;
-                            _tabIndex = 1;
-                          });
-                        },
-                      ),
-                      AppraisalScreen(
-                        store: _store,
-                        initialCategory: _activeCategory,
-                      ),
-                      AdminExportCenterScreen(store: _store),
-                      AccountSettingsScreen(
-                        store: _store,
-                        onOpenAdminPanel: !isDesktop
-                            ? () => setState(() => _inAdminPanel = true)
-                            : null,
-                      ),
-                    ]
-                  : [
-                      DirectorateHomeScreen(
-                        store: _store,
-                        onJumpToAllocations: () => setState(() => _tabIndex = 1),
-                        onJumpToAssess: () => setState(() => _tabIndex = 1),
-                      ),
-                      AssessScreen(
-                        store: _store,
-                        initialCategory: _activeCategory,
-                        boundSlot: _boundSlot,
-                        boundTeacherCode: _boundTeacherCode,
-                        draftToResume: _draftToResume,
-                        onSavedDraft: () {
-                          setState(() {
-                            _boundSlot = null;
-                            _boundTeacherCode = null;
-                            _draftToResume = null;
-                            _tabIndex = 3; // History
-                          });
-                        },
-                        onSubmitted: () {
-                          setState(() {
-                            _boundSlot = null;
-                            _boundTeacherCode = null;
-                            _draftToResume = null;
-                            _tabIndex = 3; // History
-                          });
-                        },
-                      ),
-                      OfficerSheetsScreen(
-                        store: _store,
-                        onUploaded: () => setState(() => _tabIndex = 3),
-                      ),
-                      HistoryScreen(
-                        store: _store,
-                        onContinueDraft: (draft) {
-                          setState(() {
-                            _draftToResume = draft;
-                            _boundSlot = null;
-                            _boundTeacherCode = draft.teacherCode;
-                            _activeCategory = draft.category;
-                            _tabIndex = 1; // Assess
-                          });
-                        },
-                      ),
-                      AccountSettingsScreen(store: _store),
-                    ];
-              return GlassBackdrop(
-                child: Scaffold(
+          return GlassBackdrop(
+            key: const ValueKey('root_glass_backdrop'),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final isDesktop = constraints.maxWidth >= 1024;
+                final pages = isAdmin
+                    ? [
+                        AdminAnalyticsScreen(
+                          store: _store,
+                          onOpenAppraisal: (cat) {
+                            setState(() {
+                              _activeCategory = cat;
+                              _tabIndex = 1;
+                            });
+                          },
+                        ),
+                        AppraisalScreen(
+                          store: _store,
+                          initialCategory: _activeCategory,
+                        ),
+                        AdminExportCenterScreen(store: _store),
+                        AccountSettingsScreen(
+                          store: _store,
+                          onOpenAdminPanel: !isDesktop
+                              ? () => setState(() => _inAdminPanel = true)
+                              : null,
+                          onOpenAdminAssess: !isDesktop
+                              ? () => _promptSelectOfficerForAssess(context)
+                              : null,
+                        ),
+                      ]
+                    : [
+                        DirectorateHomeScreen(
+                          store: _store,
+                          onJumpToAllocations: () => setState(() => _tabIndex = 1),
+                          onJumpToAssess: () => setState(() => _tabIndex = 1),
+                        ),
+                        AssessScreen(
+                          key: ValueKey('assess_$_assessRouteNonce'),
+                          store: _store,
+                          initialCategory: _activeCategory,
+                          boundSlot: _boundSlot,
+                          boundTeacherCode: _boundTeacherCode,
+                          draftToResume: _draftToResume,
+                          initialWeekFilter: _assessWeekFilter,
+                          initialStageTypeFilter: _assessStageTypeFilter,
+                          initialStageDayFilter: _assessStageDayFilter,
+                          initialOnlyToday: _assessOnlyToday,
+                          onSavedDraft: () {
+                            setState(() {
+                              _boundSlot = null;
+                              _boundTeacherCode = null;
+                              _draftToResume = null;
+                              _tabIndex = 3; // History
+                            });
+                          },
+                          onSubmitted: () {
+                            setState(() {
+                              _boundSlot = null;
+                              _boundTeacherCode = null;
+                              _draftToResume = null;
+                              _tabIndex = 3; // History
+                            });
+                          },
+                        ),
+                        OfficerSheetsScreen(
+                          store: _store,
+                          onUploaded: () => setState(() => _tabIndex = 3),
+                        ),
+                        HistoryScreen(
+                          store: _store,
+                          onContinueDraft: (draft) {
+                            setState(() {
+                              _draftToResume = draft;
+                              _boundSlot = null;
+                              _boundTeacherCode = draft.teacherCode;
+                              _activeCategory = draft.category;
+                              _tabIndex = 1; // Assess
+                            });
+                          },
+                        ),
+                        AccountSettingsScreen(store: _store),
+                      ];
+                return Scaffold(
+                  key: ValueKey('route_workspace_$isAdmin'),
                   backgroundColor: Colors.transparent,
                   extendBody: true,
                   body: SafeArea(
@@ -520,6 +878,10 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
                                 onOpenAdminPanel: isAdmin
                                     ? () => setState(() => _inAdminPanel = true)
                                     : null,
+                                onOpenAdminAssess: isAdmin
+                                    ? () =>
+                                        _promptSelectOfficerForAssess(context)
+                                    : null,
                               ),
                               Expanded(
                                 child: Column(
@@ -533,6 +895,11 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
                                       onOpenAdminPanel: isAdmin
                                           ? () =>
                                               setState(() => _inAdminPanel = true)
+                                          : null,
+                                      onOpenAdminAssess: isAdmin
+                                          ? () => _promptSelectOfficerForAssess(
+                                                context,
+                                              )
                                           : null,
                                     ),
                                     const AppUpdateBanner(
@@ -606,9 +973,9 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
                           currentIndex: safeIndex,
                           onTap: (idx) => setState(() => _tabIndex = idx),
                         ),
-                ),
-              );
-            },
+                );
+              },
+            ),
           );
         },
           ),
@@ -631,12 +998,14 @@ class _DesktopTopBar extends StatelessWidget {
     required this.store,
     required this.onOpenAccount,
     this.onOpenAdminPanel,
+    this.onOpenAdminAssess,
   });
 
   final String title;
   final AppraisalStore store;
   final VoidCallback onOpenAccount;
   final VoidCallback? onOpenAdminPanel;
+  final VoidCallback? onOpenAdminAssess;
 
   @override
   Widget build(BuildContext context) {
@@ -759,6 +1128,21 @@ class _DesktopTopBar extends StatelessWidget {
                             : null,
                       ),
                     ],
+                    if (onOpenAdminAssess != null) ...[
+                      const SizedBox(width: 8),
+                      GlassPill(
+                        label: 'Assessment',
+                        icon: Icons.assignment_turned_in_rounded,
+                        color: GlassPalette.cyan,
+                        selected: true,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        fontSize: 11,
+                        onTap: onOpenAdminAssess,
+                      ),
+                    ],
                     if (onOpenAdminPanel != null) ...[
                       const SizedBox(width: 8),
                       GlassPill(
@@ -838,6 +1222,7 @@ class _DesktopSidebar extends StatelessWidget {
     required this.termTitle,
     required this.onTap,
     this.onOpenAdminPanel,
+    this.onOpenAdminAssess,
   });
 
   final List<_NavItem> items;
@@ -847,6 +1232,7 @@ class _DesktopSidebar extends StatelessWidget {
   final String termTitle;
   final ValueChanged<int> onTap;
   final VoidCallback? onOpenAdminPanel;
+  final VoidCallback? onOpenAdminAssess;
 
   @override
   Widget build(BuildContext context) {
@@ -958,6 +1344,51 @@ class _DesktopSidebar extends StatelessWidget {
                   ),
                 ),
               ),
+              if (onOpenAdminAssess != null) ...[
+                InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: onOpenAdminAssess,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 11,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(14),
+                      color: cyanAccent.withValues(alpha: isLight ? 0.12 : 0.16),
+                      border: Border.all(
+                        color: cyanAccent.withValues(alpha: 0.42),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.assignment_turned_in_rounded,
+                          size: 19,
+                          color: cyanAccent,
+                        ),
+                        const SizedBox(width: 11),
+                        Expanded(
+                          child: Text(
+                            'Assessment',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w800,
+                              color: GlassPalette.inkPrimary(context),
+                            ),
+                          ),
+                        ),
+                        Icon(
+                          Icons.arrow_forward_rounded,
+                          size: 15,
+                          color: cyanAccent,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
               InkWell(
                 borderRadius: BorderRadius.circular(14),
                 onTap: onOpenAdminPanel,

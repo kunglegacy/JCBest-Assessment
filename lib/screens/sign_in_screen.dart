@@ -41,6 +41,7 @@ class _SignInScreenState extends State<SignInScreen> {
       return;
     }
     setState(() => _localError = null);
+    FocusScope.of(context).unfocus();
     await widget.store.signIn(email: email, password: password);
   }
 

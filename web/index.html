@@ -33,8 +33,12 @@
       width: 100%;
       height: 100%;
       min-height: 100dvh;
+      max-width: 100vw;
+      position: fixed;
+      inset: 0;
       background-color: var(--jc-bg);
       overflow: hidden;
+      overscroll-behavior: none;
       -webkit-tap-highlight-color: transparent;
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
     }
@@ -129,14 +133,90 @@
     (function () {
       try {
         var params = new URLSearchParams(window.location.search);
+        if (params.has('jc_route')) {
+          window.__jcInitialNotifRoute = params.get('jc_route') || '';
+          params.delete('jc_route');
+        }
         if (params.has('_u')) {
           params.delete('_u');
-          var q = params.toString();
-          var clean = window.location.pathname + (q ? '?' + q : '') + window.location.hash;
+        }
+        var q = params.toString();
+        var clean = window.location.pathname + (q ? '?' + q : '') + window.location.hash;
+        if (clean !== window.location.pathname + window.location.search + window.location.hash) {
           window.history.replaceState(null, '', clean);
         }
       } catch (_) {}
     })();
+
+    window.jcConsumeInitialNotifRoute = function () {
+      var r = window.__jcInitialNotifRoute || '';
+      window.__jcInitialNotifRoute = '';
+      return r;
+    };
+
+    window.jcIsNotifSupported = function () {
+      return typeof Notification !== 'undefined';
+    };
+
+    window.jcGetNotifPermission = function () {
+      if (typeof Notification === 'undefined') return 'unsupported';
+      return Notification.permission || 'default';
+    };
+
+    window.jcRequestNotifPermission = async function () {
+      if (typeof Notification === 'undefined') return 'unsupported';
+      try {
+        return await Notification.requestPermission();
+      } catch (_) {
+        return Notification.permission || 'denied';
+      }
+    };
+
+    window.jcShowDeviceNotification = async function (title, body, route, tag) {
+      if (typeof Notification === 'undefined') return false;
+      if (Notification.permission !== 'granted') return false;
+      try {
+        if ('serviceWorker' in navigator) {
+          var reg = window.__jcSwReg || (await navigator.serviceWorker.getRegistration());
+          if (reg && reg.showNotification) {
+            await reg.showNotification(title, {
+              body: body,
+              icon: 'icons/logo.webp',
+              badge: 'icons/logo.webp',
+              tag: tag || undefined,
+              renotify: Boolean(tag),
+              data: { route: route || '' },
+            });
+            return true;
+          }
+        }
+      } catch (_) {}
+      try {
+        var n = new Notification(title, {
+          body: body,
+          icon: 'icons/logo.webp',
+          tag: tag || undefined,
+        });
+        n.onclick = function () {
+          try { window.focus(); } catch (_) {}
+          if (route) {
+            window.dispatchEvent(new CustomEvent('jc-notif-route', { detail: route }));
+          }
+          try { n.close(); } catch (_) {}
+        };
+        return true;
+      } catch (_) {
+        return false;
+      }
+    };
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', function (event) {
+        if (event.data && event.data.type === 'JC_NOTIF_ROUTE' && event.data.route) {
+          window.dispatchEvent(new CustomEvent('jc-notif-route', { detail: String(event.data.route) }));
+        }
+      });
+    }
 
     window.addEventListener('flutter-first-frame', function () {
       var splash = document.getElementById('jc-splash');

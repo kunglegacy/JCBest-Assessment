@@ -12,13 +12,17 @@ import '../services/allocation_engine.dart';
 import '../services/allocation_excel_service.dart';
 import '../services/analytics_engine.dart';
 import '../services/appraisal_excel_service.dart';
+import '../services/backend_excel_service.dart';
 import '../services/daily_sheet_service.dart';
 import '../services/date_guardrail.dart';
+import '../services/device_notification_bridge.dart';
 import '../services/file_export_helper.dart';
+import '../services/notification_schedule_engine.dart';
 import '../services/offline_storage_service.dart';
 import '../services/scoring_engine.dart';
 import '../services/supabase_service.dart';
 import '../services/teacher_identity_matcher.dart';
+import '../utils/staff_code_sorter.dart';
 
 /// Live reactive application state backed by the shared JC-BEST Supabase
 /// database (`staff`, `classes`, `subjects`) and dedicated `appraisal_*` tables.
@@ -34,6 +38,7 @@ class AppraisalStore extends ChangeNotifier {
   final bool offlineTestMode;
   final SupabaseService _supabase;
   final OfflineStorageService _storage;
+  final BackendExcelService _backendExcel = BackendExcelService();
 
   final List<StaffMember> _staffRegistry = [];
   final List<SchoolClass> _classes = [];
@@ -52,10 +57,10 @@ class AppraisalStore extends ChangeNotifier {
   ];
   final List<AssessmentSubmission> _submissions = [];
   final List<AssessmentSubmission> _offlineDrafts = [];
+  final List<AssessmentSubmission> _pendingReviews = [];
   final List<AllocationSlot> _allocations = [];
   final List<AllocationSlot> _draftAllocations = [];
   final List<UserProfile> _allProfiles = [];
-  final List<AuditLogEntry> _auditLogs = [];
   final List<ComplianceReport> _myComplianceReports = [];
   final List<AssessmentMercyUnlock> _mercyUnlocks = [];
 
@@ -73,6 +78,12 @@ class AppraisalStore extends ChangeNotifier {
 
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
   RealtimeChannel? _realtimeChannel;
+  Timer? _notificationEvalTimer;
+  final Set<String> _firedNotificationKeys = <String>{};
+  Set<String>? _knownOfficerAllocKeys;
+  DateTime? _lastOnlineNotifSync;
+  final List<DeviceNotificationEvent> _remotePushQueue = [];
+  final List<DeviceNotificationEvent> recentDispatchedNotifications = [];
   final StreamController<({String message, bool isError})> _backgroundNoticeCtrl =
       StreamController<({String message, bool isError})>.broadcast();
   bool _disposed = false;
@@ -89,7 +100,18 @@ class AppraisalStore extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   // GETTERS
   // ---------------------------------------------------------------------------
-  List<StaffMember> get staffRegistry => List.unmodifiable(_staffRegistry);
+  List<StaffMember> get staffRegistry {
+    final sorted = List<StaffMember>.from(_staffRegistry)
+      ..sort(
+        (a, b) => StaffCodeSorter.compareByCodeThenName(
+          codeA: a.staffCode,
+          nameA: a.name,
+          codeB: b.staffCode,
+          nameB: b.name,
+        ),
+      );
+    return List.unmodifiable(sorted);
+  }
   List<SchoolClass> get classes => List.unmodifiable(_classes);
   List<SchoolSubject> get subjects => List.unmodifiable(_subjects);
   List<String> get disciplineGroups => List.unmodifiable(_disciplineGroups);
@@ -125,7 +147,6 @@ class AppraisalStore extends ChangeNotifier {
       List.unmodifiable(_offlineDrafts.reversed);
   List<AllocationSlot> get allocations => List.unmodifiable(_allocations);
   List<UserProfile> get allProfiles => List.unmodifiable(_allProfiles);
-  List<AuditLogEntry> get auditLogs => List.unmodifiable(_auditLogs);
   List<ComplianceReport> get myComplianceReports =>
       List.unmodifiable(_myComplianceReports);
   List<ComplianceReport> get queuedComplianceReports =>
@@ -148,17 +169,42 @@ class AppraisalStore extends ChangeNotifier {
   String? get lastBackupPath => _lastBackupPath;
   DeviceBiometricSettings get deviceBiometrics => _deviceBiometrics;
 
-  List<AllocationSlot> get myAllocations {
-    final user = _currentUser;
-    if (user == null) return const [];
-    final upperName = user.fullName.trim().toUpperCase();
+  List<AllocationSlot> allocationsForOfficer(UserProfile? officer) {
+    if (officer == null) return const [];
+    final upperName = officer.fullName.trim().toUpperCase();
     return _allocations
         .where(
           (a) =>
-              a.officerId == user.id ||
+              a.officerId == officer.id ||
               a.officerName.trim().toUpperCase() == upperName,
         )
         .toList();
+  }
+
+  /// Whether the current signed-in user is allowed to see/download [weekNumber].
+  /// Admins always see every week for management.
+  bool isWeekVisibleToCurrentUser(int weekNumber) {
+    if (isAdmin) return true;
+    return _config.isWeekVisibleToOfficers(weekNumber);
+  }
+
+  /// Updates which weeks (1..totalWeeks) non-admin officers are allowed to view
+  /// and download sheets for. Saves immediately on UI and syncs to Supabase.
+  Future<void> setVisibleWeeksForOfficers(Set<int> weeks) async {
+    if (!isAdmin) {
+      throw Exception('Only Admins can change week visibility.');
+    }
+    final cleaned = weeks
+        .where((w) => w >= 1 && w <= _config.totalWeeks.clamp(1, 14))
+        .toSet();
+    final next = _config.copyWith(visibleWeeks: cleaned);
+    await updateConfig(next);
+  }
+
+  List<AllocationSlot> get myAllocations {
+    final slots = allocationsForOfficer(_currentUser);
+    if (isAdmin) return slots;
+    return slots.where((a) => _config.isWeekVisibleToOfficers(a.weekNumber)).toList();
   }
 
   List<AllocationSlot> get myTodayAllocations {
@@ -169,10 +215,46 @@ class AppraisalStore extends ChangeNotifier {
   }
 
   List<AssessmentSubmission> get queuedSubmissions =>
-      _offlineDrafts.where((d) => d.isQueuedOffline).toList().reversed.toList();
+      _offlineDrafts
+          .where((d) => d.isQueuedOffline && !d.isManualReview)
+          .toList()
+          .reversed
+          .toList();
 
   List<AssessmentSubmission> get manualDrafts =>
-      _offlineDrafts.where((d) => !d.isQueuedOffline).toList().reversed.toList();
+      _offlineDrafts
+          .where((d) => !d.isQueuedOffline && !d.isManualReview)
+          .toList()
+          .reversed
+          .toList();
+
+  List<AssessmentSubmission> get pendingReviewSubmissions {
+    return _pendingReviews
+        .where(
+          (r) =>
+              r.termTitle.isEmpty ||
+              _config.termTitle.isEmpty ||
+              r.termTitle == _config.termTitle,
+        )
+        .toList()
+        .reversed
+        .toList();
+  }
+
+  int get pendingReviewCount => pendingReviewSubmissions.length;
+
+  List<AssessmentSubmission> get myPendingReviewSubmissions {
+    final user = _currentUser;
+    if (user == null) return const [];
+    final upperName = user.fullName.trim().toUpperCase();
+    return pendingReviewSubmissions
+        .where(
+          (r) =>
+              (user.id.isNotEmpty && r.officerId == user.id) ||
+              r.officerName.trim().toUpperCase() == upperName,
+        )
+        .toList();
+  }
 
   int get effectiveCurrentWeek => _config.weekForDate(DateTime.now());
 
@@ -289,12 +371,20 @@ class AppraisalStore extends ChangeNotifier {
       _connectivitySub = Connectivity().onConnectivityChanged.listen((res) {
         final onlineNow = res.any((r) => r != ConnectivityResult.none);
         if (onlineNow != _isOnline) {
+          final wasOffline = !_isOnline;
           _isOnline = onlineNow;
           _safeNotify();
           if (onlineNow && isAuthenticated) {
-            unawaited(refreshFromCloud());
-            unawaited(syncPendingDrafts());
-            unawaited(syncPendingComplianceReports());
+            if (wasOffline) {
+              unawaited(() async {
+                await refreshFromCloud();
+                await syncPendingDrafts();
+                await syncPendingComplianceReports();
+                await evaluateNotificationsNow(dispatchToOs: !offlineTestMode);
+              }());
+            } else {
+              unawaited(refreshFromCloud());
+            }
           }
         }
       });
@@ -386,6 +476,7 @@ class AppraisalStore extends ChangeNotifier {
     List<SchoolClass>? classes,
     List<SchoolSubject>? subjects,
     List<AssessmentSubmission>? submissions,
+    List<AssessmentSubmission>? pendingReviews,
     List<AssessmentMercyUnlock>? mercyUnlocks,
     AppraisalConfig? config,
     bool online = true,
@@ -427,6 +518,11 @@ class AppraisalStore extends ChangeNotifier {
         ..clear()
         ..addAll(submissions);
     }
+    if (pendingReviews != null) {
+      _pendingReviews
+        ..clear()
+        ..addAll(pendingReviews);
+    }
     if (mercyUnlocks != null) {
       _mercyUnlocks
         ..clear()
@@ -466,13 +562,6 @@ class AppraisalStore extends ChangeNotifier {
       }
 
       await _applySignedInProfile(profile);
-      await _supabase.logAudit(
-        actorId: profile.id,
-        actorName: profile.fullName,
-        action: 'user_signed_in',
-        entityType: 'appraisal_user_roles',
-        entityId: profile.id,
-      );
       return true;
     } catch (e) {
       _authError = _friendlyError(e);
@@ -540,10 +629,17 @@ class AppraisalStore extends ChangeNotifier {
     _mercyUnlocks
       ..clear()
       ..addAll(localUnlocks);
+    _firedNotificationKeys
+      ..clear()
+      ..addAll(await _storage.loadFiredNotificationKeys(profile.id));
+    _knownOfficerAllocKeys = await _storage.loadKnownOfficerAllocKeys(profile.id);
+    _lastOnlineNotifSync =
+        await _storage.loadLastOnlineNotificationSync(profile.id);
 
     // Load all cached allocations, submissions, staff, classes, subjects, config
     // immediately on login so offline access & sheet downloads work seamlessly.
     await _hydrateCachedTermData();
+    _startNotificationMonitor();
 
     if (!offlineRestore && _isOnline) {
       _safeNotify();
@@ -560,6 +656,7 @@ class AppraisalStore extends ChangeNotifier {
       );
     } else {
       _safeNotify();
+      unawaited(evaluateNotificationsNow(dispatchToOs: !offlineTestMode));
     }
   }
 
@@ -572,6 +669,7 @@ class AppraisalStore extends ChangeNotifier {
         _storage.loadSubjects(),
         _storage.loadAllocations(),
         _storage.loadSubmissions(),
+        _storage.loadPendingReviews(),
       ]);
       final cachedCfg = results[0] as AppraisalConfig?;
       if (cachedCfg != null) {
@@ -596,6 +694,10 @@ class AppraisalStore extends ChangeNotifier {
       final cachedSubs = results[5] as List<AssessmentSubmission>;
       if (cachedSubs.isNotEmpty && _submissions.isEmpty) {
         _submissions.addAll(cachedSubs);
+      }
+      final cachedReviews = results[6] as List<AssessmentSubmission>;
+      if (cachedReviews.isNotEmpty && _pendingReviews.isEmpty) {
+        _pendingReviews.addAll(cachedReviews);
       }
     } catch (_) {}
   }
@@ -678,8 +780,6 @@ class AppraisalStore extends ChangeNotifier {
             )
             .catchError((_) => <AssessmentMercyUnlock>[]),
         if (latestProfile.isAdmin) _supabase.fetchAllProfiles(),
-        if (latestProfile.isAdmin)
-          _supabase.fetchAuditLogs().catchError((_) => <AuditLogEntry>[]),
       ]);
 
       final batch = await coreFuture;
@@ -699,11 +799,22 @@ class AppraisalStore extends ChangeNotifier {
         ..clear()
         ..addAll(subj);
 
-      final groups = batch[3] as List<String>;
-      if (groups.isNotEmpty) {
+      final rawGroups = batch[3] as List<String>;
+      final academicGroups = <String>[];
+      final seenGroupKeys = <String>{};
+      for (final g in rawGroups) {
+        final trimmed = g.trim();
+        if (trimmed.isEmpty) continue;
+        if (!ScoringEngine.isAcademicDepartmentName(trimmed)) continue;
+        final key = ScoringEngine.canonicalAcademicDepartment(trimmed);
+        if (key.isNotEmpty && seenGroupKeys.add(key)) {
+          academicGroups.add(trimmed);
+        }
+      }
+      if (academicGroups.isNotEmpty) {
         _disciplineGroups
           ..clear()
-          ..addAll(groups);
+          ..addAll(academicGroups);
       }
 
       final divs = batch[4] as List<String>;
@@ -738,10 +849,6 @@ class AppraisalStore extends ChangeNotifier {
         _allProfiles
           ..clear()
           ..addAll(profiles);
-        final logs = batch[9] as List<AuditLogEntry>;
-        _auditLogs
-          ..clear()
-          ..addAll(logs);
       }
 
       unawaited(_storage.saveConfig(remoteConfig));
@@ -752,24 +859,41 @@ class AppraisalStore extends ChangeNotifier {
       unawaited(_storage.saveSubmissions(_submissions));
       unawaited(_cacheDailyTemplateInBackground());
 
-      // Merge remote drafts for this term without discarding unsynced local queued items
+      // Merge remote drafts & manual-review items for this term without discarding unsynced local items
       try {
         final remoteDrafts = await _supabase.fetchDrafts(
           isAdmin: latestProfile.isAdmin,
           userId: latestProfile.id,
         );
-        final localMap = <String, AssessmentSubmission>{
-          for (final d in _offlineDrafts) d.id: d,
+        final localDraftMap = <String, AssessmentSubmission>{
+          for (final d in _offlineDrafts)
+            if (!d.isManualReview) d.id: d,
         };
+        final remoteReviewMap = <String, AssessmentSubmission>{};
         for (final rd in remoteDrafts) {
-          if (rd.termTitle.isEmpty || rd.termTitle == _config.termTitle) {
-            localMap.putIfAbsent(rd.id, () => rd);
+          if (rd.termTitle.isNotEmpty && rd.termTitle != _config.termTitle) {
+            continue;
+          }
+          if (rd.isManualReview) {
+            remoteReviewMap[rd.id] = rd;
+          } else {
+            localDraftMap.putIfAbsent(rd.id, () => rd);
+          }
+        }
+        // Keep locally unsynced pending reviews (`synced == false`) plus remote live reviews
+        for (final localRev in _pendingReviews) {
+          if (!localRev.synced) {
+            remoteReviewMap.putIfAbsent(localRev.id, () => localRev);
           }
         }
         _offlineDrafts
           ..clear()
-          ..addAll(localMap.values);
+          ..addAll(localDraftMap.values);
+        _pendingReviews
+          ..clear()
+          ..addAll(remoteReviewMap.values);
         await _storage.saveOfflineDrafts(latestProfile.id, _offlineDrafts);
+        await _storage.savePendingReviews(_pendingReviews);
       } catch (_) {}
 
       // Fetch user's own sent compliance exceptions for their History tab only
@@ -794,10 +918,230 @@ class AppraisalStore extends ChangeNotifier {
           _myComplianceReports,
         );
       } catch (_) {}
+
+      // Fetch cross-device push notifications (split/move/unlock/review) emitted while offline
+      try {
+        final remoteNotifs = await _supabase.fetchRecentAppraisalNotifications(
+          userId: latestProfile.id,
+          isAdmin: latestProfile.isAdmin,
+        );
+        for (final row in remoteNotifs) {
+          final key = (row['event_key'] as String?) ?? '';
+          final title = (row['title'] as String?) ?? '';
+          final body = (row['body'] as String?) ?? '';
+          final meta = (row['metadata'] is Map)
+              ? Map<String, dynamic>.from(row['metadata'] as Map)
+              : const <String, dynamic>{};
+          final route = (meta['route'] as String?) ?? '';
+          if (key.isEmpty || title.isEmpty) continue;
+          _remotePushQueue.add(
+            DeviceNotificationEvent(
+              key: key,
+              id: NotificationScheduleEngine.stableIdForKey(key),
+              title: title,
+              body: body,
+              route: route,
+            ),
+          );
+        }
+      } catch (_) {}
     } catch (_) {
       // Keep local cache if network drops mid-refresh
     }
     _safeNotify();
+    unawaited(evaluateNotificationsNow(dispatchToOs: !offlineTestMode));
+  }
+
+  /// Simulates or updates online/offline state and pushes pending/catch-up
+  /// notifications immediately when coming back online.
+  Future<List<DeviceNotificationEvent>> setOnlineStatusForTest(
+    bool online, {
+    DateTime? now,
+  }) async {
+    final wasOffline = !_isOnline;
+    _isOnline = online;
+    _safeNotify();
+    if (online && wasOffline && isAuthenticated) {
+      if (!offlineTestMode) {
+        await refreshFromCloud();
+        await syncPendingDrafts();
+        await syncPendingComplianceReports();
+      }
+      return evaluateNotificationsNow(
+        now: now,
+        dispatchToOs: !offlineTestMode,
+      );
+    }
+    return const [];
+  }
+
+  void _startNotificationMonitor() {
+    _notificationEvalTimer?.cancel();
+    if (offlineTestMode) return;
+    _notificationEvalTimer = Timer.periodic(
+      const Duration(seconds: 60),
+      (_) => unawaited(evaluateNotificationsNow()),
+    );
+  }
+
+  /// Evaluates all time-based & event-based OS notifications for the signed-in user,
+  /// triggers any new device notifications once, and schedules upcoming OS alarms.
+  Future<List<DeviceNotificationEvent>> evaluateNotificationsNow({
+    DateTime? now,
+    bool dispatchToOs = true,
+  }) async {
+    final user = _currentUser;
+    if (user == null || _disposed || !_isOnline) return const [];
+
+    final candidates = <DeviceNotificationEvent>[
+      ..._remotePushQueue,
+      ...NotificationScheduleEngine.evaluateDueNotifications(
+        user: user,
+        config: _config,
+        allocations: _allocations,
+        submissions: _submissions,
+        pendingReviews: _pendingReviews,
+        staffRegistry: _staffRegistry,
+        mercyUnlocks: _mercyUnlocks,
+        now: now,
+        catchUpSince: _lastOnlineNotifSync,
+      ),
+    ];
+    _remotePushQueue.clear();
+
+    // Detect newly split/moved codes assigned to this officer
+    if (!user.isAdmin) {
+      final myCurrent = myAllocations;
+      final currentPairs = <String, ({AllocationSlot slot, String code})>{};
+      for (final slot in myCurrent) {
+        for (final raw in slot.staffCodes) {
+          final c = raw.trim().toUpperCase();
+          if (c.isEmpty) continue;
+          currentPairs['${slot.id}|$c'] = (slot: slot, code: c);
+        }
+      }
+      if (_knownOfficerAllocKeys == null) {
+        if (currentPairs.isNotEmpty) {
+          _knownOfficerAllocKeys = currentPairs.keys.toSet();
+          if (!offlineTestMode) {
+            unawaited(
+              _storage.saveKnownOfficerAllocKeys(
+                user.id,
+                _knownOfficerAllocKeys!,
+              ),
+            );
+          }
+        }
+      } else {
+        final addedKeys = currentPairs.keys
+            .where((k) => !_knownOfficerAllocKeys!.contains(k))
+            .toList();
+        if (addedKeys.isNotEmpty && addedKeys.length <= 20) {
+          final staffNameByCode = <String, String>{};
+          for (final s in _staffRegistry) {
+            if (s.staffCode.trim().isNotEmpty) {
+              staffNameByCode[s.staffCode.trim().toUpperCase()] = s.name.trim();
+            }
+            if (s.nightCode.trim().isNotEmpty) {
+              staffNameByCode[s.nightCode.trim().toUpperCase()] = s.name.trim();
+            }
+          }
+          for (final k in addedKeys) {
+            final entry = currentPairs[k]!;
+            candidates.add(
+              NotificationScheduleEngine.buildCodeAssignedNotification(
+                officerId: user.id,
+                slot: entry.slot,
+                code: entry.code,
+                teacherName: staffNameByCode[entry.code] ?? '',
+              ),
+            );
+          }
+        }
+        _knownOfficerAllocKeys = currentPairs.keys.toSet();
+        if (!offlineTestMode) {
+          unawaited(
+            _storage.saveKnownOfficerAllocKeys(user.id, _knownOfficerAllocKeys!),
+          );
+        }
+      }
+    }
+
+    final newlyDispatched = <DeviceNotificationEvent>[];
+    var keysChanged = false;
+    for (final ev in candidates) {
+      if (_firedNotificationKeys.contains(ev.key)) continue;
+      _firedNotificationKeys.add(ev.key);
+      keysChanged = true;
+      newlyDispatched.add(ev);
+      recentDispatchedNotifications.insert(0, ev);
+      if (recentDispatchedNotifications.length > 50) {
+        recentDispatchedNotifications.removeLast();
+      }
+      if (dispatchToOs) {
+        unawaited(
+          DeviceNotificationBridge.showNotification(
+            id: ev.id,
+            title: ev.title,
+            body: ev.body,
+            route: ev.route,
+            tag: ev.key,
+          ),
+        );
+      }
+    }
+
+    if (keysChanged && !offlineTestMode) {
+      unawaited(_storage.saveFiredNotificationKeys(user.id, _firedNotificationKeys));
+    }
+
+    _lastOnlineNotifSync = (now ?? DateTime.now()).toUtc();
+    if (!offlineTestMode) {
+      unawaited(
+        _storage.saveLastOnlineNotificationSync(
+          user.id,
+          _lastOnlineNotifSync!,
+        ),
+      );
+    }
+
+    if (dispatchToOs && !offlineTestMode) {
+      final alarms = NotificationScheduleEngine.buildUpcomingScheduledAlarms(
+        user: user,
+        config: _config,
+        allocations: _allocations,
+        submissions: _submissions,
+        staffRegistry: _staffRegistry,
+        now: now,
+      );
+      for (final alarm in alarms) {
+        if (alarm.triggerAt != null) {
+          unawaited(
+            DeviceNotificationBridge.scheduleNotification(
+              id: alarm.id,
+              title: alarm.title,
+              body: alarm.body,
+              route: alarm.route,
+              triggerAt: alarm.triggerAt!,
+              tag: alarm.key,
+            ),
+          );
+        }
+      }
+    }
+    return newlyDispatched;
+  }
+
+  /// Test & runtime helper: initializes the officer allocation baseline explicitly.
+  void seedKnownOfficerAllocationsBaseline(List<AllocationSlot> baseline) {
+    final keys = <String>{};
+    for (final slot in baseline) {
+      for (final raw in slot.staffCodes) {
+        final c = raw.trim().toUpperCase();
+        if (c.isNotEmpty) keys.add('${slot.id}|$c');
+      }
+    }
+    _knownOfficerAllocKeys = keys;
   }
 
   Future<void> updateOwnProfile({
@@ -932,6 +1276,13 @@ class AppraisalStore extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
+    _notificationEvalTimer?.cancel();
+    _notificationEvalTimer = null;
+    _firedNotificationKeys.clear();
+    _knownOfficerAllocKeys = null;
+    _lastOnlineNotifSync = null;
+    _remotePushQueue.clear();
+    recentDispatchedNotifications.clear();
     _supabase.unsubscribeChannel(_realtimeChannel);
     _realtimeChannel = null;
     if (!offlineTestMode) {
@@ -943,8 +1294,8 @@ class AppraisalStore extends ChangeNotifier {
     _currentUser = null;
     _allProfiles.clear();
     _allocations.clear();
-    _auditLogs.clear();
     _offlineDrafts.clear();
+    _pendingReviews.clear();
     _submissions.clear();
     _myComplianceReports.clear();
     _authError = null;
@@ -960,6 +1311,7 @@ class AppraisalStore extends ChangeNotifier {
     String? staffCode,
     String? department,
     String? subjectGroup,
+    int limit = 5,
   }) {
     return TeacherIdentityMatcher.suggestMatches(
       enteredName: enteredName,
@@ -968,6 +1320,7 @@ class AppraisalStore extends ChangeNotifier {
       subjectGroup: subjectGroup,
       staffRegistry: _staffRegistry,
       existingSubmissions: [..._submissions, ..._offlineDrafts],
+      limit: limit,
     );
   }
 
@@ -988,10 +1341,20 @@ class AppraisalStore extends ChangeNotifier {
   }
 
   List<TeacherProfile> _buildCanonicalTeachers() {
-    return AnalyticsEngine.buildCanonicalTeachers(
+    final list = AnalyticsEngine.buildCanonicalTeachers(
       staffRegistry: _staffRegistry,
       submissions: _submissions,
-    );
+      subjects: _subjects,
+    ).toList()
+      ..sort(
+        (a, b) => StaffCodeSorter.compareByCodeThenName(
+          codeA: a.code,
+          nameA: a.name,
+          codeB: b.code,
+          nameB: b.name,
+        ),
+      );
+    return list;
   }
 
   // ---------------------------------------------------------------------------
@@ -1016,7 +1379,7 @@ class AppraisalStore extends ChangeNotifier {
       isQueuedOffline: false,
       termTitle: _config.termTitle,
       completedAt: null,
-      durationSeconds: 0,
+      durationSeconds: resolved.durationSeconds,
     );
 
     _offlineDrafts.removeWhere((d) => d.id == draft.id);
@@ -1087,23 +1450,6 @@ class AppraisalStore extends ChangeNotifier {
           try {
             await _supabase.deleteDraft(finalized.id);
           } catch (_) {}
-          await _supabase.logAudit(
-            actorId: actor.id,
-            actorName: actor.fullName,
-            action: 'assessment_submitted',
-            entityType: 'appraisal_assessments',
-            entityId: finalized.id,
-            details: {
-              'staff_code': finalized.teacherCode,
-              'teacher': finalized.matchedTeacherName,
-              'class': finalized.classRoom,
-              'subject': finalized.subject,
-              'week': finalized.weekNumber,
-              'day': finalized.dayOfWeek,
-              'duration_seconds': finalized.durationSeconds,
-              'is_absent': finalized.isAbsent,
-            },
-          );
           for (final ex in stagedExceptions) {
             await _syncComplianceReportInBackground(ex, actor.id, quiet: true);
           }
@@ -1267,6 +1613,7 @@ class AppraisalStore extends ChangeNotifier {
     DateTime? startedAt,
     DateTime? completedAt,
     int? durationSeconds,
+    String? assessmentContext,
   }) {
     return AssessmentSubmission(
       id: s.id,
@@ -1300,7 +1647,7 @@ class AppraisalStore extends ChangeNotifier {
       startedAt: startedAt ?? s.startedAt,
       completedAt: completedAt ?? s.completedAt,
       durationSeconds: durationSeconds ?? s.durationSeconds,
-      assessmentContext: s.assessmentContext,
+      assessmentContext: assessmentContext ?? s.assessmentContext,
       submissionMethod: s.submissionMethod,
       photoAttachments: s.photoAttachments,
       teacherNameSnapshot: s.effectiveTeacherNameSnapshot,
@@ -1345,16 +1692,6 @@ class AppraisalStore extends ChangeNotifier {
         }
       }
 
-      if (syncedCount > 0 && !offlineTestMode) {
-        await _supabase.logAudit(
-          actorId: user.id,
-          actorName: user.fullName,
-          action: 'offline_queued_synced',
-          entityType: 'appraisal_assessments',
-          details: {'count': syncedCount},
-        );
-      }
-
       await _storage.saveOfflineDrafts(user.id, _offlineDrafts);
       await _storage.saveSubmissions(_submissions);
     } finally {
@@ -1365,8 +1702,15 @@ class AppraisalStore extends ChangeNotifier {
     return syncedCount;
   }
 
+  /// Fetches active Academic exception categories live from `public.compliance_checks`
+  /// (`area_id = 'academic'`).
+  Future<List<ComplianceCheckItem>> fetchAcademicComplianceChecks() async {
+    if (offlineTestMode) return const [];
+    return _supabase.fetchAcademicComplianceChecks();
+  }
+
   /// Sends a non-compliance exception directly to shared `public.compliance_reports`
-  /// after compressing & uploading evidence to Backblaze B2 (or queues offline if no signal).
+  /// after compressing & uploading evidence (or queues offline if no signal).
   /// Completely isolated from appraisal scores and appraisal Admin.
   Future<bool> submitComplianceReport(ComplianceReport report) async {
     final user = _currentUser;
@@ -1522,10 +1866,6 @@ class AppraisalStore extends ChangeNotifier {
     required String teacherCode,
     DateTime? now,
   }) {
-    if (slot.category == AssessmentCategory.saturdaySchool ||
-        slot.category == AssessmentCategory.nightSchool) {
-      return null;
-    }
     final officerId = (slot.officerId ?? '').trim().isNotEmpty
         ? slot.officerId!.trim()
         : (_currentUser?.id ?? '').trim();
@@ -1574,10 +1914,6 @@ class AppraisalStore extends ChangeNotifier {
 
     for (final item in targets) {
       final slot = item.slot;
-      if (slot.category == AssessmentCategory.saturdaySchool ||
-          slot.category == AssessmentCategory.nightSchool) {
-        continue;
-      }
       final code = item.teacherCode.trim().toUpperCase();
       final officerId = (slot.officerId ?? '').trim();
       if (officerId.isEmpty || code.isEmpty) continue;
@@ -1617,17 +1953,36 @@ class AppraisalStore extends ChangeNotifier {
 
     if (created.isEmpty) {
       throw Exception(
-        'Saturday and Night assessments cannot be reopened once missed.',
+        'No valid missed officer/teacher codes were selected to unlock.',
       );
     }
 
     _safeNotify();
+    unawaited(evaluateNotificationsNow(dispatchToOs: !offlineTestMode));
     if (!offlineTestMode) {
       unawaited(_storage.saveMercyUnlocks(admin.id, _mercyUnlocks));
       if (_isOnline && created.isNotEmpty) {
         unawaited(() async {
           try {
             await _supabase.upsertMercyUnlocks(created);
+            for (final u in created) {
+              final code = u.teacherCode.trim().toUpperCase();
+              final dateYmd = DateGuardrail.formatYmd(u.assessmentDate);
+              await _supabase.insertAppraisalNotification(
+                eventKey:
+                    'off_unlock_${u.id}_${u.unlockedAt.millisecondsSinceEpoch}',
+                type: 'APPRAISAL_MERCY_UNLOCK',
+                title: 'Assessment Unlocked — Complete Before 48 Hours',
+                body:
+                    'Code $code (${u.scheduleType} • ${DateGuardrail.formatReadableDate(u.assessmentDate)}) has been unlocked. Go and complete it before 48 hours.',
+                route:
+                    'jc://officer/assess?date=$dateYmd&category=${u.scheduleType}&code=$code',
+                recipientRole: 'appraisal_officer',
+                recipientUserId: u.officerId,
+                actorUserId: admin.id,
+                actorName: admin.fullName,
+              );
+            }
             _emitBackgroundNotice(
               'Unlocked ${created.length} missed code(s) for 48h.',
             );
@@ -1723,6 +2078,7 @@ class AppraisalStore extends ChangeNotifier {
       submissions: _submissions,
       drafts: _offlineDrafts,
       config: _config,
+      subjects: _subjects,
       specificDay: specificDay,
       weekNumber: weekNumber,
       startDate: startDate,
@@ -1786,13 +2142,6 @@ class AppraisalStore extends ChangeNotifier {
           termTitle: _config.termTitle,
           slots: slots,
           updatedByUserId: _currentUser!.id,
-        );
-        await _supabase.logAudit(
-          actorId: _currentUser!.id,
-          actorName: _currentUser!.fullName,
-          action: auditAction,
-          entityType: 'appraisal_allocations',
-          details: {'slot_count': slots.length, 'term': _config.termTitle},
         );
       }
       _allocations
@@ -2015,6 +2364,42 @@ class AppraisalStore extends ChangeNotifier {
         auditAction: 'allocation_slot_split',
       );
     }
+    if (!workingOnDraft) {
+      unawaited(evaluateNotificationsNow(dispatchToOs: !offlineTestMode));
+      if (!offlineTestMode && _isOnline) {
+        final targetOfficerNames = result.assignmentsByOfficer.keys.toSet();
+        for (final slot in result.updatedSlots) {
+          if (slot.weekNumber != sourceSlot.weekNumber ||
+              slot.scheduledDate != sourceSlot.scheduledDate) {
+            continue;
+          }
+          final offUpper = slot.officerName.trim().toUpperCase();
+          if (!targetOfficerNames.contains(offUpper)) continue;
+          final assignedCodes = result.assignmentsByOfficer[offUpper] ?? const [];
+          for (final c in assignedCodes) {
+            final ev = NotificationScheduleEngine.buildCodeAssignedNotification(
+              officerId: slot.officerId ?? offUpper,
+              slot: slot,
+              code: c,
+              teacherName: '',
+            );
+            unawaited(
+              _supabase.insertAppraisalNotification(
+                eventKey: ev.key,
+                type: 'APPRAISAL_CODE_ADDED',
+                title: ev.title,
+                body: ev.body,
+                route: ev.route,
+                recipientRole: 'appraisal_officer',
+                recipientUserId: slot.officerId,
+                actorUserId: _currentUser?.id,
+                actorName: _currentUser?.fullName,
+              ),
+            );
+          }
+        }
+      }
+    }
     return result.assignmentsByOfficer;
   }
 
@@ -2044,6 +2429,28 @@ class AppraisalStore extends ChangeNotifier {
         res.updatedSlots,
         auditAction: 'allocation_code_appended_or_moved',
       );
+      unawaited(evaluateNotificationsNow(dispatchToOs: !offlineTestMode));
+      if (!offlineTestMode && _isOnline) {
+        final ev = NotificationScheduleEngine.buildCodeAssignedNotification(
+          officerId: targetSlot.officerId ?? targetSlot.officerName,
+          slot: targetSlot,
+          code: code,
+          teacherName: '',
+        );
+        unawaited(
+          _supabase.insertAppraisalNotification(
+            eventKey: ev.key,
+            type: 'APPRAISAL_CODE_ADDED',
+            title: ev.title,
+            body: ev.body,
+            route: ev.route,
+            recipientRole: 'appraisal_officer',
+            recipientUserId: targetSlot.officerId,
+            actorUserId: _currentUser?.id,
+            actorName: _currentUser?.fullName,
+          ),
+        );
+      }
     }
   }
 
@@ -2358,25 +2765,6 @@ class AppraisalStore extends ChangeNotifier {
     }
     if (!offlineTestMode) {
       await _storage.saveStaffRegistry(_staffRegistry);
-      if (_currentUser != null) {
-        await _supabase.logAudit(
-          actorId: _currentUser!.id,
-          actorName: _currentUser!.fullName,
-          action: isNew
-              ? 'staff_added'
-              : (removeOldRecords
-                  ? 'staff_replaced_old_records_removed'
-                  : 'staff_updated'),
-          entityType: 'staff',
-          entityId: saved.id,
-          details: {
-            'name': saved.name,
-            'staff_code': saved.staffCode,
-            if (removeOldRecords && oldRecordSummary != null)
-              'removed_records': oldRecordSummary.recordCount,
-          },
-        );
-      }
     }
     _safeNotify();
     return saved;
@@ -2498,7 +2886,6 @@ class AppraisalStore extends ChangeNotifier {
         unawaited(_storage.saveOfflineDrafts(_currentUser!.id, _offlineDrafts));
       }
       if (_isOnline) {
-        final actor = _currentUser;
         unawaited(() async {
           try {
             await _supabase.deleteStaffWithConsent(
@@ -2507,28 +2894,6 @@ class AppraisalStore extends ChangeNotifier {
               deleteAssessmentIds: deleteAssessmentIds.toList(),
               deleteDraftIds: deleteDraftIds.toList(),
             );
-            if (actor != null) {
-              unawaited(
-                _supabase
-                    .logAudit(
-                      actorId: actor.id,
-                      actorName: actor.fullName,
-                      action: deleteAssessmentIds.isNotEmpty
-                          ? 'staff_deleted_with_consented_records'
-                          : 'staff_permanently_deleted',
-                      entityType: 'staff',
-                      entityId:
-                          idsToDelete.length == 1 ? idsToDelete.first : null,
-                      details: {
-                        'count': counts.deletedTeachers,
-                        'deleted_histories': counts.deletedHistories,
-                        'kept_histories': counts.keptHistories,
-                        'names': staffToDelete.map((s) => s.name).toList(),
-                      },
-                    )
-                    .catchError((_) {}),
-              );
-            }
             _emitBackgroundNotice(
               'Deleted ${counts.deletedTeachers} teacher(s) from cloud.',
             );
@@ -2717,12 +3082,24 @@ class AppraisalStore extends ChangeNotifier {
     required String officerName,
     required int weekNumber,
   }) async {
+    final upper = officerName.trim().toUpperCase();
+    String? officerId;
+    if (upper.isNotEmpty) {
+      final matchedProfile = _allProfiles.cast<UserProfile?>().firstWhere(
+            (p) => p!.fullName.trim().toUpperCase() == upper,
+            orElse: () => null,
+          );
+      officerId = matchedProfile?.id;
+    }
     final bytes = await AppraisalExcelService.exportDailyAssessmentWorkbook(
       officerName: officerName,
+      officerId: officerId,
       weekNumber: weekNumber,
       submissions: _submissions,
       teachers: teachers,
       config: _config,
+      allocations: _allocations,
+      staffRegistry: _staffRegistry,
     );
     final filename = DailySheetService.downloadFilename(
       officerName: officerName.trim().isEmpty ? 'ALL OFFICERS' : officerName,
@@ -2732,7 +3109,7 @@ class AppraisalStore extends ChangeNotifier {
   }
 
   Future<String> exportCategoryWorkbook(AssessmentCategory category) async {
-    final currentTeachers = teachers;
+    final currentTeachers = teachersForCategory(category);
     late Uint8List bytes;
     late String filename;
     switch (category) {
@@ -2785,7 +3162,7 @@ class AppraisalStore extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
-  // OFFICER PERSONALIZED WEEKLY DAILY SHEET DOWNLOAD & CONTENT-BASED UPLOAD
+  // OFFICER PERSONALIZED WEEKLY DAILY SHEET DOWNLOAD & BACKEND EXCEL UPLOAD
   // ---------------------------------------------------------------------------
   Future<String> downloadMyWeeklyDailySheet({
     required int weekNumber,
@@ -2795,10 +3172,20 @@ class AppraisalStore extends ChangeNotifier {
     if (targetOfficer == null) {
       throw Exception('Sign in to download your assessment sheet.');
     }
-    if (!targetOfficer.isAdmin && weekNumber > effectiveCurrentWeek + 2) {
-      throw Exception(
-        'Future assessment sheets beyond Week ${effectiveCurrentWeek + 2} are not yet available.',
-      );
+    final callerIsAdmin = _currentUser?.isAdmin ?? false;
+    if (!callerIsAdmin) {
+      if (_config.visibleWeeks != null &&
+          !_config.isWeekVisibleToOfficers(weekNumber)) {
+        throw Exception(
+          'Week $weekNumber has not been enabled by Admin yet and cannot be downloaded.',
+        );
+      }
+      if (_config.visibleWeeks == null &&
+          weekNumber > effectiveCurrentWeek + 2) {
+        throw Exception(
+          'Future assessment sheets beyond Week ${effectiveCurrentWeek + 2} are not yet available.',
+        );
+      }
     }
     var cachedTpl = await _storage.loadDailyTemplateBytes();
     if (cachedTpl == null || cachedTpl.isEmpty) {
@@ -2810,10 +3197,49 @@ class AppraisalStore extends ChangeNotifier {
         unawaited(_storage.saveDailyTemplateBytes(cachedTpl));
       } catch (_) {}
     }
+    if (cachedTpl == null || cachedTpl.isEmpty) {
+      throw Exception(
+        'Master Excel template (JCBest_Daily_Assessment_Template.xlsx) could not be loaded.',
+      );
+    }
+    final fallbackFilename = DailySheetService.downloadFilename(
+      officerName: targetOfficer.fullName,
+      weekNumber: weekNumber,
+    );
+
+    if (!offlineTestMode) {
+      if (!_isOnline) {
+        throw Exception(
+          'Internet connection is required so the server can lock deadlines and protect your assessment sheet.',
+        );
+      }
+      try {
+        final exported = await _backendExcel.exportAssessmentSheet(
+          templateBytes: cachedTpl,
+          weekNumber: weekNumber,
+          fallbackFilename: fallbackFilename,
+          targetOfficerId: callerIsAdmin ? targetOfficer.id : null,
+          termTitle: _config.termTitle,
+        );
+        return saveOrDownloadFile(exported.bytes, exported.filename);
+      } catch (e) {
+        final msg = e.toString().toUpperCase();
+        final isWorkerLimit = msg.contains('WORKER_RESOURCE_LIMIT') ||
+            msg.contains('HTTP 546') ||
+            msg.contains('COMPUTE RESOURCES');
+        if (!isWorkerLimit) {
+          rethrow;
+        }
+        // Seamless fallback: build the exact same protected OOXML workbook
+        // locally using live server-synced allocations, submissions & unlocks.
+      }
+    }
+
     final submittedRecords = <AssessmentSubmission>[
       ..._submissions,
       ..._offlineDrafts.where((d) => !d.isDraft || d.isQueuedOffline),
     ];
+    // ignore: deprecated_member_use_from_same_package
     final bytes = await DailySheetService.generateOfficerWeeklyWorkbook(
       officer: targetOfficer,
       weekNumber: weekNumber,
@@ -2827,13 +3253,40 @@ class AppraisalStore extends ChangeNotifier {
       mercyUnlocks: _mercyUnlocks,
       templateBytes: cachedTpl,
     );
-    final filename = DailySheetService.downloadFilename(
-      officerName: targetOfficer.fullName,
-      weekNumber: weekNumber,
-    );
-    return saveOrDownloadFile(bytes, filename);
+    return saveOrDownloadFile(bytes, fallbackFilename);
   }
 
+  /// Uploads a filled `.xlsx` assessment sheet directly to the backend
+  /// `import-assessment-sheet` Edge Function, which validates `_meta`,
+  /// enforces server-time deadlines and admin mercy unlocks, saves valid rows,
+  /// and returns a structured Saved / Skipped / Blocked summary.
+  Future<BackendExcelImportSummary> uploadOfficerDailySheetViaBackend({
+    required Uint8List bytes,
+    required String fileName,
+  }) async {
+    final user = _currentUser;
+    if (user == null) {
+      throw Exception('You must be signed in to upload assessments.');
+    }
+    if (offlineTestMode || !_isOnline) {
+      throw Exception(
+        'Internet connection is required to validate and import assessment sheets on the server.',
+      );
+    }
+
+    final summary = await _backendExcel.importAssessmentSheet(
+      fileBytes: bytes,
+      fileName: fileName,
+    );
+
+    // Refresh local state from Supabase so History, Review, and Unlocks reflect changes immediately
+    if (summary.hasSavedAny) {
+      unawaited(refreshFromCloud());
+    }
+    return summary;
+  }
+
+  @Deprecated('Use uploadOfficerDailySheetViaBackend instead.')
   DailySheetImportResult previewDailySheetUpload(
     Uint8List bytes, {
     DateTime? now,
@@ -2867,6 +3320,7 @@ class AppraisalStore extends ChangeNotifier {
         duplicateCount: 0,
       );
     }
+    // ignore: deprecated_member_use_from_same_package
     return DailySheetService.parseDailyAssessmentWorkbook(
       bytes: bytes,
       currentUser: user,
@@ -2883,41 +3337,272 @@ class AppraisalStore extends ChangeNotifier {
   }
 
   Future<int> commitDailySheetUpload(
-    List<AssessmentSubmission> uploaded,
-  ) async {
-    if (uploaded.isEmpty) return 0;
+    List<AssessmentSubmission> uploaded, {
+    List<AssessmentSubmission> manualReviews = const [],
+  }) async {
     var saved = 0;
-    for (final sub in uploaded) {
-      if (!offlineTestMode && _isOnline) {
-        await _supabase.upsertAssessment(sub);
+    if (uploaded.isNotEmpty) {
+      for (final sub in uploaded) {
+        if (!offlineTestMode && _isOnline) {
+          await _supabase.upsertAssessment(sub);
+        }
+        _submissions.removeWhere(
+          (e) =>
+              e.weekNumber == sub.weekNumber &&
+              e.dayOfWeek.trim().toLowerCase() ==
+                  sub.dayOfWeek.trim().toLowerCase() &&
+              e.teacherId == sub.teacherId &&
+              e.officerName.trim().toUpperCase() ==
+                  sub.officerName.trim().toUpperCase(),
+        );
+        _submissions.insert(0, sub);
+        saved++;
       }
-      _submissions.removeWhere(
-        (e) =>
-            e.weekNumber == sub.weekNumber &&
-            e.dayOfWeek.trim().toLowerCase() ==
-                sub.dayOfWeek.trim().toLowerCase() &&
-            e.teacherId == sub.teacherId &&
-            e.officerName.trim().toUpperCase() ==
-                sub.officerName.trim().toUpperCase(),
-      );
-      _submissions.insert(0, sub);
-      saved++;
+      await _storage.saveSubmissions(_submissions);
+      _safeNotify();
     }
-    await _storage.saveSubmissions(_submissions);
-    if (!offlineTestMode && _isOnline && _currentUser != null) {
-      await _supabase.logAudit(
-        actorId: _currentUser!.id,
-        actorName: _currentUser!.fullName,
-        action: 'daily_sheet_excel_uploaded',
-        entityType: 'appraisal_assessments',
-        details: {
-          'count': saved,
-          'week': uploaded.first.weekNumber,
-        },
+    if (manualReviews.isNotEmpty) {
+      await queueManualReviewSubmissions(manualReviews);
+      saved += manualReviews.length;
+    }
+    return saved;
+  }
+
+  /// Stores manually typed "Other Teacher" sheet entries into the Admin Review
+  /// queue without blocking normal Excel uploads, and shows them in Officer History
+  /// as `Assessment on Review`.
+  Future<void> queueManualReviewSubmissions(
+    List<AssessmentSubmission> reviews,
+  ) async {
+    if (reviews.isEmpty) return;
+    final actorId = _currentUser?.id ?? '';
+    final normalized = <AssessmentSubmission>[];
+    for (final rev in reviews) {
+      var resolvedOfficerId = rev.officerId.trim();
+      if (resolvedOfficerId.isEmpty && rev.officerName.trim().isNotEmpty) {
+        final upperOff = rev.officerName.trim().toUpperCase();
+        for (final p in _allProfiles) {
+          if (p.fullName.trim().toUpperCase() == upperOff) {
+            resolvedOfficerId = p.id;
+            break;
+          }
+        }
+      }
+      if (resolvedOfficerId.isEmpty) {
+        resolvedOfficerId = actorId;
+      }
+      final item = AssessmentSubmission(
+        id: rev.id.startsWith('rev_') ? rev.id : 'rev_${rev.id}',
+        teacherId: rev.teacherId,
+        officerName: rev.officerName,
+        officerId: resolvedOfficerId,
+        category: rev.category,
+        weekNumber: rev.weekNumber,
+        cycleNumber: rev.cycleNumber,
+        dayOfWeek: rev.dayOfWeek,
+        date: rev.date,
+        classRoom: rev.classRoom,
+        classId: rev.classId,
+        subject: rev.subject,
+        subjectId: rev.subjectId,
+        isAbsent: rev.isAbsent,
+        subScores: rev.subScores,
+        notes: rev.notes,
+        enteredTeacherName: rev.enteredTeacherName,
+        matchedTeacherName: rev.matchedTeacherName,
+        canonicalTeacherKey: rev.canonicalTeacherKey,
+        staffId: rev.staffId,
+        matchConfidence: rev.matchConfidence,
+        department: rev.department,
+        termTitle: rev.termTitle.isNotEmpty ? rev.termTitle : _config.termTitle,
+        isDraft: true,
+        synced: offlineTestMode || _isOnline,
+        isQueuedOffline: false,
+        startedAt: rev.startedAt,
+        completedAt: rev.completedAt ?? DateTime.now().toUtc(),
+        durationSeconds: rev.durationSeconds,
+        assessmentContext: rev.isSavedForLaterReview
+            ? AssessmentSubmission.contextManualReviewSavedLater
+            : AssessmentSubmission.contextManualReviewPending,
+        submissionMethod: 'excel_upload',
+        teacherNameSnapshot: rev.enteredTeacherName,
+        teacherCodeSnapshot: '',
       );
+      _pendingReviews.removeWhere((e) => e.id == item.id);
+      _pendingReviews.add(item);
+      normalized.add(item);
     }
     _safeNotify();
-    return saved;
+    await _storage.savePendingReviews(_pendingReviews);
+    unawaited(evaluateNotificationsNow(dispatchToOs: !offlineTestMode));
+
+    if (!offlineTestMode && _isOnline) {
+      for (final item in normalized) {
+        try {
+          await _supabase.upsertDraft(item);
+        } catch (_) {}
+      }
+      final latest = normalized.first;
+      unawaited(
+        _supabase.insertAppraisalNotification(
+          eventKey: 'admin_review_${latest.id}_${normalized.length}',
+          type: 'APPRAISAL_MANUAL_REVIEW',
+          title: 'Manual Teacher Review Needed (${normalized.length})',
+          body:
+              '${latest.enteredTeacherName} (Wk ${latest.weekNumber} ${latest.dayOfWeek}) assessed by ${latest.officerName} awaits verification.',
+          route: 'jc://admin/review',
+          recipientRole: 'appraisal_admin',
+          actorUserId: _currentUser?.id,
+          actorName: _currentUser?.fullName ?? latest.officerName,
+        ),
+      );
+    }
+  }
+
+  /// Links a pending manual teacher review assessment to a verified [staff] member,
+  /// immediately saving it into `submissions` under the original officer & teacher.
+  Future<AssessmentSubmission> resolveManualReviewWithStaff({
+    required AssessmentSubmission review,
+    required StaffMember staff,
+  }) async {
+    final cleanName = staff.name.trim();
+    final isNight = review.category == AssessmentCategory.nightSchool;
+    final isSat = review.category == AssessmentCategory.saturdaySchool;
+    final resolvedCategory = isNight
+        ? AssessmentCategory.nightSchool
+        : (isSat
+            ? AssessmentCategory.saturdaySchool
+            : (staff.schoolLevelEnum == TeacherSchoolLevel.nurseryKg ||
+                    staff.schoolLevelEnum == TeacherSchoolLevel.juniorPrimary ||
+                    staff.schoolLevelEnum == TeacherSchoolLevel.seniorPrimary
+                ? AssessmentCategory.nurseryPrimary
+                : AssessmentCategory.secondary));
+    final resolvedCode = isNight && staff.nightCode.trim().isNotEmpty
+        ? staff.nightCode.trim()
+        : staff.staffCode.trim();
+
+    final finalized = AssessmentSubmission(
+      id: const Uuid().v4(),
+      teacherId: staff.id,
+      canonicalTeacherKey: staff.id,
+      staffId: staff.id,
+      teacherCode: resolvedCode,
+      enteredTeacherName: review.enteredTeacherName.isNotEmpty
+          ? review.enteredTeacherName
+          : cleanName,
+      matchedTeacherName: cleanName,
+      matchConfidence: 1.0,
+      department: staff.effectiveDepartment(),
+      officerId: review.officerId,
+      officerName: review.officerName,
+      category: resolvedCategory,
+      weekNumber: review.weekNumber,
+      cycleNumber: review.cycleNumber,
+      dayOfWeek: review.dayOfWeek,
+      date: review.date,
+      classId: review.classId,
+      classRoom: review.classRoom,
+      subjectId: review.subjectId,
+      subject: review.subject,
+      isAbsent: review.isAbsent,
+      subScores: review.subScores,
+      notes: review.notes,
+      termTitle: review.termTitle.isNotEmpty ? review.termTitle : _config.termTitle,
+      startedAt: review.startedAt,
+      completedAt: review.completedAt ?? DateTime.now().toUtc(),
+      durationSeconds: review.durationSeconds,
+      isDraft: false,
+      synced: true,
+      isQueuedOffline: false,
+      assessmentContext: 'class_assessment',
+      submissionMethod: review.submissionMethod.isNotEmpty
+          ? review.submissionMethod
+          : 'excel_upload',
+      photoAttachments: review.photoAttachments,
+      teacherNameSnapshot: cleanName,
+      teacherCodeSnapshot: resolvedCode,
+    );
+
+    // Optimistic immediate UI update
+    _pendingReviews.removeWhere((e) => e.id == review.id);
+    _submissions.insert(0, finalized);
+    _safeNotify();
+    await _storage.savePendingReviews(_pendingReviews);
+    await _storage.saveSubmissions(_submissions);
+
+    if (!offlineTestMode && _isOnline) {
+      await _supabase.upsertAssessment(finalized);
+      try {
+        await _supabase.deleteDraft(review.id);
+      } catch (_) {}
+    }
+    return finalized;
+  }
+
+  /// Creates a new [StaffMember] (optionally edited from typed manual name)
+  /// and immediately links & saves [review] under that new teacher.
+  Future<AssessmentSubmission> addStaffAndLinkReview({
+    required AssessmentSubmission review,
+    required StaffMember newStaff,
+  }) async {
+    final saved = await saveStaffMemberWithConsent(
+      newStaff,
+      isNew: true,
+    );
+    return resolveManualReviewWithStaff(review: review, staff: saved);
+  }
+
+  /// Replaces the teacher name on an existing coded [targetStaff] row and
+  /// immediately links & saves [review] under that updated teacher.
+  Future<AssessmentSubmission> replaceStaffNameInCodeAndLinkReview({
+    required AssessmentSubmission review,
+    required StaffMember targetStaff,
+    required String newName,
+  }) async {
+    final trimmed = newName.trim();
+    final updated = await saveStaffMemberWithConsent(
+      targetStaff.copyWith(name: trimmed),
+      isNew: false,
+    );
+    return resolveManualReviewWithStaff(review: review, staff: updated);
+  }
+
+  /// Marks [review] as "Saved for Later" so Admin can revisit it later.
+  Future<void> saveManualReviewForLater(AssessmentSubmission review) async {
+    final updated = _copyWithFlags(
+      review,
+      isDraft: true,
+      synced: offlineTestMode || _isOnline,
+      isQueuedOffline: false,
+      assessmentContext: AssessmentSubmission.contextManualReviewSavedLater,
+    );
+    final idx = _pendingReviews.indexWhere((e) => e.id == review.id);
+    if (idx >= 0) {
+      _pendingReviews[idx] = updated;
+    } else {
+      _pendingReviews.add(updated);
+    }
+    _safeNotify();
+    await _storage.savePendingReviews(_pendingReviews);
+    unawaited(evaluateNotificationsNow(dispatchToOs: !offlineTestMode));
+
+    if (!offlineTestMode && _isOnline) {
+      await _supabase.upsertDraft(updated);
+    }
+  }
+
+  /// Permanently deletes a manual teacher review assessment.
+  Future<void> deleteManualReview(AssessmentSubmission review) async {
+    _pendingReviews.removeWhere((e) => e.id == review.id);
+    _safeNotify();
+    await _storage.savePendingReviews(_pendingReviews);
+    unawaited(evaluateNotificationsNow(dispatchToOs: !offlineTestMode));
+
+    if (!offlineTestMode && _isOnline) {
+      try {
+        await _supabase.deleteDraft(review.id);
+      } catch (_) {}
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -2945,6 +3630,151 @@ class AppraisalStore extends ChangeNotifier {
   }
 
   List<TeacherProfile> teachersForCategory(AssessmentCategory category) {
+    if (category == AssessmentCategory.nightSchool) {
+      final result = <TeacherProfile>[];
+      final seen = <String>{};
+      final allocatedCodes = <String>{
+        for (final s in _allocations)
+          if (s.category == AssessmentCategory.nightSchool)
+            for (final c in s.staffCodes) c.trim().toUpperCase(),
+      };
+      for (final s in _staffRegistry) {
+        if (!s.active) continue;
+        if (s.isAssessableTeacher == false) continue;
+        if (s.staffCode.toUpperCase().contains('JCB-O-')) continue;
+        final grp = s.staffGroup.trim();
+        final deptUpper = s.department.trim().toUpperCase();
+        if (s.isAssessableTeacher != true) {
+          if (grp.isNotEmpty &&
+              grp.toLowerCase() != 'general' &&
+              ScoringEngine.isNonAcademicDepartmentOrDivision(
+                grp,
+                category: AssessmentCategory.nightSchool,
+              )) {
+            continue;
+          }
+          if (deptUpper.isNotEmpty &&
+              deptUpper != 'ACADEMIC' &&
+              ScoringEngine.isNonAcademicDepartmentOrDivision(
+                deptUpper,
+                category: AssessmentCategory.nightSchool,
+              )) {
+            continue;
+          }
+        }
+        final nCode = s.nightCode.trim().toUpperCase();
+        final normCode = s.staffCode.trim().toUpperCase();
+        final isNight = s.hasNightDuty ||
+            s.inferCategory() == AssessmentCategory.nightSchool ||
+            (nCode.isNotEmpty && allocatedCodes.contains(nCode)) ||
+            (normCode.isNotEmpty && allocatedCodes.contains(normCode));
+        if (!isNight || !seen.add(s.id)) continue;
+        final isFemale = nCode.endsWith('G') ||
+            s.staffGroup.toUpperCase().contains('FEMALE') ||
+            s.department.toUpperCase().contains('FEMALE');
+        result.add(
+          TeacherProfile(
+            id: s.id,
+            code: nCode.isNotEmpty ? nCode : s.staffCode,
+            name: s.name.trim().toUpperCase(),
+            category: AssessmentCategory.nightSchool,
+            department: isFemale ? 'FEMALE WING' : 'MALE WING',
+            subjectHint: s.subjects,
+            leadershipRole: s.leadershipRole.dbValue,
+            isHod: s.isHod,
+            isHeadStaff: s.isHeadStaff,
+          ),
+        );
+      }
+      for (final sub in _submissions) {
+        if (sub.category != AssessmentCategory.nightSchool) continue;
+        final key = sub.canonicalTeacherKey.isNotEmpty
+            ? sub.canonicalTeacherKey
+            : sub.teacherId;
+        if (key.isEmpty || !seen.add(key)) continue;
+        result.add(
+          TeacherProfile(
+            id: key,
+            code: sub.teacherCode,
+            name: (sub.matchedTeacherName.isNotEmpty
+                    ? sub.matchedTeacherName
+                    : sub.enteredTeacherName)
+                .trim()
+                .toUpperCase(),
+            category: AssessmentCategory.nightSchool,
+            department: sub.department,
+            subjectHint: sub.subject,
+          ),
+        );
+      }
+      return result;
+    }
+
+    if (category == AssessmentCategory.saturdaySchool) {
+      final result = <TeacherProfile>[];
+      final seen = <String>{};
+      final allocatedCodes = <String>{
+        for (final s in _allocations)
+          if (s.category == AssessmentCategory.saturdaySchool)
+            for (final c in s.staffCodes) c.trim().toUpperCase(),
+      };
+      final subStaffIds = <String>{
+        for (final s in _submissions)
+          if (s.category == AssessmentCategory.saturdaySchool) s.teacherId,
+      };
+      final base = teachers;
+      for (final t in base) {
+        final normCode = t.code.trim().toUpperCase();
+        final explicit = t.category == AssessmentCategory.saturdaySchool ||
+            allocatedCodes.contains(normCode) ||
+            subStaffIds.contains(t.id);
+        if (!explicit || !seen.add(t.id)) continue;
+        result.add(
+          t.category == AssessmentCategory.saturdaySchool
+              ? t
+              : TeacherProfile(
+                  id: t.id,
+                  code: t.code,
+                  name: t.name,
+                  category: AssessmentCategory.saturdaySchool,
+                  department: t.category == AssessmentCategory.nurseryPrimary
+                      ? 'PRIMARY ${t.department}'
+                      : 'SECONDARY ${t.department}',
+                  subjectHint: t.subjectHint,
+                  leadershipRole: t.leadershipRole,
+                  isHod: t.isHod,
+                  isHeadStaff: t.isHeadStaff,
+                ),
+        );
+      }
+      if (result.isEmpty) {
+        // Fallback before Saturday allocations exist: include active teaching staff
+        for (final t in base) {
+          if (t.category != AssessmentCategory.nurseryPrimary &&
+              t.category != AssessmentCategory.secondary) {
+            continue;
+          }
+          if (!seen.add(t.id)) continue;
+          result.add(
+            TeacherProfile(
+              id: t.id,
+              code: t.code,
+              name: t.name,
+              category: AssessmentCategory.saturdaySchool,
+              department: t.category == AssessmentCategory.nurseryPrimary
+                  ? 'PRIMARY ${t.department}'
+                  : 'SECONDARY ${t.department}',
+              subjectHint: t.subjectHint,
+              leadershipRole: t.leadershipRole,
+              isHod: t.isHod,
+              isHeadStaff: t.isHeadStaff,
+            ),
+          );
+        }
+      }
+      return result;
+    }
+
     return teachers.where((t) => t.category == category).toList();
   }
 
@@ -2959,11 +3789,15 @@ class AppraisalStore extends ChangeNotifier {
     String teacherId,
     AssessmentCategory category,
   ) {
+    final cleanId = ScoringEngine.stripStaffKeyPrefix(teacherId);
     return _submissions
         .where(
           (s) =>
-              (s.teacherId == teacherId ||
-                  s.canonicalTeacherKey == teacherId) &&
+              (ScoringEngine.stripStaffKeyPrefix(s.teacherId) == cleanId ||
+                  ScoringEngine.stripStaffKeyPrefix(s.canonicalTeacherKey) ==
+                      cleanId ||
+                  ScoringEngine.stripStaffKeyPrefix(s.staffId ?? '') ==
+                      cleanId) &&
               s.category == category,
         )
         .toList()
@@ -2975,7 +3809,7 @@ class AppraisalStore extends ChangeNotifier {
   ) {
     return ScoringEngine.computeDepartmentReports(
       category: category,
-      teachers: teachers,
+      teachers: teachersForCategory(category),
       submissions: _submissions,
       config: _config,
     );
@@ -2984,9 +3818,14 @@ class AppraisalStore extends ChangeNotifier {
   int assessedTeacherCountForCategory(AssessmentCategory category) {
     return _submissions
         .where((s) => s.category == category && !s.isAbsent)
-        .map((s) => s.canonicalTeacherKey.isNotEmpty
-            ? s.canonicalTeacherKey
-            : s.teacherId)
+        .map((s) {
+          final id = (s.staffId != null && s.staffId!.isNotEmpty)
+              ? s.staffId!
+              : (s.canonicalTeacherKey.isNotEmpty
+                  ? s.canonicalTeacherKey
+                  : s.teacherId);
+          return ScoringEngine.stripStaffKeyPrefix(id);
+        })
         .toSet()
         .length;
   }
@@ -3002,7 +3841,7 @@ class AppraisalStore extends ChangeNotifier {
     if (assessed.isEmpty) return 0.0;
     var sum = 0.0;
     for (final t in assessed) {
-      sum += t.finalTotal;
+      sum += t.finalAverage;
     }
     return sum / assessed.length;
   }
@@ -3024,6 +3863,7 @@ class AppraisalStore extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _notificationEvalTimer?.cancel();
     _connectivitySub?.cancel();
     _supabase.unsubscribeChannel(_realtimeChannel);
     _backgroundNoticeCtrl.close();

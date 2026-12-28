@@ -23,6 +23,18 @@ class DailySheetMissedEntry {
   final String teacherCode;
 }
 
+class DailySheetAlreadyRecordedEntry {
+  const DailySheetAlreadyRecordedEntry({
+    required this.dayOfWeek,
+    required this.teacherName,
+    required this.teacherCode,
+  });
+
+  final String dayOfWeek;
+  final String teacherName;
+  final String teacherCode;
+}
+
 /// One plain-English error card grouped strictly per `(Day, Teacher)` or future Day.
 /// Never contains Excel cell coordinates (`MONDAY!I52`, `Row 52`, `Col I`).
 class DailySheetGroupedError {
@@ -54,17 +66,21 @@ class DailySheetImportResult {
     required this.detectedOfficerName,
     required this.skippedBlankColumns,
     required this.duplicateCount,
+    this.manualReviewSubmissions = const [],
     this.missedEntries = const [],
+    this.alreadyRecordedEntries = const [],
     this.groupedErrors = const [],
   });
 
   final List<AssessmentSubmission> submissions;
+  final List<AssessmentSubmission> manualReviewSubmissions;
   final List<AllocationImportIssue> issues;
   final int? detectedWeek;
   final String detectedOfficerName;
   final int skippedBlankColumns;
   final int duplicateCount;
   final List<DailySheetMissedEntry> missedEntries;
+  final List<DailySheetAlreadyRecordedEntry> alreadyRecordedEntries;
   final List<DailySheetGroupedError> groupedErrors;
 
   List<AllocationImportIssue> get errorIssues => issues
@@ -222,6 +238,9 @@ class DailySheetService {
   //    - Locks all formulas, headers, week, officer, and teacher names with
   //      sheet protection password `12345678`
   // ===========================================================================
+  @Deprecated(
+    'Use BackendExcelService.exportAssessmentSheet via AppraisalStore.downloadMyWeeklyDailySheet instead.',
+  )
   static Future<Uint8List> generateOfficerWeeklyWorkbook({
     required UserProfile officer,
     required int weekNumber,
@@ -297,6 +316,28 @@ class DailySheetService {
       return slot.officerId == officer.id ||
           slot.officerName.trim().toUpperCase() == officerUpper;
     }).toList();
+
+    final sortedAllClasses = List<SchoolClass>.from(classes)
+      ..sort(compareClassesChronologically);
+    final manualAllClasses = <String>[
+      'NIL',
+      ...sortedAllClasses
+          .map((c) => c.name.trim())
+          .where((n) => n.isNotEmpty && n.toUpperCase() != 'NIL'),
+    ];
+    final sortedAllSubjects = List<SchoolSubject>.from(subjects)
+      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    final manualAllSubjects = <String>[
+      'NIL',
+      ...sortedAllSubjects
+          .map((s) => s.name.trim())
+          .where((n) => n.isNotEmpty && n.toUpperCase() != 'NIL'),
+    ];
+    final manualClassRange =
+        registerListRange('CLS_MANUAL_ALL', manualAllClasses);
+    final manualSubjectRange =
+        registerListRange('SUB_MANUAL_ALL', manualAllSubjects);
+    var sheetMetaIdx = 0;
 
     for (final entry in dailySheetMap.entries) {
       final sheetName = entry.key;
@@ -444,17 +485,36 @@ class DailySheetService {
         return null;
       }
 
-      // 1. Lock EVERY cell in unallocated columns AND lock already-submitted
-      //    teacher columns (while populating their submitted values for viewing).
-      //    Only unsubmitted allocated columns stay unlocked for entry!
+      // 1. Keep auto-filled allocated teacher names (Row 7) strictly LOCKED,
+      //    while opening unallocated "Other Teacher" columns (Rows 7, 8, 9 & scores)
+      //    for manual teacher input on active/upcoming days. Formulas stay LOCKED.
       final activeColCount =
           assignedEntries.length > 15 ? 15 : assignedEntries.length;
       final openCols = <String>[];
+      final allocatedColLetters = <String>[];
+      final dayScheduleType = sheetName == 'NIGHT'
+          ? 'night'
+          : (sheetName == 'SATURDAY' ? 'saturday' : 'weekday');
+      final dayDateOnly = DateGuardrail.dateOnly(scheduledDate);
+      final dayIsPast = DateGuardrail.isPastDate(dayDateOnly, now: now);
+      final dayHasMercy = dayIsPast &&
+          dayScheduleType == 'weekday' &&
+          mercyUnlocks.any(
+            (u) =>
+                u.isActive(now: now) &&
+                u.officerId == officer.id &&
+                u.scheduleType == dayScheduleType &&
+                DateGuardrail.dateOnly(u.assessmentDate) == dayDateOnly,
+          );
+      final dayPastLocked = dayIsPast && !dayHasMercy;
 
       for (var colOffset = 0; colOffset < 15; colOffset++) {
         final col = OoxmlCoords.indexToCol(3 + colOffset);
         final isAllocatedCol = colOffset < activeColCount;
         final entryItem = isAllocatedCol ? assignedEntries[colOffset] : null;
+        if (isAllocatedCol) {
+          allocatedColLetters.add(col);
+        }
         final existingSub = entryItem != null
             ? findSubmissionFor(entryItem.code, entryItem.teacher)
             : null;
@@ -483,12 +543,15 @@ class DailySheetService {
             }
           }
         }
-        final shouldLockEntry =
-            !isAllocatedCol || existingSub != null || lockedPastWithoutMercy;
+        final shouldLockEntry = isAllocatedCol
+            ? (existingSub != null || lockedPastWithoutMercy)
+            : dayPastLocked;
         if (!shouldLockEntry) {
           openCols.add(col);
         }
-        sheet.setCellLocked('${col}7', locked: true);
+        // Auto-filled allocated teacher names (Row 7) stay strictly locked;
+        // unallocated manual "Other Teacher" columns unlock Row 7 for typing.
+        sheet.setCellLocked('${col}7', locked: isAllocatedCol ? true : dayPastLocked);
         sheet.setCellLocked('${col}8', locked: shouldLockEntry);
         sheet.setCellLocked('${col}9', locked: shouldLockEntry);
         for (final rowGroup in subParamRows) {
@@ -496,7 +559,33 @@ class DailySheetService {
             sheet.setCellLocked('$col$r', locked: shouldLockEntry);
           }
         }
+        if (!isAllocatedCol && !shouldLockEntry) {
+          if (manualClassRange.isNotEmpty) {
+            sheet.addListDataValidation(
+              sqref: '${col}8',
+              formulaRange: manualClassRange,
+              promptTitle: 'Other Teacher Class',
+              prompt: 'Type teacher name above, then choose Class (or NIL).',
+              errorTitle: 'Invalid Class',
+              error: 'Please select a valid class from the dropdown list.',
+            );
+          }
+          if (manualSubjectRange.isNotEmpty) {
+            sheet.addListDataValidation(
+              sqref: '${col}9',
+              formulaRange: manualSubjectRange,
+              promptTitle: 'Other Teacher Subject',
+              prompt: 'Choose Subject (or NIL) for manual teacher.',
+              errorTitle: 'Invalid Subject',
+              error: 'Please select a valid subject from the dropdown list.',
+            );
+          }
+        }
       }
+      listsSheet.setString(
+        'ZX${++sheetMetaIdx}',
+        '$sheetName|${allocatedColLetters.join(",")}',
+      );
 
       // Restrict decimal score 0..4 validation strictly to open (unsubmitted) teacher columns
       if (openCols.isEmpty) {
@@ -524,6 +613,20 @@ class DailySheetService {
       for (var i = 0; i < activeColCount; i++) {
         final item = assignedEntries[i];
         final col = OoxmlCoords.indexToCol(3 + i);
+        final isCbtEntry = item.code.toUpperCase() == 'CBT' ||
+            item.slot.positionLabel.toUpperCase().contains('CBT') ||
+            item.slot.department.toUpperCase().contains('CBT') ||
+            (item.staff?.department.toUpperCase().contains('CBT') ?? false);
+        if (isCbtEntry) {
+          // CBT is view-only (not assessable): auto-fill as NIL and keep locked
+          sheet.setString('${col}7', 'CBT');
+          sheet.setString('${col}8', 'NIL');
+          sheet.setString('${col}9', 'NIL');
+          sheet.setCellLocked('${col}7', locked: true);
+          sheet.setCellLocked('${col}8', locked: true);
+          sheet.setCellLocked('${col}9', locked: true);
+          continue;
+        }
         final displayName = item.teacher?.name.trim().isNotEmpty == true
             ? '${item.teacher!.name.trim()} (${item.code})'
             : (item.staff?.name.trim().isNotEmpty == true
@@ -565,13 +668,16 @@ class DailySheetService {
 
         // Row 8 (UNLOCKED): Dynamic Class dropdown filtered to THIS teacher's section
         // (automatically adapts if Admin moved a code or split another officer's slot!)
-        final filteredClasses = _classesForTeacher(
-          code: item.code,
-          teacher: item.teacher,
-          staff: item.staff,
-          slot: item.slot,
-          allClasses: classes,
-        );
+        final filteredClasses = <String>[
+          'NIL',
+          ..._classesForTeacher(
+            code: item.code,
+            teacher: item.teacher,
+            staff: item.staff,
+            slot: item.slot,
+            allClasses: classes,
+          ).where((c) => c.trim().toUpperCase() != 'NIL'),
+        ];
         final classRange = registerListRange(
           'CLS_${item.code}',
           filteredClasses,
@@ -588,12 +694,15 @@ class DailySheetService {
         }
 
         // Row 9 (UNLOCKED): Dynamic Subject dropdown filtered to THIS teacher's department
-        final filteredSubjects = _subjectsForTeacher(
-          teacher: item.teacher,
-          staff: item.staff,
-          slot: item.slot,
-          allSubjects: subjects,
-        );
+        final filteredSubjects = <String>[
+          'NIL',
+          ..._subjectsForTeacher(
+            teacher: item.teacher,
+            staff: item.staff,
+            slot: item.slot,
+            allSubjects: subjects,
+          ).where((s) => s.trim().toUpperCase() != 'NIL'),
+        ];
         final subjectRange = registerListRange(
           'SUB_${item.code}',
           filteredSubjects,
@@ -610,9 +719,20 @@ class DailySheetService {
         }
       }
 
+      final dayBounds = sheet.detectContentBounds();
+      final lastDayRow = dayBounds.maxRowIdx > 68 ? dayBounds.maxRowIdx : 68;
+      final lastDayCol = dayBounds.maxColIdx > 17 ? dayBounds.maxColIdx : 17;
       sheet.clearFormulaCachedValues();
+      sheet.trimSheetToBounds(maxColIdx: lastDayCol, maxRowIdx: lastDayRow);
+      sheet.lockFormulaCells();
       sheet.setSheetProtectionPassword(sheetProtectionPassword);
+
+      final colBounds = colSheet.detectContentBounds();
+      final lastColRow = colBounds.maxRowIdx > 13 ? colBounds.maxRowIdx : 13;
+      final lastColIdx = colBounds.maxColIdx > 15 ? colBounds.maxColIdx : 15;
       colSheet.clearFormulaCachedValues();
+      colSheet.trimSheetToBounds(maxColIdx: lastColIdx, maxRowIdx: lastColRow);
+      colSheet.lockFormulaCells();
       colSheet.setSheetProtectionPassword(sheetProtectionPassword);
     }
 
@@ -733,12 +853,11 @@ class DailySheetService {
     required AllocationSlot slot,
     required List<SchoolSubject> allSubjects,
   }) {
-    final deptRaw = (teacher?.department.trim().isNotEmpty == true
-            ? teacher!.department
-            : (staff?.effectiveDepartment() ?? slot.department))
-        .toUpperCase();
-
-    final bucket = _normalizeDepartmentBucket(deptRaw);
+    final deptRaw = _normalizeDeptKey(
+      teacher?.department.trim().isNotEmpty == true
+          ? teacher!.department
+          : (staff?.effectiveDepartment() ?? slot.department),
+    );
 
     // Explicit subjects assigned directly on the staff record (comma/semicolon-separated)
     final explicitStaffSubjects = (staff?.subjects ?? '')
@@ -776,17 +895,13 @@ class DailySheetService {
       if (seenUpper.add(name.toUpperCase())) matched.add(name);
     }
 
-    // Match official subjects belonging to this teacher's department/discipline group
-    if (bucket.isNotEmpty && bucket != 'GENERAL') {
+    // Match strictly against exact database `department` / `discipline_group` values
+    if (deptRaw.isNotEmpty) {
       for (final s in sorted) {
-        final sGroup = _normalizeDepartmentBucket(
-          '${s.disciplineGroup} ${s.department} ${s.name}',
-        );
-        final rawGroup = '${s.disciplineGroup} ${s.department}'.toUpperCase();
-        final directMatch = sGroup == bucket ||
-            rawGroup.contains(bucket) ||
-            (deptRaw.contains(s.disciplineGroup.toUpperCase()) &&
-                s.disciplineGroup.trim().isNotEmpty);
+        final sDept = _normalizeDeptKey(s.department);
+        final sDisc = _normalizeDeptKey(s.disciplineGroup);
+        final directMatch = (sDept.isNotEmpty && sDept == deptRaw) ||
+            (sDisc.isNotEmpty && sDisc == deptRaw);
         if (directMatch && seenUpper.add(s.name.trim().toUpperCase())) {
           matched.add(s.name.trim());
         }
@@ -804,57 +919,8 @@ class DailySheetService {
         .toList();
   }
 
-  static String _normalizeDepartmentBucket(String raw) {
-    final u = raw.toUpperCase();
-    if (u.contains('LANG') ||
-        u.contains('ENGLISH') ||
-        u.contains('FRENCH') ||
-        u.contains('IGBO') ||
-        u.contains('LIT') ||
-        u.contains('PHONIC') ||
-        u.contains('GRAMMAR') ||
-        u.contains('COMPOSITION')) {
-      return 'LANGUAGES';
-    }
-    if (u.contains('LIFE') ||
-        u.contains('BIOL') ||
-        u.contains('AGRIC') ||
-        u.contains('HOME ECON') ||
-        u.contains('HEALTH') ||
-        u.contains('PHE')) {
-      return 'LIFE SCIENCES';
-    }
-    if (u.contains('PHYS') ||
-        u.contains('MATH') ||
-        u.contains('CHEM') ||
-        u.contains('COMP') ||
-        u.contains('ICT') ||
-        u.contains('TECH') ||
-        u.contains('FURTHER')) {
-      return 'PHYSICAL SCIENCES';
-    }
-    if (u.contains('SOCIAL') ||
-        u.contains('CIVIC') ||
-        u.contains('ECON') ||
-        u.contains('COMMERCE') ||
-        u.contains('ACCOUNT') ||
-        u.contains('GOV') ||
-        u.contains('HIST') ||
-        u.contains('GEOG') ||
-        u.contains('CRS') ||
-        u.contains('BUSINESS')) {
-      return 'SOCIAL SCIENCES';
-    }
-    if (u.contains('SCIENCE') || u.contains('SCI')) {
-      return 'SCIENCE';
-    }
-    if (u.contains('NURSERY')) {
-      return 'NURSERY';
-    }
-    if (u.contains('ART') || u.contains('MUSIC') || u.contains('CCA')) {
-      return 'ARTS';
-    }
-    return 'GENERAL';
+  static String _normalizeDeptKey(String raw) {
+    return raw.trim().replaceAll(RegExp(r'\s+'), ' ').toUpperCase();
   }
 
   // ===========================================================================
@@ -864,6 +930,9 @@ class DailySheetService {
   //      Teacher Name (R7), Class (R8), Subject (R9), and all 49 scores (0..4)
   //    - Tags every parsed record with `submissionMethod: 'excel_upload'`
   // ===========================================================================
+  @Deprecated(
+    'Use BackendExcelService.importAssessmentSheet via AppraisalStore.uploadOfficerDailySheetViaBackend instead.',
+  )
   static DailySheetImportResult parseDailyAssessmentWorkbook({
     required Uint8List bytes,
     required UserProfile currentUser,
@@ -916,7 +985,9 @@ class DailySheetService {
 
     final issues = <AllocationImportIssue>[];
     final submissions = <AssessmentSubmission>[];
+    final manualReviewSubmissions = <AssessmentSubmission>[];
     final missedEntries = <DailySheetMissedEntry>[];
+    final alreadyRecordedEntries = <DailySheetAlreadyRecordedEntry>[];
     final groupedMap = <String, ({
       String dayOfWeek,
       String headerTitle,
@@ -1073,16 +1144,30 @@ class DailySheetService {
       ],
     };
 
-    // Read hidden `downloaded_at` UTC timestamp (from `_LISTS` or `_METADATA_LISTS`)
+    // Read hidden `downloaded_at` UTC timestamp & allocated column layout
     DateTime? downloadedAtLagosDate;
+    final allocatedColsBySheet = <String, Set<String>>{};
     for (final metaName in const ['_LISTS', '_METADATA_LISTS']) {
       final metaSheet = reader.sheets[metaName];
       if (metaSheet == null) continue;
       final rawTs = metaSheet.textOf('ZZ2').trim();
       final parsedTs = rawTs.isNotEmpty ? DateTime.tryParse(rawTs) : null;
       if (parsedTs != null) {
-        downloadedAtLagosDate = DateGuardrail.todayLagos(now: parsedTs);
-        break;
+        downloadedAtLagosDate ??= DateGuardrail.todayLagos(now: parsedTs);
+      }
+      for (var r = 1; r <= 20; r++) {
+        final rawAlloc = metaSheet.textOf('ZX$r').trim();
+        if (!rawAlloc.contains('|')) continue;
+        final pipeIdx = rawAlloc.indexOf('|');
+        final sName = rawAlloc.substring(0, pipeIdx).trim().toUpperCase();
+        final colsCsv = rawAlloc.substring(pipeIdx + 1).trim();
+        if (sName.isNotEmpty) {
+          allocatedColsBySheet[sName] = colsCsv
+              .split(',')
+              .map((c) => c.trim().toUpperCase())
+              .where((c) => c.isNotEmpty)
+              .toSet();
+        }
       }
     }
 
@@ -1248,12 +1333,56 @@ class DailySheetService {
         );
       }
 
+      // Pre-scan cols 3..17 to see whether the officer started filling this day sheet
+      var dayHasNewActivity = false;
+      final officerKeyScan = officerRaw.isNotEmpty
+          ? officerRaw.toUpperCase()
+          : currentUser.fullName.trim().toUpperCase();
+      for (var colIdx = 3; colIdx <= 17; colIdx++) {
+        final tRaw = sheet.textAt(colIdx, 7);
+        if (tRaw.isEmpty) continue;
+        final cRaw = sheet.textAt(colIdx, 8).trim();
+        final sRaw = sheet.textAt(colIdx, 9).trim();
+        var sCount = 0;
+        for (final group in subParamRows) {
+          for (final r in group) {
+            if (sheet.textAt(colIdx, r).isNotEmpty) {
+              sCount++;
+            }
+          }
+        }
+        final rt = _resolveTeacher(
+          rawHeader: tRaw,
+          sheetName: sheetName,
+          teacherByCode: teacherByCode,
+          teacherByName: teacherByName,
+          allTeachers: teachers,
+        );
+        final isDup = rt != null &&
+            (existingKeys.contains(
+                  '$sheetWeek|${dayName.toLowerCase()}|${rt.id}|$officerKeyScan',
+                ) ||
+                existingKeys.contains(
+                  '$sheetWeek|${dayName.toLowerCase()}|${rt.code.trim().toUpperCase()}|$officerKeyScan',
+                ));
+        if (isDup) continue;
+        if (sCount > 0 || cRaw.isNotEmpty || sRaw.isNotEmpty) {
+          dayHasNewActivity = true;
+          break;
+        }
+      }
+
       // 5. Scan teacher columns D..R (cols 3..17)
+      final allocatedColsForSheet =
+          allocatedColsBySheet[sheetName.toUpperCase()];
       for (var colIdx = 3; colIdx <= 17; colIdx++) {
         final col = OoxmlCoords.indexToCol(colIdx);
         final teacherRaw = sheet.textAt(colIdx, 7);
         final classRaw = sheet.textAt(colIdx, 8);
         final subjectRaw = sheet.textAt(colIdx, 9);
+
+        final isManualSlot = allocatedColsForSheet != null &&
+            !allocatedColsForSheet.contains(col.toUpperCase());
 
         var filledScoreCount = 0;
         for (final group in subParamRows) {
@@ -1264,7 +1393,16 @@ class DailySheetService {
           }
         }
 
-        final resolvedTeacher = teacherRaw.isNotEmpty
+        if (isManualSlot &&
+            teacherRaw.trim().isEmpty &&
+            filledScoreCount == 0 &&
+            classRaw.trim().isEmpty &&
+            subjectRaw.trim().isEmpty) {
+          skippedBlankColumns++;
+          continue;
+        }
+
+        final resolvedTeacher = (!isManualSlot && teacherRaw.isNotEmpty)
             ? _resolveTeacher(
                 rawHeader: teacherRaw,
                 sheetName: sheetName,
@@ -1318,8 +1456,65 @@ class DailySheetService {
               '$sheetWeek|${dayName.toLowerCase()}|${resolvedTeacher.code.trim().toUpperCase()}|$officerKey';
           if (existingKeys.contains(idKey) || existingKeys.contains(codeKey)) {
             duplicateCount++;
+            alreadyRecordedEntries.add(
+              DailySheetAlreadyRecordedEntry(
+                dayOfWeek: dayName,
+                teacherName: resolvedTeacher.name,
+                teacherCode: resolvedTeacher.code,
+              ),
+            );
             continue;
           }
+        }
+
+        final isClassNil = classRaw.trim().toUpperCase() == 'NIL';
+        final isSubjectNil = subjectRaw.trim().toUpperCase() == 'NIL';
+        final hasNil = isClassNil || isSubjectNil;
+        final cleanNilName = resolvedTeacher?.name ??
+            teacherRaw
+                .replaceFirst(RegExp(r'\s*\([^()]+\)\s*$'), '')
+                .trim()
+                .toUpperCase();
+        final nilCodeMatch = RegExp(r'\(([^()]+)\)\s*$').firstMatch(teacherRaw);
+        final cleanNilCode = resolvedTeacher?.code ??
+            (nilCodeMatch != null
+                ? nilCodeMatch.group(1)!.trim().toUpperCase()
+                : '');
+
+        // Handle NIL selected on Class and/or Subject
+        if (hasNil) {
+          if (filledScoreCount == 0) {
+            missedEntries.add(
+              DailySheetMissedEntry(
+                dayOfWeek: dayName,
+                date: parsedDate,
+                teacherName: cleanNilName,
+                teacherCode: cleanNilCode,
+              ),
+            );
+            continue;
+          }
+          final nilFields = isClassNil && isSubjectNil
+              ? 'Class and Subject'
+              : (isClassNil ? 'Class' : 'Subject');
+          final codeTag = cleanNilCode.isNotEmpty ? ' (Code $cleanNilCode)' : '';
+          recordGroupedError(
+            groupKey:
+                '$dayName|nil_conflict_${cleanNilCode.isNotEmpty ? cleanNilCode : col}',
+            dayOfWeek: dayName,
+            headerTitle: '$dayName • $cleanNilName$codeTag — NIL Conflict',
+            teacherName: cleanNilName,
+            teacherCode: cleanNilCode,
+            reason:
+                '$nilFields is set to NIL for $cleanNilName on $dayName, but $filledScoreCount sub-parameter score(s) were also entered.',
+            fix:
+                'If $cleanNilName was not assessed, delete all sub-parameter scores so NIL marks them as Missed. Otherwise, replace NIL with the actual $nilFields.',
+            sheetName: sheetName,
+            cellRef: '${col}8',
+            row: 8,
+            colLetter: col,
+          );
+          continue;
         }
 
         // Case 1: Completely Blank Teacher (`0` sub-parameters filled)
@@ -1328,21 +1523,64 @@ class DailySheetService {
             skippedBlankColumns++;
             continue;
           }
+          if (dayHasNewActivity) {
+            // Do not penalize past-locked teachers (not pre-downloaded & no mercy unlock)
+            // because the officer cannot edit or select NIL on locked columns.
+            final isPastLocked = isPastCol &&
+                downloadedAtLagosDate != null &&
+                downloadedAtLagosDate.isAfter(parsedDate) &&
+                !() {
+                  final scheduleType = sheetName == 'NIGHT'
+                      ? 'night'
+                      : (sheetName == 'SATURDAY' ? 'saturday' : 'weekday');
+                  if (scheduleType == 'saturday' || scheduleType == 'night') {
+                    return false;
+                  }
+                  final candidateCodes = <String>{
+                    if (cleanNilCode.isNotEmpty) cleanNilCode,
+                  };
+                  return mercyUnlocks.any(
+                    (u) =>
+                        u.isActive(now: now) &&
+                        candidateCodes.any(
+                          (c) => u.matchesTarget(
+                            officerId: currentUser.id,
+                            teacherCode: c,
+                            assessmentDate: parsedDate,
+                            scheduleType: scheduleType,
+                          ),
+                        ),
+                  );
+                }();
+            if (!isPastLocked) {
+              final codeTag =
+                  cleanNilCode.isNotEmpty ? ' (Code $cleanNilCode)' : '';
+              recordGroupedError(
+                groupKey:
+                    '$dayName|unfilled_${cleanNilCode.isNotEmpty ? cleanNilCode : col}',
+                dayOfWeek: dayName,
+                headerTitle: '$dayName • $cleanNilName$codeTag — Left Unfilled',
+                teacherName: cleanNilName,
+                teacherCode: cleanNilCode,
+                reason:
+                    '$cleanNilName on $dayName was left unfilled while other assessments on $dayName were entered, and NIL was not selected.',
+                fix:
+                    'Complete Class, Subject, and all 49 sub-parameters for $cleanNilName, or select NIL in Class or Subject if the teacher was not assessed.',
+                sheetName: sheetName,
+                cellRef: '${col}8',
+                row: 8,
+                colLetter: col,
+              );
+              continue;
+            }
+          }
           if (isPastCol) {
-            final cleanName = resolvedTeacher?.name ??
-                teacherRaw
-                    .replaceFirst(RegExp(r'\s*\([^()]+\)\s*$'), '')
-                    .trim()
-                    .toUpperCase();
-            final codeMatch = RegExp(r'\(([^()]+)\)\s*$').firstMatch(teacherRaw);
-            final cleanCode = resolvedTeacher?.code ??
-                (codeMatch != null ? codeMatch.group(1)!.trim().toUpperCase() : '');
             missedEntries.add(
               DailySheetMissedEntry(
                 dayOfWeek: dayName,
                 date: parsedDate,
-                teacherName: cleanName,
-                teacherCode: cleanCode,
+                teacherName: cleanNilName,
+                teacherCode: cleanNilCode,
               ),
             );
           } else {
@@ -1351,8 +1589,14 @@ class DailySheetService {
           continue;
         }
 
-        // Rule B2: Past-day lock check (must either be pre-downloaded before day passed OR Mercy-unlocked)
-        if (isPastCol && filledScoreCount > 0 && downloadedAtLagosDate != null) {
+        // Rule B2: Past-day lock check (must either be pre-downloaded before day passed OR Mercy-unlocked).
+        // Skip for manual / unlinked "Other Teacher" entries: they are not yet linked to a database
+        // teacher, so they go straight to Admin Review instead of being rejected as locked.
+        if (!isManualSlot &&
+            resolvedTeacher != null &&
+            isPastCol &&
+            filledScoreCount > 0 &&
+            downloadedAtLagosDate != null) {
           final isPreDownloaded = !downloadedAtLagosDate.isAfter(parsedDate);
           if (!isPreDownloaded) {
             final scheduleType = sheetName == 'NIGHT'
@@ -1362,8 +1606,7 @@ class DailySheetService {
             final parenCode =
                 codeMatch != null ? codeMatch.group(1)!.trim().toUpperCase() : '';
             final candidateCodes = <String>{
-              if (resolvedTeacher != null &&
-                  resolvedTeacher.code.trim().isNotEmpty)
+              if (resolvedTeacher.code.trim().isNotEmpty)
                 resolvedTeacher.code.trim().toUpperCase(),
               if (parenCode.isNotEmpty) parenCode,
             };
@@ -1382,10 +1625,7 @@ class DailySheetService {
                   ),
             );
             if (!hasMercy) {
-              final teacherLabel = resolvedTeacher?.name ??
-                  teacherRaw
-                      .replaceFirst(RegExp(r'\s*\([^()]+\)\s*$'), '')
-                      .trim();
+              final teacherLabel = resolvedTeacher.name;
               final codeTag = candidateCodes.isNotEmpty
                   ? ' (Code ${candidateCodes.first})'
                   : '';
@@ -1412,16 +1652,18 @@ class DailySheetService {
           }
         }
 
-        // Scores were entered, verify Teacher Name exists & matches DB
-        if (teacherRaw.isEmpty) {
+        // Scores were entered without a Teacher Name
+        if (teacherRaw.trim().isEmpty) {
           recordGroupedError(
             groupKey: '$dayName|unnamed_$col',
             dayOfWeek: dayName,
-            headerTitle: '$dayName • Unassigned Teacher Column',
-            reason:
-                'Scores were entered on $dayName under a column with no teacher assigned.',
-            fix:
-                'Open your sheet on $dayName and enter scores only under pre-filled teachers from your downloaded sheet.',
+            headerTitle: '$dayName • Missing Teacher Name',
+            reason: isManualSlot
+                ? 'Scores were entered in an Other Teacher column on $dayName without typing the teacher\'s name.'
+                : 'Scores were entered on $dayName under a column with no teacher assigned.',
+            fix: isManualSlot
+                ? 'Open your sheet on $dayName, type the teacher\'s full name at the top of that column, or clear its scores.'
+                : 'Open your sheet on $dayName and enter scores only under pre-filled teachers or typed Other Teacher columns.',
             sheetName: sheetName,
             cellRef: '${col}7',
             row: 7,
@@ -1430,31 +1672,23 @@ class DailySheetService {
           continue;
         }
 
-        if (resolvedTeacher == null) {
-          recordGroupedError(
-            groupKey: '$dayName|unknown_${teacherRaw.toUpperCase()}',
-            dayOfWeek: dayName,
-            headerTitle: '$dayName • $teacherRaw',
-            teacherName: teacherRaw,
-            reason:
-                '"$teacherRaw" on $dayName could not be matched to any teacher in the school list.',
-            fix:
-                'Do not edit teacher names on your sheet; re-download a fresh sheet or ask an Admin to add the teacher first.',
-            sheetName: sheetName,
-            cellRef: '${col}7',
-            row: 7,
-            colLetter: col,
-            foundValue: teacherRaw,
-          );
-          continue;
-        }
-
-        final teacherDisplay = resolvedTeacher.name;
-        final teacherCode = resolvedTeacher.code.trim();
-        final teacherHeader = teacherCode.isNotEmpty
-            ? '$dayName • ${teacherDisplay.toUpperCase()} (Code $teacherCode)'
-            : '$dayName • ${teacherDisplay.toUpperCase()}';
-        final teacherGroupKey = '$dayName|teacher_${resolvedTeacher.id}';
+        final isManualReviewEntry = isManualSlot || resolvedTeacher == null;
+        final manualTeacherName = teacherRaw
+            .replaceFirst(RegExp(r'\s*\([^()]+\)\s*$'), '')
+            .trim();
+        final teacherDisplay = isManualReviewEntry
+            ? manualTeacherName
+            : resolvedTeacher.name;
+        final teacherCode =
+            isManualReviewEntry ? '' : resolvedTeacher.code.trim();
+        final teacherHeader = isManualReviewEntry
+            ? '$dayName • ${teacherDisplay.toUpperCase()} (Other Teacher)'
+            : (teacherCode.isNotEmpty
+                ? '$dayName • ${teacherDisplay.toUpperCase()} (Code $teacherCode)'
+                : '$dayName • ${teacherDisplay.toUpperCase()}');
+        final teacherGroupKey = isManualReviewEntry
+            ? '$dayName|manual_$col'
+            : '$dayName|teacher_${resolvedTeacher.id}';
 
         // Validate Class & Subject + all 49 sub-parameter scores
         var colHasError = false;
@@ -1615,6 +1849,64 @@ class DailySheetService {
 
         if (colHasError) continue;
 
+        if (isManualReviewEntry) {
+          final category = sheetName == 'NIGHT'
+              ? AssessmentCategory.nightSchool
+              : (sheetName == 'SATURDAY'
+                  ? AssessmentCategory.saturdaySchool
+                  : AssessmentCategory.secondary);
+          final suggestions = TeacherIdentityMatcher.suggestMatches(
+            enteredName: manualTeacherName,
+            subjectGroup: subjectRaw,
+            staffRegistry: staffRegistry,
+            existingSubmissions: existingSubmissions,
+            limit: 5,
+          );
+          final safeSlug = manualTeacherName
+              .toLowerCase()
+              .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
+              .replaceAll(RegExp(r'^_+|_+$'), '');
+          manualReviewSubmissions.add(
+            AssessmentSubmission(
+              id: 'rev_${_uuid.v4()}',
+              teacherId:
+                  'manual_${safeSlug.isEmpty ? 'teacher' : safeSlug}',
+              teacherCode: '',
+              enteredTeacherName: manualTeacherName,
+              matchedTeacherName: '',
+              canonicalTeacherKey: '',
+              staffId: null,
+              matchConfidence:
+                  suggestions.isNotEmpty ? suggestions.first.confidence : 0.0,
+              department: '',
+              officerId: currentUser.isAdmin ? '' : currentUser.id,
+              officerName: currentUser.isAdmin
+                  ? officerRaw.toUpperCase()
+                  : currentUser.fullName,
+              category: category,
+              weekNumber: sheetWeek,
+              cycleNumber: sheetWeek <= 6 ? 1 : 2,
+              dayOfWeek: dayName,
+              date: parsedDate,
+              classId: classIdByName[classRaw.toUpperCase()],
+              classRoom: classRaw,
+              subjectId: subjectIdByName[subjectRaw.toUpperCase()],
+              subject: subjectRaw,
+              isAbsent: false,
+              subScores: subScores,
+              termTitle: config.termTitle,
+              isDraft: true,
+              isQueuedOffline: false,
+              completedAt: DateTime.now().toUtc(),
+              assessmentContext: AssessmentSubmission.contextManualReviewPending,
+              submissionMethod: 'excel_upload',
+              teacherNameSnapshot: manualTeacherName,
+              teacherCodeSnapshot: '',
+            ),
+          );
+          continue;
+        }
+
         final category = sheetName == 'NIGHT'
             ? AssessmentCategory.nightSchool
             : (sheetName == 'SATURDAY'
@@ -1666,6 +1958,7 @@ class DailySheetService {
     }
 
     if (submissions.isEmpty &&
+        manualReviewSubmissions.isEmpty &&
         issues.isEmpty &&
         missedEntries.isEmpty &&
         duplicateCount == 0) {
@@ -1694,9 +1987,11 @@ class DailySheetService {
 
     return DailySheetImportResult(
       submissions: submissions,
+      manualReviewSubmissions: manualReviewSubmissions,
       issues: issues,
       groupedErrors: groupedErrors,
       missedEntries: missedEntries,
+      alreadyRecordedEntries: alreadyRecordedEntries,
       detectedWeek: detectedWeek,
       detectedOfficerName: detectedOfficer,
       skippedBlankColumns: skippedBlankColumns,

@@ -32,6 +32,12 @@ class AssessScreen extends StatefulWidget {
     this.draftToResume,
     this.onSavedDraft,
     this.nowOverride,
+    this.targetOfficer,
+    this.assessedByAdminName,
+    this.initialWeekFilter,
+    this.initialStageTypeFilter,
+    this.initialStageDayFilter,
+    this.initialOnlyToday,
   });
 
   final AppraisalStore store;
@@ -42,6 +48,12 @@ class AssessScreen extends StatefulWidget {
   final String? boundTeacherCode;
   final AssessmentSubmission? draftToResume;
   final DateTime? nowOverride;
+  final UserProfile? targetOfficer;
+  final String? assessedByAdminName;
+  final int? initialWeekFilter;
+  final String? initialStageTypeFilter;
+  final String? initialStageDayFilter;
+  final bool? initialOnlyToday;
 
   @override
   State<AssessScreen> createState() => _AssessScreenState();
@@ -59,11 +71,14 @@ class _AssessScreenState extends State<AssessScreen>
   String _dayOfWeek = 'Monday';
   late DateTime _assessmentDate;
   DateTime? _startedAt;
+  int _accumulatedSeconds = 0;
   bool _isAbsent = false;
   bool _saving = false;
   int _expandedParam = -1;
   final Set<int> _touchedParams = <int>{};
+  final Set<String> _touchedSubParams = <String>{};
   bool _showUntouchedErrors = false;
+  bool _noFlexibleGrouping = false;
   final List<GlobalKey> _paramKeys = List.generate(
     kAssessmentRubric.length,
     (_) => GlobalKey(),
@@ -92,10 +107,13 @@ class _AssessScreenState extends State<AssessScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     final today = DateGuardrail.todayLagos(now: widget.nowOverride);
-    _onlyToday = widget.store.myAllocations.any(
-      (s) => DateGuardrail.dateOnly(s.scheduledDate) == today,
-    );
-    _stageWeekFilter = null;
+    _onlyToday = widget.initialOnlyToday ??
+        widget.store.allocationsForOfficer(_actingOfficer).any(
+          (s) => DateGuardrail.dateOnly(s.scheduledDate) == today,
+        );
+    _stageWeekFilter = widget.initialWeekFilter;
+    _stageTypeFilter = widget.initialStageTypeFilter;
+    _stageDayFilter = widget.initialStageDayFilter;
     _initFromProps();
     if (!_sessionStarted) {
       _restoreActiveSessionIfAny();
@@ -133,6 +151,7 @@ class _AssessScreenState extends State<AssessScreen>
 
     setState(() {
       _sessionStarted = true;
+      _accumulatedSeconds = (snap['accumulatedSeconds'] as num?)?.toInt() ?? 0;
       _startedAt = started;
       _resumedDraftId = snap['draftId'] as String?;
       _staffCodeCtrl.text = (snap['staffCode'] as String?) ?? '';
@@ -177,6 +196,12 @@ class _AssessScreenState extends State<AssessScreen>
       if (rawScores != null) {
         _applyRawScoreMap(rawScores);
       }
+      final rawTouchedSubs = snap['touchedSubParams'] as List<dynamic>?;
+      if (rawTouchedSubs != null) {
+        for (final k in rawTouchedSubs) {
+          _touchedSubParams.add(k.toString());
+        }
+      }
       _startTicker();
     });
   }
@@ -193,7 +218,8 @@ class _AssessScreenState extends State<AssessScreen>
       _cycleNumber = draft.cycleNumber;
       _dayOfWeek = draft.dayOfWeek;
       _assessmentDate = draft.date;
-      _startedAt = draft.startedAt ?? DateTime.now().toUtc();
+      _accumulatedSeconds = draft.durationSeconds;
+      _startedAt = DateTime.now().toUtc();
       _isAbsent = draft.isAbsent;
       _photoAttachments = List<String>.from(draft.photoAttachments);
       _staffCodeCtrl.text = draft.teacherCode.trim().toUpperCase();
@@ -294,6 +320,7 @@ class _AssessScreenState extends State<AssessScreen>
       _photoAttachments = [];
       _resetScores();
       _startedAt = DateTime.now().toUtc();
+      _accumulatedSeconds = 0;
       _sessionStarted = true;
       _startTicker();
       _persistActiveSnapshot();
@@ -309,6 +336,7 @@ class _AssessScreenState extends State<AssessScreen>
     _assessmentDate = today;
     _dayOfWeek = _weekdayName(today.weekday);
     _startedAt = null;
+    _accumulatedSeconds = 0;
     _sessionStarted = false;
     _selectedStaff = null;
     _selectedClass = null;
@@ -327,6 +355,19 @@ class _AssessScreenState extends State<AssessScreen>
         oldWidget.boundSlot?.id != widget.boundSlot?.id ||
         oldWidget.boundTeacherCode != widget.boundTeacherCode) {
       setState(_initFromProps);
+    }
+    if (widget.initialWeekFilter != oldWidget.initialWeekFilter ||
+        widget.initialStageTypeFilter != oldWidget.initialStageTypeFilter ||
+        widget.initialStageDayFilter != oldWidget.initialStageDayFilter ||
+        widget.initialOnlyToday != oldWidget.initialOnlyToday) {
+      setState(() {
+        if (widget.initialOnlyToday != null) {
+          _onlyToday = widget.initialOnlyToday!;
+        }
+        _stageWeekFilter = widget.initialWeekFilter;
+        _stageTypeFilter = widget.initialStageTypeFilter;
+        _stageDayFilter = widget.initialStageDayFilter;
+      });
     }
   }
 
@@ -381,6 +422,9 @@ class _AssessScreenState extends State<AssessScreen>
     }
   }
 
+  UserProfile? get _actingOfficer =>
+      widget.targetOfficer ?? widget.store.currentUser;
+
   Future<void> _persistActiveSnapshot() async {
     if (!_sessionStarted || _startedAt == null) return;
     await widget.store.saveActiveAssessmentSession({
@@ -390,6 +434,7 @@ class _AssessScreenState extends State<AssessScreen>
       'staffId': _selectedStaff?.id,
       'classId': _selectedClass?.id,
       'subjectId': _selectedSubject?.id,
+      'accumulatedSeconds': _accumulatedSeconds,
       'startedAt': _startedAt!.toIso8601String(),
       'date': _assessmentDate.toIso8601String(),
       'isAbsent': _isAbsent,
@@ -397,6 +442,7 @@ class _AssessScreenState extends State<AssessScreen>
       'photoAttachments': _photoAttachments,
       'stagedExceptions':
           _stagedExceptions.map((e) => e.toLocalJson()).toList(),
+      'touchedSubParams': _touchedSubParams.toList(),
       'subScores': {
         for (final e in _scores.entries) e.key.toString(): e.value,
       },
@@ -416,12 +462,14 @@ class _AssessScreenState extends State<AssessScreen>
   }
 
   int get _elapsedSeconds {
-    if (_startedAt == null) return 0;
-    return DateTime.now()
-        .toUtc()
-        .difference(_startedAt!)
-        .inSeconds
-        .clamp(0, 86400);
+    final activeSecs = _startedAt == null
+        ? 0
+        : DateTime.now()
+            .toUtc()
+            .difference(_startedAt!)
+            .inSeconds
+            .clamp(0, 86400);
+    return (_accumulatedSeconds + activeSecs).clamp(0, 86400);
   }
 
   String _formatElapsed(int seconds) {
@@ -430,9 +478,19 @@ class _AssessScreenState extends State<AssessScreen>
 
   String _markKey(int pIdx, int sIdx) => '$pIdx:$sIdx';
 
+  bool _hasUntouchedSubParam(int pIdx) {
+    final count = kAssessmentRubric[pIdx].subParameters.length;
+    for (var sIdx = 0; sIdx < count; sIdx++) {
+      if (!_touchedSubParams.contains(_markKey(pIdx, sIdx))) return true;
+    }
+    return false;
+  }
+
   void _resetScores() {
     _touchedParams.clear();
+    _touchedSubParams.clear();
     _showUntouchedErrors = false;
+    _noFlexibleGrouping = false;
     _scores = {
       for (var i = 0; i < kAssessmentRubric.length; i++)
         i: List<double>.filled(kAssessmentRubric[i].subParameters.length, 3.0),
@@ -460,8 +518,12 @@ class _AssessScreenState extends State<AssessScreen>
     _ensureTimerStarted();
     if (markTouched) {
       _touchedParams.add(pIdx);
+      _touchedSubParams.add(_markKey(pIdx, sIdx));
     }
     final safe = DateGuardrail.sanitizeSubScore(value);
+    if (pIdx == 8 && safe > 0.0 && _noFlexibleGrouping) {
+      _noFlexibleGrouping = false;
+    }
     _scores[pIdx]![sIdx] = safe;
     _markErrors.remove(_markKey(pIdx, sIdx));
     if (syncText) {
@@ -485,28 +547,33 @@ class _AssessScreenState extends State<AssessScreen>
   }
 
   AssessmentSubmission _buildSubmission({required bool finalizing}) {
-    final user = widget.store.currentUser;
+    final actingOfficer = _actingOfficer;
     final staff = _selectedStaff;
     final nowUtc = DateTime.now().toUtc();
     final started = _startedAt ?? nowUtc;
     final completed = finalizing ? nowUtc : null;
-    final durSecs = finalizing
-        ? completed!.difference(started).inSeconds.clamp(0, 86400)
-        : 0;
+    final durSecs = _elapsedSeconds;
 
     final teacherName = (staff?.name ?? '').trim().toUpperCase();
     final staffCode = _staffCodeCtrl.text.trim().isNotEmpty
         ? _staffCodeCtrl.text.trim().toUpperCase()
         : (staff?.staffCode.trim().toUpperCase() ?? '');
-    final dept = staff != null && staff.staffGroup.isNotEmpty
-        ? staff.staffGroup
-        : (staff != null && staff.department.isNotEmpty
-            ? staff.department
-            : (_activeSlot?.department.isNotEmpty == true
-                ? _activeSlot!.department
-                : (_selectedSubject?.disciplineGroup.isNotEmpty == true
-                    ? '${_selectedSubject!.disciplineGroup.toUpperCase()} DEPARTMENT'
-                    : 'GENERAL DEPARTMENT')));
+    final rawDept = staff != null &&
+            staff.staffGroup.trim().isNotEmpty &&
+            staff.staffGroup.trim().toLowerCase() != 'general'
+        ? staff.staffGroup.trim().toUpperCase()
+        : (staff != null && staff.department.trim().isNotEmpty
+            ? staff.department.trim().toUpperCase()
+            : (_activeSlot?.department.trim().isNotEmpty == true
+                ? _activeSlot!.department.trim().toUpperCase()
+                : (_selectedSubject?.disciplineGroup.trim().isNotEmpty == true
+                    ? _selectedSubject!.disciplineGroup.trim().toUpperCase()
+                    : '')));
+    final canonDept = ScoringEngine.canonicalAcademicDepartment(
+      rawDept,
+      category: _category,
+    );
+    final dept = canonDept.isNotEmpty ? canonDept : rawDept;
     final canonicalKey = staff != null
         ? 'staff_${staff.id}'
         : (teacherName.isNotEmpty ? teacherName : 'unassigned');
@@ -528,8 +595,8 @@ class _AssessScreenState extends State<AssessScreen>
       classRoom: _selectedClass?.name ?? '',
       subjectId: _selectedSubject?.id,
       subject: _selectedSubject?.name ?? '',
-      officerId: user?.id ?? '',
-      officerName: user?.fullName ?? '',
+      officerId: actingOfficer?.id ?? '',
+      officerName: actingOfficer?.fullName ?? '',
       allocationId: _activeSlot?.id,
       category: _category,
       weekNumber: _weekNumber,
@@ -538,7 +605,15 @@ class _AssessScreenState extends State<AssessScreen>
       date: _assessmentDate,
       isAbsent: _isAbsent,
       subScores: _scores,
-      notes: _notesCtrl.text.trim(),
+      notes: () {
+        final rawNotes = _notesCtrl.text.trim();
+        if (widget.targetOfficer == null) return rawNotes;
+        const headTag = 'Assessed by Head';
+        if (rawNotes.toLowerCase().contains('assessed by head')) {
+          return rawNotes;
+        }
+        return rawNotes.isEmpty ? headTag : '$headTag • $rawNotes';
+      }(),
       termTitle: widget.store.config.termTitle,
       startedAt: started,
       completedAt: completed,
@@ -564,15 +639,27 @@ class _AssessScreenState extends State<AssessScreen>
     final today = DateGuardrail.todayLagos(now: widget.nowOverride);
     final todayStr = DateGuardrail.formatYmd(today);
     final dayName = _weekdayName(today.weekday);
-    final allMySlots = store.myAllocations;
+    final allMySlots = store
+        .allocationsForOfficer(_actingOfficer)
+        .where((s) => store.isWeekVisibleToCurrentUser(s.weekNumber))
+        .toList();
     final todaySlots = allMySlots
         .where((s) => DateGuardrail.dateOnly(s.scheduledDate) == today)
         .toList();
 
-    // Standard weeks 1..9 plus any extra week (e.g. 10 or 11) assigned to this officer
-    final availableWeeks = <int>{1, 2, 3, 4, 5, 6, 7, 8, 9};
+    // Only show weeks Admin has enabled for officers (Admin always sees all).
+    final availableWeeks = <int>{};
+    if (store.isAdmin) {
+      availableWeeks.addAll(const [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    } else {
+      for (var w = 1; w <= store.config.totalWeeks.clamp(1, 14); w++) {
+        if (store.isWeekVisibleToCurrentUser(w)) availableWeeks.add(w);
+      }
+    }
     for (final s in allMySlots) {
-      if (s.weekNumber >= 1) availableWeeks.add(s.weekNumber);
+      if (s.weekNumber >= 1 && store.isWeekVisibleToCurrentUser(s.weekNumber)) {
+        availableWeeks.add(s.weekNumber);
+      }
     }
     final weekOptions = availableWeeks.toList()..sort();
 
@@ -940,14 +1027,16 @@ class _AssessScreenState extends State<AssessScreen>
                         ),
                       ),
                       GlassPill(
-                        label: '${slot.staffCodes.length} Assigned',
+                        label: '${slot.staffCodes.where((c) => c.trim().toUpperCase() != 'CBT' && !slot.positionLabel.trim().toUpperCase().contains('CBT') && !slot.department.trim().toUpperCase().contains('CBT')).length} Assigned',
                         color: accent,
                         fontSize: 10.5,
                       ),
                     ],
                   ),
                   const SizedBox(height: 10),
-                  ...slot.staffCodes.map((code) {
+                  ...(List<String>.from(slot.staffCodes)
+                        ..sort(compareStaffCodesNaturally))
+                      .map((code) {
                     final staff = _matchStaff(code: code);
                     final status = store.statusForAllocationCode(
                       slot,
@@ -981,6 +1070,15 @@ class _AssessScreenState extends State<AssessScreen>
                       case CodeAssessmentStatus.pending:
                         stColor = accent;
                         stLabel = 'Start Assessment';
+                    }
+
+                    final isCbt = code.trim().toUpperCase() == 'CBT' ||
+                        slot.positionLabel.trim().toUpperCase().contains('CBT') ||
+                        slot.department.trim().toUpperCase().contains('CBT') ||
+                        (staff?.department.trim().toUpperCase().contains('CBT') ??
+                            false);
+                    if (isCbt) {
+                      return const SizedBox.shrink();
                     }
 
                     final stInk = status == CodeAssessmentStatus.lockedFuture
@@ -1230,7 +1328,7 @@ class _AssessScreenState extends State<AssessScreen>
         ),
         content: Text(
           'Teacher: $teacherLabel\n'
-          'Mode: ${isCtrl ? 'Control Room (No Time Limit)' : 'Class Assessment (15–30 min)'}\n'
+          'Mode: ${isCtrl ? 'Control Room (No Time Limit)' : 'Class Assessment (15–40 min)'}\n'
           'Department: ${slot.department}\n\n'
           'Timer starts immediately upon confirmation.',
           style: TextStyle(
@@ -1274,6 +1372,7 @@ class _AssessScreenState extends State<AssessScreen>
       _isAbsent = false;
       _resetScores();
       _startedAt = DateTime.now().toUtc();
+      _accumulatedSeconds = 0;
       _sessionStarted = true;
       _startTicker();
       _persistActiveSnapshot();
@@ -1296,16 +1395,16 @@ class _AssessScreenState extends State<AssessScreen>
     final accent = GlassPalette.accentForCategory(_category);
     final hasMarkErrors = _markErrors.values.any((e) => e != null);
     final dateStr = _assessmentDate.toIso8601String().split('T').first;
-    final canSubmit = _selectedStaff != null &&
-        _selectedClass != null &&
-        _selectedSubject != null &&
-        !hasMarkErrors &&
-        !_saving;
+    final totalSubParams = kAssessmentRubric.fold<int>(
+      0,
+      (sum, p) => sum + p.subParameters.length,
+    );
+    final filledSubParams = _touchedSubParams.length.clamp(0, totalSubParams);
 
     final secs = _elapsedSeconds;
-    final timerColor = secs >= 15 * 60 && secs <= 30 * 60
+    final timerColor = secs >= 15 * 60 && secs <= 40 * 60
         ? GlassPalette.emerald
-        : (secs > 30 * 60 ? GlassPalette.amber : GlassPalette.cyan);
+        : (secs > 40 * 60 ? GlassPalette.amber : GlassPalette.cyan);
 
     return Column(
       children: [
@@ -1342,7 +1441,7 @@ class _AssessScreenState extends State<AssessScreen>
                                             .contains('CONTROL') ??
                                         false))
                                 ? 'Control Room: No Time Limit • Stops on Submit'
-                                : 'Class Standard: 15m min – 30m max • Stops on Submit',
+                                : 'Class Standard: 15m min – 40m max • Stops on Submit',
                             style: TextStyle(
                               fontSize: 11,
                               color: GlassPalette.inkSecondary(context),
@@ -1584,7 +1683,7 @@ class _AssessScreenState extends State<AssessScreen>
                     GlassPalette.colorForBand(band),
                   );
                   final isUntouchedError =
-                      _showUntouchedErrors && !_touchedParams.contains(pIndex);
+                      _showUntouchedErrors && _hasUntouchedSubParam(pIndex);
 
                   return KeyedSubtree(
                     key: _paramKeys[pIndex],
@@ -1742,6 +1841,73 @@ class _AssessScreenState extends State<AssessScreen>
                             height: 22,
                             color: GlassPalette.dividerColor(context),
                           ),
+                          if (pIndex == 8)
+                            Container(
+                              margin: const EdgeInsets.only(bottom: 12),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(12),
+                                color: (_noFlexibleGrouping
+                                        ? GlassPalette.amber
+                                        : GlassPalette.cyan)
+                                    .withValues(alpha: 0.12),
+                                border: Border.all(
+                                  color: (_noFlexibleGrouping
+                                          ? GlassPalette.amber
+                                          : GlassPalette.cyan)
+                                      .withValues(alpha: 0.38),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'No Flexible Grouping',
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w800,
+                                            color: GlassPalette.inkPrimary(
+                                                context),
+                                          ),
+                                        ),
+                                        Text(
+                                          'Turn on to set all Flexible Grouping items to 0',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: GlassPalette.inkSecondary(
+                                                context),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Switch.adaptive(
+                                    value: _noFlexibleGrouping,
+                                    activeTrackColor: GlassPalette.amber,
+                                    onChanged: (val) {
+                                      setState(() {
+                                        _noFlexibleGrouping = val;
+                                        if (val) {
+                                          final count = kAssessmentRubric[8]
+                                              .subParameters
+                                              .length;
+                                          for (var i = 0; i < count; i++) {
+                                            _setSubScore(8, i, 0.0);
+                                          }
+                                        }
+                                      });
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ),
                           ...List.generate(param.subParameters.length, (sIdx) {
                             final subParam = param.subParameters[sIdx];
                             final val = subList[sIdx];
@@ -1750,12 +1916,43 @@ class _AssessScreenState extends State<AssessScreen>
                             final key = _markKey(pIndex, sIdx);
                             final ctrl = _markControllers[key]!;
                             final errText = _markErrors[key];
+                            final subUntouchedErr = _showUntouchedErrors &&
+                                !_touchedSubParams.contains(key);
 
-                            return Padding(
-                              padding: const EdgeInsets.only(bottom: 14),
+                            return Container(
+                              margin: const EdgeInsets.only(bottom: 12),
+                              padding: subUntouchedErr
+                                  ? const EdgeInsets.all(8)
+                                  : EdgeInsets.zero,
+                              decoration: subUntouchedErr
+                                  ? BoxDecoration(
+                                      borderRadius: BorderRadius.circular(12),
+                                      color: GlassPalette.rose
+                                          .withValues(alpha: 0.08),
+                                      border: Border.all(
+                                        color: GlassPalette.rose,
+                                        width: 1.4,
+                                      ),
+                                    )
+                                  : null,
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
+                                  if (subUntouchedErr)
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 4),
+                                      child: Text(
+                                        'Untouched — slide or tap a score',
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: GlassPalette.accentInk(
+                                            context,
+                                            GlassPalette.rose,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
                                   Row(
                                     children: [
                                       Expanded(
@@ -1992,7 +2189,7 @@ class _AssessScreenState extends State<AssessScreen>
                             Text(
                               _stagedExceptions.isEmpty
                                   ? 'Built-in photo/video camera • Sends when assessment is submitted'
-                                  : 'Tap to add another • Will upload to Backblaze & Compliance on Submit',
+                                  : 'Tap to add another • Will send to Compliance Division on Submit',
                               style: TextStyle(
                                 fontSize: 11,
                                 color: GlassPalette.inkSecondary(context),
@@ -2038,7 +2235,7 @@ class _AssessScreenState extends State<AssessScreen>
                     children: [
                       if (!_isAbsent) ...[
                         Text(
-                          'Raw ${rawTotal.toStringAsFixed(1)} / 196',
+                          'Filled',
                           style: TextStyle(
                             fontSize: 11.5,
                             color: GlassPalette.inkSecondary(context),
@@ -2046,11 +2243,16 @@ class _AssessScreenState extends State<AssessScreen>
                           ),
                         ),
                         Text(
-                          '${_category.isWeighted ? 'Weighted' : 'Direct'}: ${projectedTotal.toStringAsFixed(2)}',
+                          '$filledSubParams / $totalSubParams',
                           style: TextStyle(
-                            fontSize: 15,
+                            fontSize: 15.5,
                             fontWeight: FontWeight.w800,
-                            color: GlassPalette.inkPrimary(context),
+                            color: filledSubParams == totalSubParams
+                                ? GlassPalette.accentInk(
+                                    context,
+                                    GlassPalette.emerald,
+                                  )
+                                : GlassPalette.inkPrimary(context),
                           ),
                         ),
                       ] else
@@ -2070,7 +2272,7 @@ class _AssessScreenState extends State<AssessScreen>
                   icon: Icons.save_as_rounded,
                   color: GlassPalette.amber,
                   selected: true,
-                  onTap: canSubmit ? _saveManualDraft : null,
+                  onTap: (!_saving && !hasMarkErrors) ? _saveManualDraft : null,
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton.icon(
@@ -2086,7 +2288,7 @@ class _AssessScreenState extends State<AssessScreen>
                       borderRadius: BorderRadius.circular(14),
                     ),
                   ),
-                  onPressed: canSubmit ? _submit : null,
+                  onPressed: _saving ? null : _submit,
                   icon: const Icon(Icons.check_circle_rounded, size: 18),
                   label: Text(
                     _saving
@@ -2337,9 +2539,18 @@ class _AssessScreenState extends State<AssessScreen>
     );
   }
 
-  /// Type 2 Manual Draft: keeps timer running, does NOT auto-submit when online,
-  /// does NOT download Excel. Officer resumes via History -> Continue Session.
+  /// Type 2 Manual Draft: pauses timer at current elapsed seconds, does NOT
+  /// auto-submit when online, and does NOT download Excel. Officer resumes via
+  /// History -> Continue Session.
   Future<void> _saveManualDraft() async {
+    if (_selectedStaff == null && _staffCodeCtrl.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please select a teacher before saving a draft.'),
+        ),
+      );
+      return;
+    }
     setState(() => _saving = true);
     try {
       final draft = _buildSubmission(finalizing: false);
@@ -2349,7 +2560,7 @@ class _AssessScreenState extends State<AssessScreen>
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Successful: Draft saved for ${draft.matchedTeacherName}. Timer continues.',
+              'Successful: Draft saved for ${draft.matchedTeacherName}. Timer paused at ${_formatElapsed(draft.durationSeconds)}.',
             ),
           ),
         );
@@ -2359,6 +2570,7 @@ class _AssessScreenState extends State<AssessScreen>
           _activeSlot = null;
           _resumedDraftId = null;
           _startedAt = null;
+          _accumulatedSeconds = 0;
           _selectedStaff = null;
           _selectedClass = null;
           _selectedSubject = null;
@@ -2379,13 +2591,51 @@ class _AssessScreenState extends State<AssessScreen>
   /// Final Submit: stops timer immediately, submits online or queues Type 1
   /// Offline Submission (locked from editing, auto-uploads online, NO Excel).
   Future<void> _submit() async {
+    if (_selectedStaff == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: GlassPalette.rose,
+          content: Text('Please select a teacher before submitting.'),
+        ),
+      );
+      return;
+    }
     if (!_isAbsent) {
-      final untouched = <int>[
+      if (_selectedClass == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            backgroundColor: GlassPalette.rose,
+            content: Text('Please select a class before submitting.'),
+          ),
+        );
+        return;
+      }
+      if (_selectedSubject == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            backgroundColor: GlassPalette.rose,
+            content: Text('Please select a subject before submitting.'),
+          ),
+        );
+        return;
+      }
+      if (_markErrors.values.any((e) => e != null)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            backgroundColor: GlassPalette.rose,
+            content: Text('Please fix the invalid score before submitting.'),
+          ),
+        );
+        return;
+      }
+      final untouchedParams = <int>[
         for (var i = 0; i < kAssessmentRubric.length; i++)
-          if (!_touchedParams.contains(i)) i,
+          if (_hasUntouchedSubParam(i)) i,
       ];
-      if (untouched.isNotEmpty) {
-        final first = untouched.first;
+      if (untouchedParams.isNotEmpty) {
+        final first = untouchedParams.first;
+        final missedNames =
+            untouchedParams.map((i) => kAssessmentRubric[i].title).join(', ');
         setState(() {
           _showUntouchedErrors = true;
           _expandedParam = first;
@@ -2405,8 +2655,7 @@ class _AssessScreenState extends State<AssessScreen>
           SnackBar(
             backgroundColor: GlassPalette.rose,
             content: Text(
-              'Please do the parameter grading for Parameter ${first + 1} '
-              '(${kAssessmentRubric[first].title}) — ${untouched.length} parameter(s) untouched.',
+              'Please complete: $missedNames',
               style: const TextStyle(
                 color: Colors.white,
                 fontWeight: FontWeight.w700,

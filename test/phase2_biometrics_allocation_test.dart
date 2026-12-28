@@ -441,5 +441,118 @@ void main() {
         'Eagle',
       );
     });
+
+    test('Academic department deduplication, division filtering, and true average overview', () async {
+      final uniform3 = <int, List<double>>{
+        for (var i = 0; i < kAssessmentRubric.length; i++)
+          i: List<double>.filled(kAssessmentRubric[i].subParameters.length, 3.0),
+      };
+      final store = AppraisalStore(offlineTestMode: true)
+        ..seedTestSession(
+          user: UserProfile(
+            id: 'admin-1',
+            email: 'admin@jcbest.edu.ng',
+            fullName: 'ADMIN',
+            role: UserRole.superAdmin,
+            dutyMode: DutyMode.controlRoom,
+            status: AccountStatus.active,
+            isOwner: true,
+            createdAt: DateTime(2026, 9, 1),
+          ),
+          staff: const [
+            StaffMember(
+              id: 'u-phys-1',
+              staffCode: '6',
+              name: 'Ayogu Eze',
+              department: 'Academic',
+              staffGroup: 'Physical Sciences',
+              schoolSection: 'NURSERY_KG',
+            ),
+            StaffMember(
+              id: 'u-lang-1',
+              staffCode: '7',
+              name: 'Okoye Patience',
+              department: 'Academic',
+              staffGroup: 'Languages',
+              schoolSection: 'SENIOR_PRIMARY',
+            ),
+            StaffMember(
+              id: 'u-transport-1',
+              staffCode: 'T-01',
+              name: 'Driver One',
+              department: 'Operation',
+              staffGroup: 'Transport',
+              schoolSection: 'SENIOR_PRIMARY',
+            ),
+            StaffMember(
+              id: 'u-cds-1',
+              staffCode: 'C-01',
+              name: 'CDS Officer',
+              department: 'CDS',
+              staffGroup: 'General',
+              schoolSection: 'SENIOR_PRIMARY',
+            ),
+          ],
+          submissions: [
+            // Submission saved with 'staff_' prefix and mixed-case 'Physical Sciences'
+            // (historically caused duplicate 'PHYSICAL SCIENCES' & 'Physical Sciences' tabs!)
+            AssessmentSubmission(
+              id: 'sub-dup-test',
+              teacherId: 'staff_u-phys-1',
+              canonicalTeacherKey: 'staff_u-phys-1',
+              staffId: 'u-phys-1',
+              teacherCode: '6',
+              enteredTeacherName: 'AYOGU EZE',
+              matchedTeacherName: 'AYOGU EZE',
+              department: 'Physical Sciences',
+              officerId: 'off-1',
+              officerName: 'IFEANYI',
+              category: AssessmentCategory.nurseryPrimary,
+              weekNumber: 1,
+              cycleNumber: 1,
+              dayOfWeek: 'Monday',
+              date: DateTime(2026, 9, 14),
+              subScores: uniform3,
+            ),
+          ],
+        );
+
+      final npReports = store.reportsForCategory(AssessmentCategory.nurseryPrimary);
+      final deptNames = npReports.map((r) => r.departmentName).toList();
+      expect(deptNames, contains('PHYSICAL SCIENCES'));
+      expect(deptNames, contains('LANGUAGES'));
+      expect(
+        deptNames.where((d) => d.toUpperCase() == 'PHYSICAL SCIENCES').length,
+        equals(1),
+        reason: 'Physical Sciences must never appear twice with different casing',
+      );
+      expect(deptNames.any((d) => d.toUpperCase().contains('TRANSPORT')), isFalse);
+      expect(deptNames.any((d) => d.toUpperCase().contains('CDS')), isFalse);
+      expect(deptNames.any((d) => d.toUpperCase().contains('OPERATION')), isFalse);
+
+      // Assessed submission must attach cleanly to the canonical staff profile (not Pending!)
+      final physReport = npReports.firstWhere(
+        (r) => r.departmentName == 'PHYSICAL SCIENCES',
+      );
+      expect(physReport.rankedTeachers.length, equals(1));
+      expect(physReport.rankedTeachers.first.hasScores, isTrue);
+
+      // Analysis Top 5 by Department only includes academic departments
+      final analytics = store.computeAdminAnalytics();
+      expect(
+        analytics.top5ByDepartment.keys.toList(),
+        equals(['PHYSICAL SCIENCES']),
+      );
+
+      // Appraisal Overview averageScoreForCategory must return Average (~2.0..4.0), NOT Total (~20+)
+      final overviewAvg =
+          store.averageScoreForCategory(AssessmentCategory.nurseryPrimary);
+      expect(overviewAvg, greaterThan(0));
+      expect(overviewAvg, lessThan(5.0));
+      expect(
+        overviewAvg,
+        closeTo(physReport.rankedTeachers.first.finalAverage, 0.001),
+      );
+    });
   });
 }

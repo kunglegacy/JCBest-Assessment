@@ -1,4 +1,5 @@
 import 'assessment_models.dart';
+import '../utils/staff_code_sorter.dart';
 
 /// Separate user role system exclusively for the Appraisal app (`appraisal_user_roles`),
 /// completely isolated from the Compliance Management app's `public.user_roles`.
@@ -766,6 +767,10 @@ class NameMatchCandidate {
     this.staffId,
     this.staffCode = '',
     this.department = '',
+    this.isCodeMatch = false,
+    this.hasCodeNameMismatch = false,
+    this.codeMismatchWarning,
+    this.isFallbackMatch = false,
   });
 
   final String canonicalKey;
@@ -775,8 +780,12 @@ class NameMatchCandidate {
   final String? staffId;
   final String staffCode;
   final String department;
+  final bool isCodeMatch;
+  final bool hasCodeNameMismatch;
+  final String? codeMismatchWarning;
+  final bool isFallbackMatch;
 
-  bool get isAutoLinked => confidence >= 0.78;
+  bool get isAutoLinked => confidence >= 0.78 && !hasCodeNameMismatch;
 }
 
 class AllocationSlot {
@@ -988,43 +997,6 @@ class AllocationDiffResult {
       diffs.where((d) => d.type == AllocationDiffType.removed).length;
 }
 
-class AuditLogEntry {
-  const AuditLogEntry({
-    required this.id,
-    this.actorId,
-    required this.actorName,
-    required this.action,
-    required this.entityType,
-    this.entityId,
-    required this.details,
-    required this.createdAt,
-  });
-
-  final String id;
-  final String? actorId;
-  final String actorName;
-  final String action;
-  final String entityType;
-  final String? entityId;
-  final Map<String, dynamic> details;
-  final DateTime createdAt;
-
-  factory AuditLogEntry.fromJson(Map<String, dynamic> json) {
-    return AuditLogEntry(
-      id: json['id'].toString(),
-      actorId: (json['actor_user_id'] ?? json['actor_id']) as String?,
-      actorName: (json['actor_name'] as String?) ?? 'SYSTEM',
-      action: (json['action'] as String?) ?? '',
-      entityType: (json['entity_type'] as String?) ?? '',
-      entityId: json['entity_id'] as String?,
-      details: (json['details'] as Map<String, dynamic>?) ?? const {},
-      createdAt: json['created_at'] != null
-          ? DateTime.tryParse(json['created_at'] as String) ?? DateTime.now()
-          : DateTime.now(),
-    );
-  }
-}
-
 enum CodeAssessmentStatus {
   completed,
   draftOffline,
@@ -1115,28 +1087,11 @@ class PeriodAnalyticsReport {
   final int controlRoomAverageDurationSeconds;
 }
 
-/// Compares staff codes chronologically/naturally so numeric tokens order
-/// cleanly (`1, 2, 3, ..., 10` instead of `1, 10, 2`).
-int compareStaffCodesNaturally(String a, String b) {
-  final normA = a.trim().toUpperCase();
-  final normB = b.trim().toUpperCase();
-  final tokenPattern = RegExp(r'(\d+|\D+)');
-  final partsA = tokenPattern.allMatches(normA).map((m) => m.group(0)!).toList();
-  final partsB = tokenPattern.allMatches(normB).map((m) => m.group(0)!).toList();
-  final minLen = partsA.length < partsB.length ? partsA.length : partsB.length;
-  for (var i = 0; i < minLen; i++) {
-    final na = int.tryParse(partsA[i]);
-    final nb = int.tryParse(partsB[i]);
-    if (na != null && nb != null) {
-      final cmp = na.compareTo(nb);
-      if (cmp != 0) return cmp;
-    } else {
-      final cmp = partsA[i].compareTo(partsB[i]);
-      if (cmp != 0) return cmp;
-    }
-  }
-  return partsA.length.compareTo(partsB.length);
-}
+/// Compares staff codes strictly in natural ascending numerical order
+/// (`1, 2, 3, ..., 9, 10, 50, 100`), handling prefixed codes (`STF-02`) cleanly
+/// and placing purely non-numeric codes alphabetically at the end.
+int compareStaffCodesNaturally(String a, String b) =>
+    StaffCodeSorter.compareCodes(a, b);
 
 /// Directorate officer front-facing personal analytics.
 class OfficerPersonalAnalytics {
@@ -1314,6 +1269,9 @@ class AssessmentMercyUnlock {
     required this.unlockedAt,
     required this.expiresAt,
     this.reason,
+    this.isUsed = false,
+    this.usedAt,
+    this.exportToken,
   });
 
   final String id;
@@ -1327,14 +1285,19 @@ class AssessmentMercyUnlock {
   final DateTime unlockedAt;
   final DateTime expiresAt;
   final String? reason;
+  final bool isUsed;
+  final DateTime? usedAt;
+  final String? exportToken;
 
   bool isActive({DateTime? now}) {
+    if (isUsed) return false;
     final ref = (now ?? DateTime.now()).toUtc();
     final exp = expiresAt.toUtc();
     return !ref.isAfter(exp);
   }
 
   String remainingLabel({DateTime? now}) {
+    if (isUsed) return 'Used';
     final ref = (now ?? DateTime.now()).toUtc();
     final diff = expiresAt.toUtc().difference(ref);
     if (diff.isNegative) return 'Expired';
@@ -1379,7 +1342,7 @@ class AssessmentMercyUnlock {
         this.assessmentDate.day == assessmentDate.day;
   }
 
-  Map<String, dynamic> toDbJson() => {
+  Map<String, dynamic> toDbJson({bool includeBackendTracking = true}) => {
         'id': id,
         'term_id': termId,
         'week_number': weekNumber,
@@ -1391,6 +1354,13 @@ class AssessmentMercyUnlock {
         'unlocked_at': unlockedAt.toUtc().toIso8601String(),
         'expires_at': expiresAt.toUtc().toIso8601String(),
         if (reason != null && reason!.trim().isNotEmpty) 'reason': reason!.trim(),
+        if (includeBackendTracking) 'is_used': isUsed,
+        if (includeBackendTracking && usedAt != null)
+          'used_at': usedAt!.toUtc().toIso8601String(),
+        if (includeBackendTracking &&
+            exportToken != null &&
+            exportToken!.trim().isNotEmpty)
+          'export_token': exportToken!.trim(),
       };
 
   factory AssessmentMercyUnlock.fromJson(Map<String, dynamic> json) {
@@ -1414,6 +1384,11 @@ class AssessmentMercyUnlock {
               DateTime.now().toUtc()
           : DateTime.now().toUtc(),
       reason: json['reason'] as String?,
+      isUsed: json['is_used'] == true,
+      usedAt: json['used_at'] != null
+          ? DateTime.tryParse(json['used_at'].toString())?.toUtc()
+          : null,
+      exportToken: json['export_token'] as String?,
     );
   }
 }

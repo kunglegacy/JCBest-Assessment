@@ -1,6 +1,44 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+/// Row from shared `public.compliance_checks` table (filtered to `area_id = 'academic'`).
+class ComplianceCheckItem {
+  const ComplianceCheckItem({
+    required this.id,
+    required this.areaId,
+    required this.name,
+    this.checkCode = '',
+    this.division = 'Academic',
+    this.areaName = 'Academic',
+    this.description = '',
+    this.orderIndex = 0,
+    this.isActive = true,
+  });
+
+  final String id;
+  final String areaId;
+  final String name;
+  final String checkCode;
+  final String division;
+  final String areaName;
+  final String description;
+  final int orderIndex;
+  final bool isActive;
+
+  factory ComplianceCheckItem.fromJson(Map<String, dynamic> json) =>
+      ComplianceCheckItem(
+        id: (json['id'] ?? '').toString().trim(),
+        areaId: (json['area_id'] ?? '').toString().trim(),
+        name: (json['name'] ?? '').toString().trim(),
+        checkCode: (json['check_code'] ?? json['id'] ?? '').toString().trim(),
+        division: (json['division'] ?? 'Academic').toString().trim(),
+        areaName: (json['area_name'] ?? 'Academic').toString().trim(),
+        description: (json['description'] ?? '').toString().trim(),
+        orderIndex: (json['order_index'] as num?)?.toInt() ?? 0,
+        isActive: json['is_active'] != false,
+      );
+}
+
 class MediaEvidenceItem {
   const MediaEvidenceItem({
     required this.id,
@@ -201,7 +239,7 @@ class ComplianceReport {
   final String session;
   final List<Map<String, dynamic>> evidenceNotes;
 
-  /// Offline-queued local compressed media awaiting Backblaze B2 upload.
+  /// Offline-queued local compressed media awaiting cloud evidence upload.
   final List<MediaEvidenceItem> pendingMedia;
   final bool synced;
   final DateTime? createdAt;
@@ -292,9 +330,8 @@ class ComplianceReport {
       'incident_date': dateStr,
       'week_number': safeWeek,
       'term': term,
-      'exception': exception,
-      'effect': effect,
-      'severity': severity,
+      if (exception.isNotEmpty) 'exception': exception,
+      if (effect.isNotEmpty) 'effect': effect,
       'category': category,
       'division': safeDivision,
       'target_type': targetType,

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'jc-appraisal-pwa-v10';
+const CACHE_NAME = 'jc-appraisal-pwa-v11';
 const CORE_SHELL = [
   './',
   './index.html',
@@ -16,6 +16,34 @@ self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
   }
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const route = (event.notification.data && event.notification.data.route)
+    ? String(event.notification.data.route)
+    : '';
+  const targetUrl = route
+    ? './?jc_route=' + encodeURIComponent(route)
+    : './';
+  event.waitUntil((async () => {
+    const allClients = await self.clients.matchAll({
+      type: 'window',
+      includeUncontrolled: true,
+    });
+    for (const client of allClients) {
+      if ('focus' in client) {
+        try { await client.focus(); } catch (_) {}
+      }
+      if (route) {
+        client.postMessage({ type: 'JC_NOTIF_ROUTE', route: route });
+      }
+      return;
+    }
+    if (self.clients.openWindow) {
+      await self.clients.openWindow(targetUrl);
+    }
+  })());
 });
 
 self.addEventListener('install', (event) => {

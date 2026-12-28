@@ -1092,24 +1092,53 @@ void _assertCleanBounds(
     reason: '$sheetName <dimension> ref=$dimRef row',
   );
 
+  var hasTrailingHiddenCols = false;
   for (final colEl in doc.findAllElements('col')) {
+    final minAttr = int.parse(colEl.getAttribute('min') ?? '0');
     final maxAttr = int.parse(colEl.getAttribute('max') ?? '0');
+    final isHidden = colEl.getAttribute('hidden') == '1';
+    if (isHidden &&
+        minAttr == expectedMaxCol1Based + 1 &&
+        maxAttr == 16384) {
+      hasTrailingHiddenCols = true;
+      continue;
+    }
     expect(
       maxAttr,
       lessThanOrEqualTo(expectedMaxCol1Based),
-      reason: '$sheetName <col max="$maxAttr"> exceeds $expectedMaxCol1Based',
+      reason: '$sheetName visible <col max="$maxAttr"> exceeds $expectedMaxCol1Based',
     );
   }
+  expect(
+    hasTrailingHiddenCols,
+    isTrue,
+    reason: '$sheetName must hide trailing columns ${expectedMaxCol1Based + 1}..16384',
+  );
+
+  final sheetView = doc.findAllElements('sheetView').first;
+  expect(
+    sheetView.getAttribute('showGridLines'),
+    equals('0'),
+    reason: '$sheetName must set showGridLines="0"',
+  );
 
   var maxCellCol = 0;
-  var maxRow = 0;
+  var maxVisibleRow = 0;
+  var hiddenBufferRows = 0;
   for (final rowEl in doc.findAllElements('row')) {
     final r = int.parse(rowEl.getAttribute('r')!);
-    if (r > maxRow) maxRow = r;
+    final isHiddenRow = rowEl.getAttribute('hidden') == '1';
+    if (isHiddenRow && r > expectedMaxRow) {
+      hiddenBufferRows++;
+      expect(rowEl.getAttribute('ht'), equals('0'));
+      expect(rowEl.findAllElements('c'), isEmpty);
+      continue;
+    }
+    if (r > maxVisibleRow) maxVisibleRow = r;
     expect(
       r,
       lessThanOrEqualTo(expectedMaxRow),
-      reason: '$sheetName <row r="$r"> exceeds $expectedMaxRow',
+      reason: '$sheetName visible <row r="$r"> exceeds $expectedMaxRow',
     );
     for (final cEl in rowEl.findAllElements('c')) {
       final pos = _parseRef(cEl.getAttribute('r')!);
@@ -1127,7 +1156,8 @@ void _assertCleanBounds(
     }
   }
   expect(maxCellCol, equals(expectedMaxCol1Based), reason: '$sheetName maxCellCol');
-  expect(maxRow, equals(expectedMaxRow), reason: '$sheetName maxRow');
+  expect(maxVisibleRow, equals(expectedMaxRow), reason: '$sheetName maxRow');
+  expect(hiddenBufferRows, equals(1000), reason: '$sheetName hidden buffer rows');
 }
 
 bool _isCellLocked(XmlDocument sheetDoc, XmlDocument stylesDoc, String ref) {

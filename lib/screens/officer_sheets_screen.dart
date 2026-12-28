@@ -1,5 +1,6 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import '../services/backend_excel_service.dart';
 import '../services/daily_sheet_service.dart';
 import '../services/scoring_engine.dart';
 import '../state/appraisal_store.dart';
@@ -34,14 +35,20 @@ class _OfficerSheetsScreenState extends State<OfficerSheetsScreen> {
     final officerUpper = (user?.fullName ?? '').trim().toUpperCase();
 
     final myAllSlots = store.allocations.where((s) {
-      return (user != null && s.officerId == user.id) ||
+      final mine = (user != null && s.officerId == user.id) ||
           s.officerName.trim().toUpperCase() == officerUpper;
+      return mine && store.isWeekVisibleToCurrentUser(s.weekNumber);
     }).toList();
 
+    final hasExplicitVisibility = store.config.visibleWeeks != null;
     final maxVisibleWeek = store.effectiveCurrentWeek + 2;
     final availableWeeks = myAllSlots
         .map((s) => s.weekNumber)
-        .where((wk) => wk <= maxVisibleWeek)
+        .where(
+          (wk) =>
+              store.isWeekVisibleToCurrentUser(wk) &&
+              (store.isAdmin || hasExplicitVisibility || wk <= maxVisibleWeek),
+        )
         .toSet()
         .toList()
       ..sort();
@@ -243,11 +250,22 @@ class _OfficerSheetsScreenState extends State<OfficerSheetsScreen> {
                   onPressed: _busy || (!store.isOnline && !store.offlineTestMode)
                       ? null
                       : () => _uploadSheet(context),
-                  icon: const Icon(Icons.cloud_upload_rounded, size: 19),
+                  icon: _busy
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.cloud_upload_rounded, size: 19),
                   label: Text(
-                    (!store.isOnline && !store.offlineTestMode)
-                        ? 'Online Required to Upload'
-                        : 'Select Filled .xlsx File',
+                    _busy
+                        ? 'Validating & Importing on Server...'
+                        : ((!store.isOnline && !store.offlineTestMode)
+                            ? 'Online Required to Upload'
+                            : 'Select Filled .xlsx File'),
                     style: const TextStyle(fontWeight: FontWeight.w800),
                   ),
                 ),
@@ -288,7 +306,8 @@ class _OfficerSheetsScreenState extends State<OfficerSheetsScreen> {
       withData: true,
     );
     if (picked == null || picked.files.isEmpty) return;
-    final bytes = picked.files.first.bytes;
+    final pickedFile = picked.files.first;
+    final bytes = pickedFile.bytes;
     if (bytes == null) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -298,27 +317,55 @@ class _OfficerSheetsScreenState extends State<OfficerSheetsScreen> {
       return;
     }
 
-    final result = widget.store.previewDailySheetUpload(bytes);
-    if (!context.mounted) return;
+    if (widget.store.offlineTestMode) {
+      // ignore: deprecated_member_use_from_same_package
+      final result = widget.store.previewDailySheetUpload(bytes);
+      if (!context.mounted) return;
+      await showModalBottomSheet<void>(
+        context: context,
+        backgroundColor: Colors.transparent,
+        isScrollControlled: true,
+        builder: (ctx) => DailyUploadPreviewSheet(
+          result: result,
+          store: widget.store,
+          onCommitted: (count) {
+            Navigator.of(ctx).pop();
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Uploaded $count assessment(s).')),
+            );
+            widget.onUploaded?.call();
+          },
+        ),
+      );
+      return;
+    }
 
-    await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (ctx) => DailyUploadPreviewSheet(
-        result: result,
-        store: widget.store,
-        onCommitted: (count) {
-          Navigator.of(ctx).pop();
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('Uploaded $count assessment(s) to database.'),
-            ),
-          );
-          widget.onUploaded?.call();
-        },
-      ),
-    );
+    setState(() => _busy = true);
+    try {
+      final summary = await widget.store.uploadOfficerDailySheetViaBackend(
+        bytes: bytes,
+        fileName: pickedFile.name,
+      );
+      if (!context.mounted) return;
+      await showModalBottomSheet<void>(
+        context: context,
+        backgroundColor: Colors.transparent,
+        isScrollControlled: true,
+        builder: (ctx) => BackendExcelImportSummarySheet(summary: summary),
+      );
+      if (summary.hasSavedAny) {
+        widget.onUploaded?.call();
+      }
+    } catch (e) {
+      if (context.mounted) {
+        final msg = e.toString().replaceFirst('Exception: ', '');
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Import failed: $msg')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 }
 
@@ -351,12 +398,20 @@ class _DailyUploadPreviewSheetState extends State<DailyUploadPreviewSheet> {
     final errorCards = res.groupedErrorCards;
     final missed = res.missedEntries;
     final canSubmit = !res.hasErrors &&
-        (res.submissions.isNotEmpty || missed.isNotEmpty || res.duplicateCount > 0);
+        (res.submissions.isNotEmpty ||
+            res.manualReviewSubmissions.isNotEmpty ||
+            missed.isNotEmpty ||
+            res.duplicateCount > 0);
 
     // Group missed entries cleanly by Day for a concise, reassuring summary
     final missedByDay = <String, List<DailySheetMissedEntry>>{};
     for (final m in missed) {
       missedByDay.putIfAbsent(m.dayOfWeek, () => []).add(m);
+    }
+
+    final alreadyByDay = <String, List<DailySheetAlreadyRecordedEntry>>{};
+    for (final a in res.alreadyRecordedEntries) {
+      alreadyByDay.putIfAbsent(a.dayOfWeek, () => []).add(a);
     }
 
     return DraggableScrollableSheet(
@@ -400,11 +455,23 @@ class _DailyUploadPreviewSheetState extends State<DailyUploadPreviewSheet> {
                   color: GlassPalette.emerald,
                   selected: true,
                 ),
+                if (res.manualReviewSubmissions.isNotEmpty)
+                  GlassPill(
+                    label: '${res.manualReviewSubmissions.length} For Admin Review',
+                    color: GlassPalette.violet,
+                    selected: true,
+                  ),
                 GlassPill(
-                  label: '${missed.length} Marked as Missed',
+                  label: '${missed.length} Marked as Absent',
                   color: GlassPalette.amber,
                   selected: true,
                 ),
+                if (res.alreadyRecordedEntries.isNotEmpty)
+                  GlassPill(
+                    label: '${res.alreadyRecordedEntries.length} Already Saved',
+                    color: GlassPalette.cyan,
+                    selected: true,
+                  ),
                 if (errorCards.isNotEmpty)
                   GlassPill(
                     label: '${errorCards.length} Need Attention',
@@ -433,9 +500,108 @@ class _DailyUploadPreviewSheetState extends State<DailyUploadPreviewSheet> {
                     ),
                     const SizedBox(height: 10),
                   ],
+                  if (alreadyByDay.isNotEmpty) ...[
+                    Text(
+                      'ALREADY RECORDED IN DATABASE (${res.alreadyRecordedEntries.length}):',
+                      style: TextStyle(
+                        color: GlassPalette.accentInk(context, GlassPalette.cyan),
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    ...alreadyByDay.entries.map((e) {
+                      final names = e.value
+                          .map(
+                            (m) => m.teacherCode.isNotEmpty
+                                ? '${m.teacherName} (${m.teacherCode})'
+                                : m.teacherName,
+                          )
+                          .join(', ');
+                      return GlassCard(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.all(10),
+                        tintColor: GlassPalette.cyan,
+                        tintAlpha: 0.10,
+                        borderColor: GlassPalette.cyan.withValues(alpha: 0.35),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${e.key} • ${e.value.length} teacher(s) already recorded (cannot be replaced)',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                                color: GlassPalette.accentInk(
+                                  context,
+                                  GlassPalette.cyan,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              '$names — Only unrecorded teachers/days will be imported.',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: GlassPalette.inkSecondary(context),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
+                    const SizedBox(height: 10),
+                  ],
+                  if (res.manualReviewSubmissions.isNotEmpty) ...[
+                    Text(
+                      'OTHER TEACHERS — ADMIN REVIEW (${res.manualReviewSubmissions.length}):',
+                      style: TextStyle(
+                        color: GlassPalette.accentInk(
+                          context,
+                          GlassPalette.violet,
+                        ),
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    GlassCard(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.all(11),
+                      tintColor: GlassPalette.violet,
+                      tintAlpha: 0.11,
+                      borderColor: GlassPalette.violet.withValues(alpha: 0.35),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Your normal allocated teachers save immediately. Manually typed teachers go to Admin Review and show as "Assessment on Review" in your History until confirmed:',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: GlassPalette.inkSecondary(context),
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          ...res.manualReviewSubmissions.map((m) {
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 4),
+                              child: Text(
+                                '• ${m.enteredTeacherName} — ${m.dayOfWeek} (${m.classRoom} • ${m.subject}) • Raw ${m.totalRawScore.toStringAsFixed(1)}',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: GlassPalette.inkPrimary(context),
+                                ),
+                              ),
+                            );
+                          }),
+                        ],
+                      ),
+                    ),
+                  ],
                   if (missedByDay.isNotEmpty) ...[
                     Text(
-                      'MARKED AS MISSED (${missed.length}):',
+                      'MARKED AS ABSENT (${missed.length}):',
                       style: const TextStyle(
                         color: GlassPalette.amber,
                         fontWeight: FontWeight.w800,
@@ -461,7 +627,7 @@ class _DailyUploadPreviewSheetState extends State<DailyUploadPreviewSheet> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              '${e.key} • ${e.value.length} teacher(s) marked as Missed',
+                              '${e.key} • ${e.value.length} teacher(s) marked as Absent',
                               style: TextStyle(
                                 fontSize: 12.5,
                                 fontWeight: FontWeight.w800,
@@ -579,8 +745,10 @@ class _DailyUploadPreviewSheetState extends State<DailyUploadPreviewSheet> {
                       : () async {
                           setState(() => _submitting = true);
                           try {
-                            final count = await widget.store
-                                .commitDailySheetUpload(res.submissions);
+                            final count = await widget.store.commitDailySheetUpload(
+                              res.submissions,
+                              manualReviews: res.manualReviewSubmissions,
+                            );
                             widget.onCommitted(count);
                           } catch (e) {
                             if (context.mounted) {
@@ -596,7 +764,11 @@ class _DailyUploadPreviewSheetState extends State<DailyUploadPreviewSheet> {
                   label: Text(
                     _submitting
                         ? 'Submitting...'
-                        : 'Submit ${res.submissions.length} Assessment(s)',
+                        : (res.manualReviewSubmissions.isEmpty
+                            ? 'Submit ${res.submissions.length} Assessment(s)'
+                            : (res.submissions.isEmpty
+                                ? 'Send ${res.manualReviewSubmissions.length} for Admin Review'
+                                : 'Submit ${res.submissions.length} + ${res.manualReviewSubmissions.length} Review')),
                     style: const TextStyle(fontWeight: FontWeight.w800),
                   ),
                 ),
@@ -662,6 +834,427 @@ class _GroupedErrorCard extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Clean bottom sheet summarizing server-validated Excel import results:
+/// Saved, Sent for Admin Review, Skipped (Already Submitted), and
+/// Blocked (Locked / Missing Parameters).
+class BackendExcelImportSummarySheet extends StatelessWidget {
+  const BackendExcelImportSummarySheet({
+    super.key,
+    required this.summary,
+  });
+
+  final BackendExcelImportSummary summary;
+
+  @override
+  Widget build(BuildContext context) {
+    final maxH = MediaQuery.of(context).size.height * 0.86;
+    return Container(
+      constraints: BoxConstraints(maxHeight: maxH),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+      decoration: BoxDecoration(
+        color: GlassPalette.surfaceDialog(context),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+        border: Border.all(color: GlassPalette.subtleTileBorder(context)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Center(
+            child: Container(
+              width: 42,
+              height: 4,
+              decoration: BoxDecoration(
+                color: GlassPalette.inkMuted(context).withValues(alpha: 0.4),
+                borderRadius: BorderRadius.circular(999),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Icon(
+                summary.hasBlocked && !summary.hasSavedAny
+                    ? Icons.error_outline_rounded
+                    : Icons.verified_rounded,
+                color: summary.hasBlocked && !summary.hasSavedAny
+                    ? GlassPalette.rose
+                    : GlassPalette.emerald,
+                size: 24,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Server Import Summary · Week ${summary.detectedWeek}',
+                      style: TextStyle(
+                        fontSize: 16.5,
+                        fontWeight: FontWeight.w800,
+                        color: GlassPalette.inkPrimary(context),
+                      ),
+                    ),
+                    if (summary.termTitle.isNotEmpty)
+                      Text(
+                        summary.termTitle,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: GlassPalette.inkSecondary(context),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _summaryBadge(
+                context,
+                label: 'Saved: ${summary.savedCount}',
+                color: GlassPalette.emerald,
+              ),
+              if (summary.manualReviewCount > 0)
+                _summaryBadge(
+                  context,
+                  label: 'Admin Review: ${summary.manualReviewCount}',
+                  color: GlassPalette.violet,
+                ),
+              _summaryBadge(
+                context,
+                label: 'Skipped: ${summary.skippedCount}',
+                color: GlassPalette.cyan,
+              ),
+              _summaryBadge(
+                context,
+                label: 'Blocked: ${summary.blockedCount}',
+                color: GlassPalette.rose,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Flexible(
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                if (summary.savedColumns.isEmpty &&
+                    summary.manualReviewColumns.isEmpty &&
+                    summary.skippedColumns.isEmpty &&
+                    summary.blockedColumns.isEmpty)
+                  GlassCard(
+                    padding: const EdgeInsets.all(14),
+                    child: Text(
+                      'No new assessment columns were detected in this workbook.',
+                      style: TextStyle(
+                        color: GlassPalette.inkSecondary(context),
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                if (summary.savedColumns.isNotEmpty) ...[
+                  _sectionHeader(
+                    context,
+                    'SAVED (${summary.savedColumns.length})',
+                    GlassPalette.emerald,
+                  ),
+                  ...summary.savedColumns.map(
+                    (c) => GlassCard(
+                      margin: const EdgeInsets.only(bottom: 7),
+                      padding: const EdgeInsets.all(10),
+                      tintColor: GlassPalette.emerald,
+                      tintAlpha: 0.09,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  c.column,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w800,
+                                    color: GlassPalette.inkPrimary(context),
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  c.isAbsentNil
+                                      ? 'Recorded as Absent (NIL)'
+                                      : (c.isUnlockedSaved
+                                          ? 'Saved via Admin Unlock (single-use consumed)'
+                                          : 'Saved to database'),
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: GlassPalette.inkSecondary(context),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (!c.isMissedNil)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(10),
+                                color: GlassPalette.emerald
+                                    .withValues(alpha: 0.18),
+                              ),
+                              child: Text(
+                                c.totalRawScore.toStringAsFixed(1),
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: 12.5,
+                                  color: GlassPalette.accentInk(
+                                    context,
+                                    GlassPalette.emerald,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                if (summary.manualReviewColumns.isNotEmpty) ...[
+                  _sectionHeader(
+                    context,
+                    'SENT TO ADMIN REVIEW (${summary.manualReviewColumns.length})',
+                    GlassPalette.violet,
+                  ),
+                  ...summary.manualReviewColumns.map(
+                    (m) => GlassCard(
+                      margin: const EdgeInsets.only(bottom: 7),
+                      padding: const EdgeInsets.all(10),
+                      tintColor: GlassPalette.violet,
+                      tintAlpha: 0.10,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            m.column,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800,
+                              color: GlassPalette.inkPrimary(context),
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Manual teacher queued for Admin verification & linking.',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: GlassPalette.inkSecondary(context),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                if (summary.skippedColumns.isNotEmpty) ...[
+                  _sectionHeader(
+                    context,
+                    'SKIPPED — ALREADY SUBMITTED (${summary.skippedColumns.length})',
+                    GlassPalette.cyan,
+                  ),
+                  ...summary.skippedColumns.map(
+                    (s) => GlassCard(
+                      margin: const EdgeInsets.only(bottom: 7),
+                      padding: const EdgeInsets.all(10),
+                      tintColor: GlassPalette.cyan,
+                      tintAlpha: 0.08,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            s.column,
+                            style: TextStyle(
+                              fontSize: 12.8,
+                              fontWeight: FontWeight.w800,
+                              color: GlassPalette.inkPrimary(context),
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            s.reason,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: GlassPalette.inkSecondary(context),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                if (summary.blockedColumns.isNotEmpty) ...[
+                  _sectionHeader(
+                    context,
+                    'NEEDS ATTENTION (${summary.blockedColumns.length})',
+                    GlassPalette.rose,
+                  ),
+                  ...() {
+                    final byDay = <String, List<BackendBlockedColumn>>{};
+                    for (final b in summary.blockedColumns) {
+                      final dayKey = b.sheet.trim().isNotEmpty
+                          ? b.sheet.trim()
+                          : 'Assessment Day';
+                      byDay.putIfAbsent(dayKey, () => []).add(b);
+                    }
+                    return byDay.entries.map((entry) {
+                      final dayTitle = entry.key.length <= 1
+                          ? entry.key
+                          : '${entry.key[0].toUpperCase()}${entry.key.substring(1).toLowerCase()}';
+                      final items = entry.value;
+                      return GlassCard(
+                        margin: const EdgeInsets.only(bottom: 9),
+                        padding: const EdgeInsets.all(12),
+                        tintColor: GlassPalette.rose,
+                        tintAlpha: 0.12,
+                        borderColor: GlassPalette.rose.withValues(alpha: 0.42),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.warning_amber_rounded,
+                                  size: 17,
+                                  color: GlassPalette.accentInk(
+                                    context,
+                                    GlassPalette.rose,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    '$dayTitle (${items.length} ${items.length == 1 ? 'issue' : 'issues'})',
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: GlassPalette.accentInk(
+                                        context,
+                                        GlassPalette.rose,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            for (var i = 0; i < items.length; i++) ...[
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '• ',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w900,
+                                      color: GlassPalette.accentInk(
+                                        context,
+                                        GlassPalette.rose,
+                                      ),
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: Text(
+                                      items[i].reason,
+                                      style: TextStyle(
+                                        fontSize: 12.2,
+                                        height: 1.35,
+                                        color: GlassPalette.inkPrimary(context),
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (i < items.length - 1)
+                                const SizedBox(height: 6),
+                            ],
+                          ],
+                        ),
+                      );
+                    });
+                  }(),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: GlassPalette.cyan,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 12),
+              ),
+              onPressed: () => Navigator.of(context).pop(),
+              icon: const Icon(Icons.check_rounded, size: 18),
+              label: const Text(
+                'Done',
+                style: TextStyle(fontWeight: FontWeight.w800),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _summaryBadge(
+    BuildContext context, {
+    required String label,
+    required Color color,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(999),
+        color: color.withValues(alpha: 0.16),
+        border: Border.all(color: color.withValues(alpha: 0.38)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11.8,
+          fontWeight: FontWeight.w800,
+          color: GlassPalette.accentInk(context, color),
+        ),
+      ),
+    );
+  }
+
+  Widget _sectionHeader(BuildContext context, String title, Color color) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6, top: 2),
+      child: Text(
+        title,
+        style: TextStyle(
+          fontSize: 11.2,
+          fontWeight: FontWeight.w900,
+          letterSpacing: 0.5,
+          color: GlassPalette.accentInk(context, color),
+        ),
       ),
     );
   }

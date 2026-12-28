@@ -592,7 +592,7 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Class Assessment Timing (15–30m Target)',
+                      'Class Assessment Timing (15–40m Target)',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -635,7 +635,7 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                     selected: true,
                   ),
                   GlassPill(
-                    label: 'Over 30m: ${analytics.overMaxCount}',
+                    label: 'Over 40m: ${analytics.overMaxCount}',
                     color: GlassPalette.amber,
                     selected: true,
                   ),

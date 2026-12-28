@@ -637,6 +637,8 @@ void main() {
           monEdit.setNumber('D$r', 3.5);
         }
       }
+      // Mark E (SEC-01) as NIL since only PRI-01 was assessed on Monday
+      monEdit.setString('E8', 'NIL');
       final filledBytes = wb.encode();
 
       // Upload by content (filename completely ignored!)
@@ -822,6 +824,195 @@ void main() {
       expect(uploadRes.submissions.first.teacherCode, equals('SEC-01'));
       expect(uploadRes.submissions.first.classRoom, equals('SSS 2A'));
       expect(uploadRes.submissions.first.subject, equals('Physics'));
+    });
+
+    test('Compact OOXML export deletes spare template rows, preserves unassessed teachers, avoids #REF!, and trims visual grid edges', () async {
+      final officers = _testOfficers().take(12).toList(); // strictly 12 officers
+      const npTeachers = [
+        TeacherProfile(
+          id: 'np-1',
+          code: 'PRI-01',
+          name: 'Amaka Okafor',
+          department: 'Classroom (Pri)',
+          category: AssessmentCategory.nurseryPrimary,
+        ),
+        TeacherProfile(
+          id: 'np-2',
+          code: 'PRI-02',
+          name: 'Bola Adeyemi',
+          department: 'Classroom (Pri)',
+          category: AssessmentCategory.nurseryPrimary,
+        ),
+      ];
+      const nightTeachers = [
+        TeacherProfile(
+          id: 'ng-1',
+          code: 'N-01B',
+          name: 'Male One',
+          department: 'Night Male',
+          category: AssessmentCategory.nightSchool,
+        ),
+        TeacherProfile(
+          id: 'ng-2',
+          code: 'N-02B',
+          name: 'Male Two Unassessed',
+          department: 'Night Male',
+          category: AssessmentCategory.nightSchool,
+        ),
+        TeacherProfile(
+          id: 'ng-3',
+          code: 'N-03G',
+          name: 'Female One',
+          department: 'Night Female',
+          category: AssessmentCategory.nightSchool,
+        ),
+      ];
+      final sampleScores = <int, List<double>>{
+        for (var p = 0; p < DailySheetService.subParamRows.length; p++)
+          p: List<double>.filled(DailySheetService.subParamRows[p].length, 3.0),
+      };
+      final subs = [
+        AssessmentSubmission(
+          id: 'sub-np-1',
+          officerId: officers.first.id,
+          officerName: officers.first.fullName,
+          teacherId: 'np-1',
+          teacherCode: 'PRI-01',
+          enteredTeacherName: 'Amaka Okafor',
+          matchedTeacherName: 'Amaka Okafor',
+          canonicalTeacherKey: 'np-1',
+          matchConfidence: 1.0,
+          department: 'Classroom (Pri)',
+          category: AssessmentCategory.nurseryPrimary,
+          date: DateTime(2026, 9, 15),
+          weekNumber: 1,
+          dayOfWeek: 'Tuesday',
+          cycleNumber: 1,
+          classId: 'c-1',
+          classRoom: 'Basic 3B',
+          subjectId: 's-1',
+          subject: 'Mathematics',
+          isAbsent: false,
+          subScores: sampleScores,
+          termTitle: config.termTitle,
+          completedAt: DateTime(2026, 9, 15, 11, 0),
+        ),
+        AssessmentSubmission(
+          id: 'sub-ng-1',
+          officerId: officers.first.id,
+          officerName: officers.first.fullName,
+          teacherId: 'ng-1',
+          teacherCode: 'N-01B',
+          enteredTeacherName: 'Male One',
+          matchedTeacherName: 'Male One',
+          canonicalTeacherKey: 'ng-1',
+          matchConfidence: 1.0,
+          department: 'Night Male',
+          category: AssessmentCategory.nightSchool,
+          date: DateTime(2026, 9, 18),
+          weekNumber: 1,
+          dayOfWeek: 'Night',
+          cycleNumber: 1,
+          classId: 'c-2',
+          classRoom: 'Hostel A',
+          subjectId: 's-2',
+          subject: 'Prep',
+          isAbsent: false,
+          subScores: sampleScores,
+          termTitle: config.termTitle,
+          completedAt: DateTime(2026, 9, 18, 20, 0),
+        ),
+      ];
+
+      final npBytes = await AppraisalExcelService.exportNurPriWorkbook(
+        teachers: npTeachers,
+        submissions: subs,
+        config: config,
+        officers: officers,
+        templateBytes: _readTemplate('JCBest_Nursery_Primary_Assessment_Template.xlsx'),
+      );
+      final nightBytes = await AppraisalExcelService.exportNightSchoolWorkbook(
+        teachers: nightTeachers,
+        submissions: subs,
+        config: config,
+        officers: officers,
+        templateBytes: _readTemplate('JCBest_Night_Assessment_Template.xlsx'),
+      );
+      final masterBytes = await AppraisalExcelService.exportMasterAppraisalWorkbook(
+        teachers: npTeachers,
+        submissions: subs,
+        config: config,
+        templateBytes: _readTemplate('JCBest_Teachers_Appraisal_Template.xlsx'),
+      );
+
+      for (final bytes in [npBytes, nightBytes, masterBytes]) {
+        _assertValidOfficialArchive(bytes);
+        final archive = ZipDecoder().decodeBytes(bytes);
+        for (final entry in archive) {
+          if (entry.name.startsWith('xl/worksheets/sheet') &&
+              entry.name.endsWith('.xml')) {
+            final xml = String.fromCharCodes(entry.content as List<int>);
+            expect(xml, isNot(contains('#REF!')),
+                reason: '${entry.name} must contain zero #REF! errors');
+            expect(xml, contains('showGridLines="0"'),
+                reason: '${entry.name} must hide empty gridlines');
+            expect(xml, contains('max="16384"'),
+                reason: '${entry.name} must collapse unused trailing columns');
+            if (xml.contains('<sheetProtection ')) {
+              expect(xml, contains('insertRows="0"'));
+              expect(xml, contains('formatRows="0"'));
+            }
+          }
+        }
+      }
+
+      // Verify Nursery/Primary: strictly 12 evaluator rows (rows 6..17), Total at 18, Average at 19
+      final npReader = OoxmlWorkbookReader.fromBytes(npBytes);
+      final t1 = npReader.sheets['AMAKA OKAFOR']!;
+      expect(t1.textOf('B18'), equals('Total'));
+      expect(t1.textOf('B19'), equals('Average'));
+      expect(t1.cell('C18')?.formula, contains('SUM(C6:C17)'));
+      expect(t1.cell('C19')?.formula, contains('AVERAGE(C6:C17)'));
+      // Unassessed teacher tab preserved!
+      expect(npReader.sheets.containsKey('BOLA ADEYEMI'), isTrue);
+      // WEEKLY AVERAGE links shifted Average row ($19)
+      final wa = npReader.sheets['WEEKLY AVERAGE']!;
+      expect(wa.cell('C8')?.formula, contains(r'$19'));
+
+      // Verify Night School: unassessed male teacher preserved, 12 eval rows per block, shifted cross-sheet links
+      final ngReader = OoxmlWorkbookReader.fromBytes(nightBytes);
+      final ga = ngReader.sheets['GENERAL AVERAGE']!;
+      expect(ga.textOf('B6'), equals('MALE ONE'));
+      expect(ga.textOf('B7'), equals('MALE TWO UNASSESSED'));
+      expect(ga.cell('M6')?.formula, equals('SUM(C6:L6)'));
+      expect(ga.cell('N6')?.formula, contains('AVERAGE(C6:L6)'));
+      expect(ga.cell('M7')?.formula, equals('SUM(C7:L7)'));
+      expect(ga.cell('N7')?.formula, contains('AVERAGE(C7:L7)'));
+      // Section 2 (Female One) shifted cleanly right below Section 1!
+      final femaleRow = ga.cells.values
+          .firstWhere((c) => c.colIndex == 1 && c.text == 'FEMALE ONE')
+          .row;
+      expect(femaleRow, equals(11));
+      expect(ga.cell('M$femaleRow')?.formula, equals('SUM(C11:L11)'));
+      expect(ga.cell('C$femaleRow')?.formula, contains("'FEMALE INPUTATIONS'!C"));
+      expect(ga.cell('C6')?.formula, contains(r"'MALE INPUTATIONS'!C$19"));
+
+      final maleInp = ngReader.sheets['MALE INPUTATIONS']!;
+      // Only 2 teacher blocks kept, 12 evaluator rows (rows 6..17), Total at 18, Avg at 19
+      expect(maleInp.textOf('A3'), equals('MALE ONE'));
+      expect(maleInp.textOf('A20'), equals('MALE TWO UNASSESSED'));
+      expect(maleInp.textOf('B18'), equals('TOTAL'));
+      expect(maleInp.textOf('B19'), equals('AVERAGE'));
+      expect(maleInp.cell('C18')?.formula, equals('SUM(C6:C17)'));
+      expect(maleInp.cell('C19')?.formula, equals('AVERAGE(C6:C17)'));
+      for (final sheetName in ngReader.sheetOrder) {
+        final s = ngReader.sheets[sheetName]!;
+        final hasPlaceholder = s.cells.values.any(
+          (c) => c.text.trim().toLowerCase() == 'teacher name',
+        );
+        expect(hasPlaceholder, isFalse,
+            reason: '$sheetName must replace literal "Teacher Name" placeholders');
+      }
     });
   });
 }

@@ -832,9 +832,16 @@ class OoxmlSheetEditor {
   }
 
   /// Writes an Excel formula (without leading `=`) while keeping the cell's
-  /// exact template style `s="..."`. Cached `<v>` is omitted so Excel
-  /// recalculates cleanly on load.
-  void setFormula(String cellRef, String formula, {String? fallbackStyle}) {
+  /// exact template style `s="..."`. When [cachedNumber] or [cachedString] is
+  /// supplied, embeds `<v>` so spreadsheet viewers without auto-recalc on open
+  /// display the exact result immediately while Excel preserves live formulas.
+  void setFormula(
+    String cellRef,
+    String formula, {
+    num? cachedNumber,
+    String? cachedString,
+    String? fallbackStyle,
+  }) {
     final clean = formula.startsWith('=') ? formula.substring(1) : formula;
     final c = _ensureCell(cellRef, fallbackStyle: fallbackStyle);
     final style = c.getAttribute('s');
@@ -844,6 +851,59 @@ class OoxmlSheetEditor {
     c.children
       ..clear()
       ..add(XmlElement(XmlName('f'), const [], [XmlText(clean)]));
+    if (cachedNumber != null) {
+      final formatted = cachedNumber is int
+          ? cachedNumber.toString()
+          : (cachedNumber == cachedNumber.roundToDouble() &&
+                  cachedNumber.abs() < 1e12
+              ? cachedNumber.toInt().toString()
+              : cachedNumber.toString());
+      c.children.add(XmlElement(XmlName('v'), const [], [XmlText(formatted)]));
+    } else if (cachedString != null) {
+      c.setAttribute('t', 'str');
+      c.children.add(
+        XmlElement(XmlName('v'), const [], [XmlText(cachedString)]),
+      );
+    }
+  }
+
+  /// Attaches or replaces cached `<v>` on an existing formula cell (including
+  /// shared-formula cells) without altering its `<f>` element.
+  void setFormulaCachedValue(
+    String cellRef, {
+    num? number,
+    String? text,
+  }) {
+    final (_, rowNum) = OoxmlCoords.splitRef(cellRef);
+    final rowEl = findRow(rowNum);
+    if (rowEl == null) return;
+    final c = rowEl.children
+        .whereType<XmlElement>()
+        .cast<XmlElement?>()
+        .firstWhere(
+          (e) => e!.localName == 'c' && e.getAttribute('r') == cellRef,
+          orElse: () => null,
+        );
+    if (c == null) return;
+    final hasFormula =
+        c.children.whereType<XmlElement>().any((e) => e.localName == 'f');
+    if (!hasFormula) return;
+
+    c.children.removeWhere((n) => n is XmlElement && n.localName == 'v');
+    if (number != null) {
+      if (c.getAttribute('t') == 'e' || c.getAttribute('t') == 'str') {
+        c.removeAttribute('t');
+      }
+      final formatted = number is int
+          ? number.toString()
+          : (number == number.roundToDouble() && number.abs() < 1e12
+              ? number.toInt().toString()
+              : number.toString());
+      c.children.add(XmlElement(XmlName('v'), const [], [XmlText(formatted)]));
+    } else if (text != null) {
+      c.setAttribute('t', 'str');
+      c.children.add(XmlElement(XmlName('v'), const [], [XmlText(text)]));
+    }
   }
 
   /// Clears a cell's value/formula while keeping its style `s="..."`.
@@ -973,6 +1033,29 @@ class OoxmlSheetEditor {
     }
   }
 
+  /// Ensures every cell containing a formula `<f>` remains strictly `locked="1"`.
+  void lockFormulaCells() {
+    for (final rowEl in sheetData.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'row')) {
+      for (final c in rowEl.children
+          .whereType<XmlElement>()
+          .where((e) => e.localName == 'c')) {
+        final hasFormula = c.children.any(
+          (n) => n is XmlElement && n.localName == 'f',
+        );
+        if (!hasFormula) continue;
+        final s = _workbook.protectionVariantStyle(
+          c.getAttribute('s'),
+          locked: true,
+        );
+        if (s != null) {
+          c.setAttribute('s', s);
+        }
+      }
+    }
+  }
+
   /// Enforces strict worksheet locking across all existing cells and column
   /// definitions: ONLY cells in [unlockedRefs] get `locked="0"`, while every
   /// other header, title, code, position, footer, and column default gets `locked="1"`.
@@ -1027,14 +1110,320 @@ class OoxmlSheetEditor {
     }
   }
 
-  /// Trims all ghost rows (> [maxRowIdx]), ghost cells (> 0-based [maxColIdx]),
-  /// out-of-bounds `<col>` elements, out-of-bounds `<mergeCell>` refs, and
-  /// updates `<dimension>` so `max_column` & `max_row` match exact active bounds.
+  /// Computes the 0-based max column index and 1-based max row index of
+  /// cells with non-empty values or formulas on this worksheet.
+  ({int maxColIdx, int maxRowIdx}) detectContentBounds() {
+    var maxRow = 1;
+    var maxCol = 0;
+    for (final rowEl in sheetData.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'row')) {
+      final rn = int.tryParse(rowEl.getAttribute('r') ?? '') ?? 0;
+      var rowHasContent = false;
+      for (final c in rowEl.children
+          .whereType<XmlElement>()
+          .where((e) => e.localName == 'c')) {
+        final hasVal = c.children.whereType<XmlElement>().any(
+              (n) => n.localName == 'v' || n.localName == 'f' || n.localName == 'is',
+            );
+        if (!hasVal) continue;
+        rowHasContent = true;
+        final ref = c.getAttribute('r') ?? '';
+        if (ref.isNotEmpty) {
+          final colIdx = OoxmlCoords.colToIndex(OoxmlCoords.columnOf(ref));
+          if (colIdx > maxCol) maxCol = colIdx;
+        }
+      }
+      if (rowHasContent && rn > maxRow) maxRow = rn;
+    }
+    return (maxColIdx: maxCol, maxRowIdx: maxRow);
+  }
+
+  /// Deletes rows [startRow]..[endRow] (1-based, inclusive) and shifts all rows
+  /// below [endRow] upward by `(endRow - startRow + 1)`, updating `<row r>`,
+  /// cell coordinates `<c r>`, formula references/ranges, and `<mergeCell>` refs
+  /// while expanding any shared formulas so zero `#REF!` errors are introduced.
+  void deleteRowRangeAndShift(int startRow, int endRow) {
+    if (startRow > endRow || startRow < 1) return;
+    final delta = endRow - startRow + 1;
+
+    // 1. Expand shared formulas across rows >= startRow so slaves don't break
+    final sharedMasters = <String, ({String refRange, String baseCell, String formula})>{};
+    for (final rowEl in sheetData.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'row')) {
+      for (final c in rowEl.children
+          .whereType<XmlElement>()
+          .where((e) => e.localName == 'c')) {
+        final f = c.children
+            .whereType<XmlElement>()
+            .cast<XmlElement?>()
+            .firstWhere((n) => n!.localName == 'f', orElse: () => null);
+        if (f == null || f.getAttribute('t') != 'shared') continue;
+        final si = f.getAttribute('si') ?? '';
+        final fText = f.innerText.trim();
+        final fRef = f.getAttribute('ref') ?? '';
+        if (si.isNotEmpty && fText.isNotEmpty && fRef.isNotEmpty) {
+          sharedMasters[si] = (
+            refRange: fRef,
+            baseCell: c.getAttribute('r') ?? '',
+            formula: fText,
+          );
+        }
+      }
+    }
+    if (sharedMasters.isNotEmpty) {
+      for (final rowEl in sheetData.children
+          .whereType<XmlElement>()
+          .where((e) => e.localName == 'row')) {
+        for (final c in rowEl.children
+            .whereType<XmlElement>()
+            .where((e) => e.localName == 'c')) {
+          final f = c.children
+              .whereType<XmlElement>()
+              .cast<XmlElement?>()
+              .firstWhere((n) => n!.localName == 'f', orElse: () => null);
+          if (f == null || f.getAttribute('t') != 'shared') continue;
+          final si = f.getAttribute('si') ?? '';
+          final curRef = c.getAttribute('r') ?? '';
+          final master = sharedMasters[si];
+          if (master != null && curRef.isNotEmpty) {
+            final expanded = _translateSharedFormula(
+              master.formula,
+              fromCell: master.baseCell,
+              toCell: curRef,
+            );
+            f.attributes.removeWhere(
+              (a) =>
+                  a.localName == 't' ||
+                  a.localName == 'ref' ||
+                  a.localName == 'si',
+            );
+            f.children
+              ..clear()
+              ..add(XmlText(expanded));
+          }
+        }
+      }
+    }
+
+    // 2. Remove rows inside [startRow..endRow] & shift rows > endRow upward
+    sheetData.children.removeWhere((node) {
+      if (node is! XmlElement || node.localName != 'row') return false;
+      final rn = int.tryParse(node.getAttribute('r') ?? '') ?? 0;
+      return rn >= startRow && rn <= endRow;
+    });
+
+    for (final rowEl in sheetData.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'row')) {
+      final oldR = int.tryParse(rowEl.getAttribute('r') ?? '') ?? 0;
+      if (oldR > endRow) {
+        final newR = oldR - delta;
+        rowEl.setAttribute('r', '$newR');
+        for (final c in rowEl.children
+            .whereType<XmlElement>()
+            .where((e) => e.localName == 'c')) {
+          final ref = c.getAttribute('r') ?? '';
+          if (ref.isNotEmpty) {
+            c.setAttribute('r', '${OoxmlCoords.columnOf(ref)}$newR');
+          }
+        }
+      }
+
+      // Update formula cell references inside every remaining row
+      for (final c in rowEl.children
+          .whereType<XmlElement>()
+          .where((e) => e.localName == 'c')) {
+        final f = c.children
+            .whereType<XmlElement>()
+            .cast<XmlElement?>()
+            .firstWhere((n) => n!.localName == 'f', orElse: () => null);
+        if (f == null) continue;
+        final text = f.innerText;
+        if (text.isEmpty) continue;
+        final updated = _shiftFormulaRefs(
+          text,
+          startRow: startRow,
+          endRow: endRow,
+          delta: delta,
+        );
+        if (updated != text) {
+          f.children
+            ..clear()
+            ..add(XmlText(updated));
+        }
+      }
+    }
+
+    // 3. Shift or prune <mergeCells>
+    final mergeParent = _worksheet.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'mergeCells')
+        .firstOrNull;
+    if (mergeParent != null) {
+      final nextRefs = <String>[];
+      for (final mEl in mergeParent.children
+          .whereType<XmlElement>()
+          .where((e) => e.localName == 'mergeCell')) {
+        final ref = mEl.getAttribute('ref') ?? '';
+        final parts = ref.split(':');
+        if (parts.length != 2) continue;
+        final (c1Str, r1) = OoxmlCoords.splitRef(parts[0]);
+        final (c2Str, r2) = OoxmlCoords.splitRef(parts[1]);
+        if (r1 >= startRow && r2 <= endRow) continue;
+        final nr1 = r1 > endRow ? r1 - delta : (r1 >= startRow ? startRow : r1);
+        final nr2 = r2 > endRow
+            ? r2 - delta
+            : (r2 >= startRow ? startRow - 1 : r2);
+        if (nr2 < nr1) continue;
+        nextRefs.add('$c1Str$nr1:$c2Str$nr2');
+      }
+      setMergedCells(nextRefs);
+    }
+  }
+
+  static String _translateSharedFormula(
+    String formula, {
+    required String fromCell,
+    required String toCell,
+  }) {
+    if (fromCell.isEmpty || toCell.isEmpty || fromCell == toCell) return formula;
+    final (fromColStr, fromRow) = OoxmlCoords.splitRef(fromCell);
+    final (toColStr, toRow) = OoxmlCoords.splitRef(toCell);
+    final dCol = OoxmlCoords.colToIndex(toColStr) - OoxmlCoords.colToIndex(fromColStr);
+    final dRow = toRow - fromRow;
+    if (dCol == 0 && dRow == 0) return formula;
+
+    // Skip single-quoted sheet prefixes & string literals
+    final buf = StringBuffer();
+    var idx = 0;
+    while (idx < formula.length) {
+      final ch = formula[idx];
+      if (ch == "'" || ch == '"') {
+        final close = formula.indexOf(ch, idx + 1);
+        if (close == -1) {
+          buf.write(formula.substring(idx));
+          break;
+        }
+        buf.write(formula.substring(idx, close + 1));
+        idx = close + 1;
+        continue;
+      }
+      final rem = formula.substring(idx);
+      final m = RegExp(r'^(\$?)([A-Z]{1,3})(\$?)(\d+)(?![A-Z0-9_(])').firstMatch(rem);
+      if (m != null && (idx == 0 || !RegExp(r'[A-Z0-9_!]').hasMatch(formula[idx - 1]))) {
+        final colAbs = m.group(1) == r'$';
+        final colStr = m.group(2)!;
+        final rowAbs = m.group(3) == r'$';
+        final rowNum = int.parse(m.group(4)!);
+        final nextCol = colAbs
+            ? colStr
+            : OoxmlCoords.indexToCol(
+                (OoxmlCoords.colToIndex(colStr) + dCol).clamp(0, 16383),
+              );
+        final nextRow = rowAbs ? rowNum : (rowNum + dRow).clamp(1, 1048576);
+        buf.write('${colAbs ? r'$' : ''}$nextCol${rowAbs ? r'$' : ''}$nextRow');
+        idx += m.group(0)!.length;
+        continue;
+      }
+      buf.write(ch);
+      idx++;
+    }
+    return buf.toString();
+  }
+
+  static String _shiftFormulaRefs(
+    String formula, {
+    required int startRow,
+    required int endRow,
+    required int delta,
+  }) {
+    final buf = StringBuffer();
+    var idx = 0;
+    while (idx < formula.length) {
+      final ch = formula[idx];
+      // Leave cross-sheet prefixes `'Sheet Name'!...` or string literals untouched
+      if (ch == "'") {
+        final close = formula.indexOf("'", idx + 1);
+        if (close == -1) {
+          buf.write(formula.substring(idx));
+          break;
+        }
+        buf.write(formula.substring(idx, close + 1));
+        idx = close + 1;
+        // Skip optional `!CellRef` right after `'Sheet Name'!`
+        if (idx < formula.length && formula[idx] == '!') {
+          buf.write('!');
+          idx++;
+          final mCross = RegExp(r'^(\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?)')
+              .firstMatch(formula.substring(idx));
+          if (mCross != null) {
+            buf.write(mCross.group(0)!);
+            idx += mCross.group(0)!.length;
+          }
+        }
+        continue;
+      }
+      if (ch == '"') {
+        final close = formula.indexOf('"', idx + 1);
+        if (close == -1) {
+          buf.write(formula.substring(idx));
+          break;
+        }
+        buf.write(formula.substring(idx, close + 1));
+        idx = close + 1;
+        continue;
+      }
+
+      final rem = formula.substring(idx);
+      final m = RegExp(
+        r'^(\$?[A-Z]{1,3})(\$?)(\d+)(?::(\$?[A-Z]{1,3})(\$?)(\d+))?(?![A-Z0-9_(])',
+      ).firstMatch(rem);
+      if (m != null && (idx == 0 || !RegExp(r'[A-Z0-9_!]').hasMatch(formula[idx - 1]))) {
+        final c1 = m.group(1)!;
+        final d1 = m.group(2)!;
+        final r1 = int.parse(m.group(3)!);
+        final c2 = m.group(4);
+        final d2 = m.group(5);
+        final r2Str = m.group(6);
+
+        if (c2 != null && r2Str != null) {
+          final r2 = int.parse(r2Str);
+          final nr1 = r1 > endRow ? r1 - delta : r1;
+          int nr2 = r2;
+          if (r2 > endRow) {
+            nr2 = r2 - delta;
+          } else if (r2 >= startRow) {
+            nr2 = (startRow - 1).clamp(nr1, r2);
+          }
+          buf.write('$c1$d1$nr1:$c2${d2 ?? ''}$nr2');
+        } else {
+          final nr1 = r1 > endRow ? r1 - delta : r1;
+          buf.write('$c1$d1$nr1');
+        }
+        idx += m.group(0)!.length;
+        continue;
+      }
+
+      buf.write(ch);
+      idx++;
+    }
+    return buf.toString();
+  }
+
+  /// Trims all ghost rows (> [maxRowIdx]) and cells past 0-based [maxColIdx],
+  /// hides all trailing columns (`lastContentCol + 1` to `16384`), emits a
+  /// compact [hiddenRowBuffer] of collapsed hidden rows immediately below
+  /// [maxRowIdx], turns off gridlines outside active borders (`showGridLines="0"`),
+  /// clamps `<mergeCell>` refs, and updates `<dimension>`.
   void trimSheetToBounds({
     required int maxColIdx,
     required int maxRowIdx,
+    int hiddenRowBuffer = 1000,
+    bool hideGridLines = true,
   }) {
-    // 1. Remove rows beyond maxRowIdx & prune cells past maxColIdx
+    // 1. Remove existing rows beyond maxRowIdx & prune cells past maxColIdx
     sheetData.children.removeWhere((node) {
       if (node is! XmlElement || node.localName != 'row') return false;
       final rn = int.tryParse(node.getAttribute('r') ?? '') ?? 0;
@@ -1053,12 +1442,28 @@ class OoxmlSheetEditor {
       });
     }
 
-    // 2. Clamp <cols> (1-based min/max) so no column styles exceed maxColIdx + 1
+    // Emit compact hidden row buffer immediately below lastContentRow
+    for (var r = maxRowIdx + 1; r <= maxRowIdx + hiddenRowBuffer; r++) {
+      sheetData.children.add(
+        XmlElement(
+          XmlName('row'),
+          [
+            XmlAttribute(XmlName('r'), '$r'),
+            XmlAttribute(XmlName('hidden'), '1'),
+            XmlAttribute(XmlName('ht'), '0'),
+            XmlAttribute(XmlName('customHeight'), '1'),
+          ],
+        ),
+      );
+    }
+
+    // 2. Clamp <cols> to lastContentCol (1-based = maxColIdx + 1) and hide
+    //    all remaining columns from (lastContentCol + 1) to 16384 (XFD).
     final maxColOneBased = maxColIdx + 1;
-    final colsParent = _worksheet.children
+    var colsParent = _worksheet.children
         .whereType<XmlElement>()
-        .where((e) => e.localName == 'cols')
-        .firstOrNull;
+        .cast<XmlElement?>()
+        .firstWhere((e) => e!.localName == 'cols', orElse: () => null);
     if (colsParent != null) {
       final toRemove = <XmlElement>[];
       for (final colEl in colsParent.children
@@ -1075,9 +1480,43 @@ class OoxmlSheetEditor {
       for (final r in toRemove) {
         colsParent.children.remove(r);
       }
+    } else {
+      colsParent = XmlElement(XmlName('cols'));
+      var insertIdx = 0;
+      for (var i = 0; i < _worksheet.children.length; i++) {
+        final n = _worksheet.children[i];
+        if (n is XmlElement &&
+            (n.localName == 'sheetPr' ||
+                n.localName == 'dimension' ||
+                n.localName == 'sheetViews' ||
+                n.localName == 'sheetFormatPr')) {
+          insertIdx = i + 1;
+        }
+      }
+      _worksheet.children.insert(insertIdx, colsParent);
     }
 
-    // 3. Clamp or remove <mergeCells> past maxColIdx / maxRowIdx
+    if (maxColOneBased + 1 <= 16384) {
+      colsParent.children.add(
+        XmlElement(
+          XmlName('col'),
+          [
+            XmlAttribute(XmlName('min'), '${maxColOneBased + 1}'),
+            XmlAttribute(XmlName('max'), '16384'),
+            XmlAttribute(XmlName('width'), '0'),
+            XmlAttribute(XmlName('hidden'), '1'),
+            XmlAttribute(XmlName('customWidth'), '1'),
+          ],
+        ),
+      );
+    }
+
+    // 3. Turn off empty gridlines outside the styled table
+    if (hideGridLines) {
+      setShowGridLines(false);
+    }
+
+    // 4. Clamp or remove <mergeCells> past maxColIdx / maxRowIdx
     final mergeParent = _worksheet.children
         .whereType<XmlElement>()
         .where((e) => e.localName == 'mergeCells')
@@ -1104,9 +1543,41 @@ class OoxmlSheetEditor {
       setMergedCells(nextRefs);
     }
 
-    // 4. Update <dimension>
+    // 5. Update <dimension>
     final lastCol = OoxmlCoords.indexToCol(maxColIdx);
     setDimension('A1:$lastCol$maxRowIdx');
+  }
+
+  /// Sets `showGridLines` on `<sheetView>` inside `<sheetViews>`.
+  void setShowGridLines(bool show) {
+    var sheetViews = _worksheet.children
+        .whereType<XmlElement>()
+        .cast<XmlElement?>()
+        .firstWhere((e) => e!.localName == 'sheetViews', orElse: () => null);
+    if (sheetViews == null) {
+      sheetViews = XmlElement(XmlName('sheetViews'));
+      var insertIdx = 0;
+      for (var i = 0; i < _worksheet.children.length; i++) {
+        final n = _worksheet.children[i];
+        if (n is XmlElement &&
+            (n.localName == 'sheetPr' || n.localName == 'dimension')) {
+          insertIdx = i + 1;
+        }
+      }
+      _worksheet.children.insert(insertIdx, sheetViews);
+    }
+    var sheetView = sheetViews.children
+        .whereType<XmlElement>()
+        .cast<XmlElement?>()
+        .firstWhere((e) => e!.localName == 'sheetView', orElse: () => null);
+    if (sheetView == null) {
+      sheetView = XmlElement(
+        XmlName('sheetView'),
+        [XmlAttribute(XmlName('workbookViewId'), '0')],
+      );
+      sheetViews.children.add(sheetView);
+    }
+    sheetView.setAttribute('showGridLines', show ? '1' : '0');
   }
 
   /// Replaces any existing non-list `<dataValidation>` `sqref` (e.g. score rules)
@@ -1231,6 +1702,104 @@ class OoxmlSheetEditor {
     dvParent.setAttribute('count', '$count');
   }
 
+  /// Ensures column [colNum1Based] (1 = A, 2 = B, ...) has at least [minWidth]
+  /// Excel character units so long names or numbers never spill across columns.
+  void ensureMinColumnWidth(int colNum1Based, double minWidth) {
+    if (colNum1Based < 1) return;
+    var colsEl = _worksheet.children
+        .whereType<XmlElement>()
+        .cast<XmlElement?>()
+        .firstWhere((e) => e!.localName == 'cols', orElse: () => null);
+    if (colsEl == null) {
+      colsEl = XmlElement(XmlName('cols'));
+      var insertIdx = 0;
+      for (var i = 0; i < _worksheet.children.length; i++) {
+        final n = _worksheet.children[i];
+        if (n is XmlElement &&
+            (n.localName == 'sheetPr' ||
+                n.localName == 'dimension' ||
+                n.localName == 'sheetViews' ||
+                n.localName == 'sheetFormatPr')) {
+          insertIdx = i + 1;
+        }
+      }
+      _worksheet.children.insert(insertIdx, colsEl);
+    }
+
+    final existingCols = colsEl.children
+        .whereType<XmlElement>()
+        .where((e) => e.localName == 'col')
+        .toList();
+
+    for (final colEl in existingCols) {
+      final minC = int.tryParse(colEl.getAttribute('min') ?? '') ?? 0;
+      final maxC = int.tryParse(colEl.getAttribute('max') ?? '') ?? 0;
+      if (colNum1Based < minC || colNum1Based > maxC) continue;
+
+      final curW = double.tryParse(colEl.getAttribute('width') ?? '') ?? 8.43;
+      if (curW >= minWidth) return;
+
+      if (minC == maxC) {
+        colEl.setAttribute('width', minWidth.toStringAsFixed(2));
+        colEl.setAttribute('customWidth', '1');
+        return;
+      }
+
+      // Split range [minC..maxC] around colNum1Based cleanly
+      final idx = colsEl.children.indexOf(colEl);
+      XmlElement cloneWithRange(int a, int b, {double? widthOverride}) {
+        final attrs = <XmlAttribute>[];
+        for (final attr in colEl.attributes) {
+          final n = attr.localName;
+          if (n == 'min' || n == 'max' || n == 'width' || n == 'customWidth') {
+            continue;
+          }
+          attrs.add(XmlAttribute(XmlName(n), attr.value));
+        }
+        attrs.add(XmlAttribute(XmlName('min'), '$a'));
+        attrs.add(XmlAttribute(XmlName('max'), '$b'));
+        final w = widthOverride ?? curW;
+        attrs.add(XmlAttribute(XmlName('width'), w.toStringAsFixed(2)));
+        attrs.add(XmlAttribute(XmlName('customWidth'), '1'));
+        return XmlElement(XmlName('col'), attrs);
+      }
+
+      final replacements = <XmlElement>[
+        if (minC < colNum1Based) cloneWithRange(minC, colNum1Based - 1),
+        cloneWithRange(colNum1Based, colNum1Based, widthOverride: minWidth),
+        if (colNum1Based < maxC) cloneWithRange(colNum1Based + 1, maxC),
+      ];
+      colsEl.children.removeAt(idx);
+      for (var k = 0; k < replacements.length; k++) {
+        colsEl.children.insert(idx + k, replacements[k]);
+      }
+      return;
+    }
+
+    // Column not covered by any <col> element -> insert ordered <col>
+    final newCol = XmlElement(
+      XmlName('col'),
+      [
+        XmlAttribute(XmlName('min'), '$colNum1Based'),
+        XmlAttribute(XmlName('max'), '$colNum1Based'),
+        XmlAttribute(XmlName('width'), minWidth.toStringAsFixed(2)),
+        XmlAttribute(XmlName('customWidth'), '1'),
+      ],
+    );
+    var insertPos = colsEl.children.length;
+    for (var i = 0; i < colsEl.children.length; i++) {
+      final n = colsEl.children[i];
+      if (n is XmlElement && n.localName == 'col') {
+        final minC = int.tryParse(n.getAttribute('min') ?? '') ?? 9999;
+        if (colNum1Based < minC) {
+          insertPos = i;
+          break;
+        }
+      }
+    }
+    colsEl.children.insert(insertPos, newCol);
+  }
+
   /// Sets the sheet protection password hash (ECMA-376) on `<sheetProtection>`.
   /// Always replaces any existing `<sheetProtection>` with the canonical
   /// Microsoft Excel tag (`password`, `sheet="1"`, `objects="1"`, `scenarios="1"`),
@@ -1246,6 +1815,9 @@ class OoxmlSheetEditor {
         XmlAttribute(XmlName('sheet'), '1'),
         XmlAttribute(XmlName('objects'), '1'),
         XmlAttribute(XmlName('scenarios'), '1'),
+        XmlAttribute(XmlName('selectLockedCells'), '1'),
+        XmlAttribute(XmlName('insertRows'), '0'),
+        XmlAttribute(XmlName('formatRows'), '0'),
       ],
     );
     _worksheet.children.removeWhere(

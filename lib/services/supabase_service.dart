@@ -31,7 +31,7 @@ class SupabaseService {
   static const String _allocationCols =
       'id, term_title, week_number, day_of_week, scheduled_date, category, '
       'position_label, duty_mode, officer_user_id, officer_name, department, '
-      'staff_codes, is_manually_pinned, weighted_effort';
+      'staff_codes';
   static const String _assessmentCols =
       'id, allocation_id, staff_id, canonical_teacher_key, staff_code, '
       'entered_teacher_name, matched_teacher_name, match_confidence, department, '
@@ -58,6 +58,10 @@ class SupabaseService {
       'started_at, completed_at, duration_seconds, updated_at, '
       'teacher_name_snapshot, teacher_code_snapshot';
   static const String _mercyUnlockCols =
+      'id, term_id, week_number, assessment_date, schedule_type, officer_id, '
+      'teacher_code, unlocked_by_admin_id, unlocked_at, expires_at, reason, '
+      'is_used, used_at, export_token';
+  static const String _mercyUnlockLegacyCols =
       'id, term_id, week_number, assessment_date, schedule_type, officer_id, '
       'teacher_code, unlocked_by_admin_id, unlocked_at, expires_at, reason';
 
@@ -1166,7 +1170,26 @@ class SupabaseService {
         .toList();
   }
 
+  static const String _reviewLaterTag = '[REVIEW:LATER]';
+  static const String _reviewPendingTag = '[REVIEW:PENDING]';
+
+  static String _encodeDraftNotes(AssessmentSubmission draft) {
+    final clean = draft.notes
+        .replaceAll(_reviewLaterTag, '')
+        .replaceAll(_reviewPendingTag, '')
+        .trim();
+    if (!draft.isManualReview) return clean;
+    final tag = draft.isSavedForLaterReview
+        ? _reviewLaterTag
+        : _reviewPendingTag;
+    return clean.isEmpty ? tag : '$tag $clean';
+  }
+
   Future<void> upsertDraft(AssessmentSubmission draft) async {
+    final effectiveOfficerId = draft.officerId.trim().isNotEmpty
+        ? draft.officerId.trim()
+        : (_client.auth.currentUser?.id ?? '');
+    final encodedNotes = _encodeDraftNotes(draft);
     final basePayload = <String, dynamic>{
       'id': draft.id,
       'allocation_id': draft.allocationId,
@@ -1183,7 +1206,7 @@ class SupabaseService {
       'class_name': draft.classRoom,
       'subject_id': draft.subjectId,
       'subject_name': draft.subject,
-      'officer_user_id': draft.officerId,
+      'officer_user_id': effectiveOfficerId,
       'officer_name': draft.officerName,
       'category': draft.category.name,
       'week_number': draft.weekNumber,
@@ -1194,7 +1217,7 @@ class SupabaseService {
       'sub_scores': {
         for (final e in draft.subScores.entries) e.key.toString(): e.value,
       },
-      'notes': draft.notes,
+      'notes': encodedNotes,
       'term_title': draft.termTitle,
       'draft_type': draft.isQueuedOffline ? 'queued_offline' : 'manual',
       'started_at': draft.startedAt?.toIso8601String(),
@@ -1226,37 +1249,6 @@ class SupabaseService {
     await _client.from('appraisal_drafts').delete().eq('id', id);
   }
 
-  Future<List<AuditLogEntry>> fetchAuditLogs({int limit = 100}) async {
-    final rows = await _client
-        .from('appraisal_audit_logs')
-        .select()
-        .order('created_at', ascending: false)
-        .limit(limit);
-    return (rows as List<dynamic>)
-        .map((r) => AuditLogEntry.fromJson(r as Map<String, dynamic>))
-        .toList();
-  }
-
-  Future<void> logAudit({
-    required String actorId,
-    required String actorName,
-    required String action,
-    required String entityType,
-    String? entityId,
-    Map<String, dynamic> details = const {},
-  }) async {
-    try {
-      await _client.from('appraisal_audit_logs').insert({
-        'actor_user_id': actorId,
-        'actor_name': actorName,
-        'action': action,
-        'entity_type': entityType,
-        'entity_id': entityId,
-        'details': details,
-      });
-    } catch (_) {}
-  }
-
   RealtimeChannel subscribeToLiveUpdates({
     required void Function() onAnyChange,
   }) {
@@ -1266,6 +1258,8 @@ class SupabaseService {
       'appraisal_allocations',
       'appraisal_user_roles',
       'appraisal_drafts',
+      'assessment_mercy_unlocks',
+      'notifications',
       'staff',
       'classes',
       'subjects',
@@ -1305,8 +1299,25 @@ class SupabaseService {
     final snapCode = (row['teacher_code_snapshot'] as String?) ?? '';
     final rawCode = (row['staff_code'] as String?) ?? '';
     final rawMatched = (row['matched_teacher_name'] as String?) ?? '';
+    final rawNotes = (row['notes'] as String?) ?? '';
+    final cleanNotes = rawNotes
+        .replaceAll(_reviewLaterTag, '')
+        .replaceAll(_reviewPendingTag, '')
+        .trim();
+    final rowId = row['id'].toString();
+    var resolvedContext =
+        (row['assessment_context'] as String?) ?? 'class_assessment';
+    if (isDraft &&
+        (resolvedContext == 'class_assessment' || resolvedContext.isEmpty)) {
+      if (rawNotes.contains(_reviewLaterTag)) {
+        resolvedContext = AssessmentSubmission.contextManualReviewSavedLater;
+      } else if (rawNotes.contains(_reviewPendingTag) ||
+          rowId.startsWith('rev_')) {
+        resolvedContext = AssessmentSubmission.contextManualReviewPending;
+      }
+    }
     return AssessmentSubmission(
-      id: row['id'].toString(),
+      id: rowId,
       allocationId: row['allocation_id'] as String?,
       teacherId: canonical,
       canonicalTeacherKey: canonical,
@@ -1332,7 +1343,7 @@ class SupabaseService {
       date: DateTime.parse(row['assessment_date'] as String),
       isAbsent: (row['is_absent'] as bool?) ?? false,
       subScores: parsed,
-      notes: (row['notes'] as String?) ?? '',
+      notes: cleanNotes,
       termTitle: (row['term_title'] as String?) ?? '',
       startedAt: row['started_at'] != null
           ? DateTime.tryParse(row['started_at'] as String)
@@ -1347,10 +1358,9 @@ class SupabaseService {
       isQueuedOffline: isDraft &&
           (row['draft_type'] as String?) == 'queued_offline',
       synced: !isDraft,
-      assessmentContext:
-          (row['assessment_context'] as String?) ?? 'class_assessment',
+      assessmentContext: resolvedContext,
       submissionMethod: (row['submission_method'] as String?) ??
-          (((row['assessment_context'] as String?) == 'excel_upload')
+          (rowId.startsWith('rev_') || resolvedContext == 'excel_upload'
               ? 'excel_upload'
               : 'app'),
       photoAttachments: ((row['photo_attachments'] as List<dynamic>?) ?? const [])
@@ -1362,8 +1372,23 @@ class SupabaseService {
   }
 
   // ---------------------------------------------------------------------------
-  // BACKBLAZE B2 EVIDENCE UPLOAD & SHARED `public.compliance_reports`
+  // EVIDENCE UPLOAD & SHARED `public.compliance_reports` / `compliance_checks`
   // ---------------------------------------------------------------------------
+
+  Future<List<ComplianceCheckItem>> fetchAcademicComplianceChecks() async {
+    final rows = await _client
+        .from('compliance_checks')
+        .select(
+          'id, area_id, name, check_code, division, area_name, description, order_index, is_active',
+        )
+        .ilike('area_id', 'academic')
+        .eq('is_active', true)
+        .order('order_index', ascending: true);
+    return (rows as List<dynamic>)
+        .map((r) => ComplianceCheckItem.fromJson(r as Map<String, dynamic>))
+        .where((c) => c.id.isNotEmpty && c.name.isNotEmpty)
+        .toList();
+  }
 
   Future<String> uploadEvidenceToBackblaze(
     MediaEvidenceItem media, {
@@ -1371,7 +1396,7 @@ class SupabaseService {
   }) async {
     if (media.uploadedUrl.isNotEmpty) return media.uploadedUrl;
     if (media.dataBase64.isEmpty) {
-      throw Exception('Missing media bytes for Backblaze B2 upload.');
+      throw Exception('Missing media bytes for evidence upload.');
     }
     final res = await _client.functions.invoke(
       'b2-upload',
@@ -1385,13 +1410,13 @@ class SupabaseService {
     if (res.status >= 400) {
       final err = (res.data is Map && (res.data as Map)['error'] != null)
           ? (res.data as Map)['error'].toString()
-          : 'Backblaze upload failed (HTTP ${res.status})';
+          : 'Evidence upload failed (HTTP ${res.status})';
       throw Exception(err);
     }
     final data = res.data as Map<String, dynamic>?;
     final url = data?['url'] as String?;
     if (url == null || url.isEmpty) {
-      throw Exception('Backblaze upload did not return a download URL.');
+      throw Exception('Evidence upload did not return a download URL.');
     }
     return url;
   }
@@ -1434,7 +1459,7 @@ class SupabaseService {
         'event_key': 'new_sub_${report.id}',
         'type': 'NEW_SUBMISSION',
         'title': 'New Exception: ${report.staffName} (${report.staffCode})',
-        'body': '${report.category} • ${report.severity}: ${report.exception}',
+        'body': '${report.category}: ${report.exception}',
         'report_id': report.id,
         'recipient_role': 'super_admin',
         if (ComplianceReport.isValidUuid(payload['reported_by'] as String?))
@@ -1447,6 +1472,73 @@ class SupabaseService {
         },
       });
     } catch (_) {}
+  }
+
+  /// Best-effort insert of an Appraisal notification into shared `public.notifications`
+  /// so devices that were offline receive split/move/unlock/review alerts upon reconnecting.
+  Future<void> insertAppraisalNotification({
+    required String eventKey,
+    required String type,
+    required String title,
+    required String body,
+    required String route,
+    required String recipientRole,
+    String? recipientUserId,
+    String? actorUserId,
+    String? actorName,
+  }) async {
+    try {
+      await _client.from('notifications').insert({
+        'event_key': eventKey,
+        'type': type,
+        'title': title,
+        'body': body,
+        'recipient_role': recipientRole,
+        if (ComplianceReport.isValidUuid(actorUserId)) 'actor_user_id': actorUserId,
+        if (actorName != null && actorName.trim().isNotEmpty)
+          'actor_name': actorName.trim(),
+        'metadata': {
+          'app': 'jc_appraisal',
+          'route': route,
+          if (recipientUserId != null && recipientUserId.isNotEmpty)
+            'recipient_user_id': recipientUserId,
+        },
+      });
+    } catch (_) {}
+  }
+
+  Future<List<Map<String, dynamic>>> fetchRecentAppraisalNotifications({
+    required String userId,
+    required bool isAdmin,
+  }) async {
+    try {
+      final rows = await _client
+          .from('notifications')
+          .select('event_key, type, title, body, recipient_role, metadata, created_at')
+          .like('type', 'APPRAISAL_%')
+          .order('created_at', ascending: false)
+          .limit(50);
+      final out = <Map<String, dynamic>>[];
+      for (final raw in (rows as List<dynamic>)) {
+        final m = Map<String, dynamic>.from(raw as Map);
+        final role = (m['recipient_role'] as String?) ?? '';
+        final meta = (m['metadata'] is Map)
+            ? Map<String, dynamic>.from(m['metadata'] as Map)
+            : const <String, dynamic>{};
+        final targetUser = (meta['recipient_user_id'] as String?) ?? '';
+        if (targetUser.isNotEmpty) {
+          if (targetUser != userId) continue;
+        } else if (isAdmin) {
+          if (role != 'appraisal_admin' && role != 'super_admin') continue;
+        } else {
+          if (role != 'appraisal_officer') continue;
+        }
+        out.add(m);
+      }
+      return out;
+    } catch (_) {
+      return const [];
+    }
   }
 
   Future<List<ComplianceReport>> fetchMyComplianceReports({
@@ -1472,16 +1564,25 @@ class SupabaseService {
     required String userId,
     String? termId,
   }) async {
-    try {
-      var query =
-          _client.from('assessment_mercy_unlocks').select(_mercyUnlockCols);
+    Future<dynamic> runQuery(String cols) {
+      var query = _client.from('assessment_mercy_unlocks').select(cols);
       if (!isAdmin) {
         query = query.eq('officer_id', userId);
       }
       if (termId != null && termId.trim().isNotEmpty) {
         query = query.eq('term_id', termId.trim());
       }
-      final rows = await query.order('unlocked_at', ascending: false);
+      return query.order('unlocked_at', ascending: false);
+    }
+
+    try {
+      dynamic rows;
+      try {
+        rows = await runQuery(_mercyUnlockCols);
+      } catch (e) {
+        if (!_isMissingColumnError(e)) rethrow;
+        rows = await runQuery(_mercyUnlockLegacyCols);
+      }
       return (rows as List<dynamic>)
           .map(
             (r) => AssessmentMercyUnlock.fromJson(r as Map<String, dynamic>),
@@ -1498,10 +1599,22 @@ class SupabaseService {
 
   Future<void> upsertMercyUnlocks(List<AssessmentMercyUnlock> unlocks) async {
     if (unlocks.isEmpty) return;
-    await _client.from('assessment_mercy_unlocks').upsert(
-          unlocks.map((u) => u.toDbJson()).toList(),
-          onConflict: 'term_id,assessment_date,schedule_type,officer_id,teacher_code',
-        );
+    try {
+      await _client.from('assessment_mercy_unlocks').upsert(
+            unlocks.map((u) => u.toDbJson()).toList(),
+            onConflict:
+                'term_id,assessment_date,schedule_type,officer_id,teacher_code',
+          );
+    } catch (e) {
+      if (!_isMissingColumnError(e)) rethrow;
+      await _client.from('assessment_mercy_unlocks').upsert(
+            unlocks
+                .map((u) => u.toDbJson(includeBackendTracking: false))
+                .toList(),
+            onConflict:
+                'term_id,assessment_date,schedule_type,officer_id,teacher_code',
+          );
+    }
   }
 
   Future<void> deleteMercyUnlock(String unlockId) async {

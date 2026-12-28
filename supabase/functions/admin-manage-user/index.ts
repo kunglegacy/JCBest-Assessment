@@ -132,15 +132,6 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: resetErr.message }, 400);
       }
 
-      await adminClient.from('appraisal_audit_logs').insert({
-        actor_user_id: row.user_id,
-        actor_name: row.full_name,
-        action: 'password_reset_via_secret_question',
-        entity_type: 'appraisal_user_roles',
-        entity_id: row.user_id,
-        details: { email },
-      });
-
       return jsonResponse({ reset: true });
     }
 
@@ -275,15 +266,6 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: upsertErr.message }, 400);
       }
 
-      await adminClient.from('appraisal_audit_logs').insert({
-        actor_user_id: callerId,
-        actor_name: callerRole.full_name,
-        action: createdNewAuth ? 'user_created' : 'user_linked_to_appraisal',
-        entity_type: 'appraisal_user_roles',
-        entity_id: targetUserId,
-        details: { email, full_name: fullName, app_role: appRole, duty_mode: dutyMode },
-      });
-
       return jsonResponse({ profile: savedProfile }, 201);
     }
 
@@ -354,20 +336,6 @@ Deno.serve(async (req: Request) => {
         })
         .catch(() => {});
 
-      await adminClient.from('appraisal_audit_logs').insert({
-        actor_user_id: callerId,
-        actor_name: callerRole.full_name,
-        action: 'user_updated',
-        entity_type: 'appraisal_user_roles',
-        entity_id: targetUserId,
-        details: {
-          full_name: fullName,
-          app_role: appRole,
-          duty_mode: dutyMode,
-          status: finalStatus,
-        },
-      });
-
       return jsonResponse({ profile: updated });
     }
 
@@ -405,15 +373,6 @@ Deno.serve(async (req: Request) => {
       if (updErr) {
         return jsonResponse({ error: updErr.message }, 400);
       }
-
-      await adminClient.from('appraisal_audit_logs').insert({
-        actor_user_id: callerId,
-        actor_name: callerRole.full_name,
-        action: status === 'suspended' ? 'user_suspended' : 'user_reactivated',
-        entity_type: 'appraisal_user_roles',
-        entity_id: targetUserId,
-        details: { status, full_name: updated.full_name },
-      });
 
       return jsonResponse({ profile: updated });
     }
@@ -461,18 +420,6 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: delAuthErr.message }, 400);
       }
 
-      await adminClient.from('appraisal_audit_logs').insert({
-        actor_user_id: callerId,
-        actor_name: callerRole.full_name,
-        action: 'user_removed_from_appraisal',
-        entity_type: 'appraisal_user_roles',
-        entity_id: targetUserId,
-        details: {
-          full_name: existing?.full_name ?? '',
-          email: existing?.email ?? '',
-        },
-      });
-
       return jsonResponse({ deleted: true, user_id: targetUserId });
     }
 
@@ -503,18 +450,6 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: resetErr.message }, 400);
       }
 
-      await adminClient.from('appraisal_audit_logs').insert({
-        actor_user_id: callerId,
-        actor_name: callerRole.full_name,
-        action: 'password_reset_by_admin',
-        entity_type: 'appraisal_user_roles',
-        entity_id: targetUserId,
-        details: {
-          full_name: existing?.full_name ?? '',
-          email: existing?.email ?? '',
-        },
-      });
-
       return jsonResponse({ reset: true, user_id: targetUserId });
     }
 
@@ -537,18 +472,6 @@ Deno.serve(async (req: Request) => {
       if (updErr) {
         return jsonResponse({ error: updErr.message }, 400);
       }
-
-      await adminClient.from('appraisal_audit_logs').insert({
-        actor_user_id: callerId,
-        actor_name: callerRole.full_name,
-        action: 'secret_question_reset_by_admin',
-        entity_type: 'appraisal_user_roles',
-        entity_id: targetUserId,
-        details: {
-          full_name: updated.full_name ?? '',
-          email: updated.email ?? '',
-        },
-      });
 
       return jsonResponse({ reset: true, profile: updated });
     }

@@ -6,8 +6,10 @@ import '../widgets/glass_widgets.dart';
 import '../widgets/web_frontend_download_banner.dart';
 import 'admin_allocations_screen.dart';
 import 'admin_config_screen.dart';
+import 'admin_excel_unlocks_screen.dart';
 import 'admin_officers_screen.dart';
 import 'admin_overview_screen.dart';
+import 'admin_review_screen.dart';
 import 'admin_teachers_screen.dart';
 
 /// Dedicated Admin Panel with 4 focused screens:
@@ -23,17 +25,57 @@ class AdminPanelScreen extends StatefulWidget {
     super.key,
     required this.store,
     required this.onExitAdminPanel,
+    this.initialTabIndex = 0,
+    this.missedDetailRequest,
   });
 
   final AppraisalStore store;
   final VoidCallback onExitAdminPanel;
+  final int initialTabIndex;
+  final ({String? type, DateTime? date, int nonce})? missedDetailRequest;
 
   @override
   State<AdminPanelScreen> createState() => _AdminPanelScreenState();
 }
 
 class _AdminPanelScreenState extends State<AdminPanelScreen> {
-  int _tabIndex = 0;
+  late int _tabIndex;
+  int? _handledMissedNonce;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabIndex = widget.initialTabIndex.clamp(0, 6);
+    _scheduleMissedDetailIfRequested();
+  }
+
+  @override
+  void didUpdateWidget(covariant AdminPanelScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialTabIndex != oldWidget.initialTabIndex) {
+      _tabIndex = widget.initialTabIndex.clamp(0, 6);
+    }
+    if (widget.missedDetailRequest?.nonce !=
+        oldWidget.missedDetailRequest?.nonce) {
+      _scheduleMissedDetailIfRequested();
+    }
+  }
+
+  void _scheduleMissedDetailIfRequested() {
+    final req = widget.missedDetailRequest;
+    if (req == null || _handledMissedNonce == req.nonce) return;
+    _handledMissedNonce = req.nonce;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      setState(() => _tabIndex = 0);
+      showAdminMissedAssessmentsSheet(
+        context,
+        store: widget.store,
+        initialTypeFilter: req.type,
+        initialDate: req.date,
+      );
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -43,8 +85,11 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
       (Icons.badge_rounded, 'Teachers'),
       (Icons.groups_rounded, 'Officers'),
       (Icons.calendar_month_rounded, 'Allocations'),
+      (Icons.lock_open_rounded, 'Unlocks'),
+      (Icons.fact_check_rounded, 'Review'),
       (Icons.tune_rounded, 'Config'),
     ];
+    final reviewCount = store.pendingReviewCount;
 
     final pages = [
       AdminOverviewScreen(store: store),
@@ -52,8 +97,10 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
       AdminOfficersScreen(store: store),
       AdminAllocationsScreen(
         store: store,
-        onOpenConfig: () => setState(() => _tabIndex = 4),
+        onOpenConfig: () => setState(() => _tabIndex = 6),
       ),
+      AdminExcelUnlocksScreen(store: store),
+      AdminReviewScreen(store: store),
       AdminConfigScreen(store: store),
     ];
 
@@ -131,6 +178,7 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
                           icon: icon,
                           label: label,
                           selected: selected,
+                          badgeCount: label == 'Review' ? reviewCount : 0,
                           onTap: () => setState(() => _tabIndex = i),
                         ),
                       );
@@ -313,7 +361,7 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      'Admin • ${tabs[_tabIndex].$2}',
+                      'Admin â€¢ ${tabs[_tabIndex].$2}',
                       style: TextStyle(
                         fontSize: 15.5,
                         fontWeight: FontWeight.w800,
@@ -396,110 +444,224 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
                   ),
                 ),
                 child: Row(
-                  children: List.generate(tabs.length, (i) {
-                    final (icon, label) = tabs[i];
-                    final selected = _tabIndex == i;
-                    final isLight = GlassPalette.isLight(context);
-                    final cyanAccent =
-                        GlassPalette.accentInk(context, GlassPalette.cyan);
-                    return Expanded(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () => setState(() => _tabIndex = i),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 240),
-                          curve: Curves.easeOutCubic,
-                          margin: const EdgeInsets.symmetric(
-                            horizontal: 3,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(24),
-                            gradient: selected
-                                ? LinearGradient(
-                                    begin: Alignment.topLeft,
-                                    end: Alignment.bottomRight,
-                                    colors: isLight
-                                        ? [
-                                            Color.alphaBlend(
-                                              GlassPalette.cyan
-                                                  .withValues(alpha: 0.22),
-                                              GlassPalette.lightCardTop,
-                                            ),
-                                            Color.alphaBlend(
-                                              GlassPalette.cyan
-                                                  .withValues(alpha: 0.10),
-                                              GlassPalette.lightCardBottom,
-                                            ),
-                                          ]
-                                        : [
-                                            cyanAccent.withValues(alpha: 0.34),
-                                            cyanAccent.withValues(alpha: 0.14),
-                                          ],
-                                  )
-                                : null,
-                            border: selected
-                                ? Border.all(
-                                    color: isLight
-                                        ? cyanAccent.withValues(alpha: 0.55)
-                                        : Colors.white.withValues(alpha: 0.45),
-                                    width: 1.15,
-                                  )
-                                : null,
-                            boxShadow: selected
-                                ? [
-                                    BoxShadow(
-                                      color: GlassPalette.cyan.withValues(
-                                        alpha: isLight ? 0.22 : 0.25,
-                                      ),
-                                      blurRadius: 12,
-                                      offset: const Offset(0, 2),
-                                    ),
-                                  ]
-                                : null,
-                          ),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              AnimatedScale(
-                                scale: selected ? 1.12 : 1.0,
-                                duration: const Duration(milliseconds: 200),
-                                curve: Curves.easeOutBack,
-                                child: Icon(
-                                  icon,
-                                  size: 20,
-                                  color: selected
-                                      ? cyanAccent
-                                      : GlassPalette.inkMuted(context),
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 9.5,
-                                  fontWeight: selected
-                                      ? FontWeight.w800
-                                      : FontWeight.w600,
-                                  color: selected
-                                      ? (isLight
-                                          ? cyanAccent
-                                          : GlassPalette.inkPrimary(context))
-                                      : GlassPalette.inkMuted(context),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                  children: [
+                    for (final idx in const [0, 2, 3])
+                      _buildMobileNavItem(
+                        context: context,
+                        icon: tabs[idx].$1,
+                        label: tabs[idx].$2,
+                        selected: _tabIndex == idx,
+                        badgeCount: 0,
+                        onTap: () => setState(() => _tabIndex = idx),
                       ),
-                    );
-                  }),
+                    _buildMobileNavItem(
+                      context: context,
+                      icon: Icons.more_horiz_rounded,
+                      label: 'More',
+                      selected: const {1, 4, 5, 6}.contains(_tabIndex),
+                      badgeCount: reviewCount,
+                      onTap: () => _showMobileMoreSheet(
+                        context: context,
+                        tabs: tabs,
+                        reviewCount: reviewCount,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMobileNavItem({
+    required BuildContext context,
+    required IconData icon,
+    required String label,
+    required bool selected,
+    required int badgeCount,
+    required VoidCallback onTap,
+  }) {
+    final isLight = GlassPalette.isLight(context);
+    final cyanAccent = GlassPalette.accentInk(context, GlassPalette.cyan);
+    return Expanded(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutCubic,
+          margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(24),
+            gradient: selected
+                ? LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: isLight
+                        ? [
+                            Color.alphaBlend(
+                              GlassPalette.cyan.withValues(alpha: 0.22),
+                              GlassPalette.lightCardTop,
+                            ),
+                            Color.alphaBlend(
+                              GlassPalette.cyan.withValues(alpha: 0.10),
+                              GlassPalette.lightCardBottom,
+                            ),
+                          ]
+                        : [
+                            cyanAccent.withValues(alpha: 0.34),
+                            cyanAccent.withValues(alpha: 0.14),
+                          ],
+                  )
+                : null,
+            border: selected
+                ? Border.all(
+                    color: isLight
+                        ? cyanAccent.withValues(alpha: 0.55)
+                        : Colors.white.withValues(alpha: 0.45),
+                    width: 1.15,
+                  )
+                : null,
+            boxShadow: selected
+                ? [
+                    BoxShadow(
+                      color: GlassPalette.cyan.withValues(
+                        alpha: isLight ? 0.22 : 0.25,
+                      ),
+                      blurRadius: 12,
+                      offset: const Offset(0, 2),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              AnimatedScale(
+                scale: selected ? 1.12 : 1.0,
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeOutBack,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Icon(
+                      icon,
+                      size: 21,
+                      color: selected
+                          ? cyanAccent
+                          : GlassPalette.inkMuted(context),
+                    ),
+                    if (badgeCount > 0)
+                      Positioned(
+                        right: -7,
+                        top: -4,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(999),
+                            color: GlassPalette.violet,
+                          ),
+                          child: Text(
+                            badgeCount > 99 ? '99+' : '$badgeCount',
+                            style: const TextStyle(
+                              fontSize: 8.5,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                  color: selected
+                      ? (isLight
+                          ? cyanAccent
+                          : GlassPalette.inkPrimary(context))
+                      : GlassPalette.inkMuted(context),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showMobileMoreSheet({
+    required BuildContext context,
+    required List<(IconData, String)> tabs,
+    required int reviewCount,
+  }) async {
+    const moreIndices = [1, 4, 5, 6]; // Teachers, Unlocks, Review, Config
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        margin: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+        decoration: BoxDecoration(
+          color: GlassPalette.surfaceDialog(ctx),
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: GlassPalette.subtleTileBorder(ctx)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: GlassPalette.inkMuted(ctx).withValues(alpha: 0.4),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'More Admin Tools',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w800,
+                color: GlassPalette.inkPrimary(ctx),
+              ),
+            ),
+            const SizedBox(height: 10),
+            ...moreIndices.map((idx) {
+              final (icon, label) = tabs[idx];
+              final selected = _tabIndex == idx;
+              final badge = label == 'Review' ? reviewCount : 0;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: _AdminSidebarTile(
+                  icon: icon,
+                  label: label,
+                  selected: selected,
+                  badgeCount: badge,
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    setState(() => _tabIndex = idx);
+                  },
+                ),
+              );
+            }),
+          ],
         ),
       ),
     );
@@ -512,12 +674,14 @@ class _AdminSidebarTile extends StatefulWidget {
     required this.label,
     required this.selected,
     required this.onTap,
+    this.badgeCount = 0,
   });
 
   final IconData icon;
   final String label;
   final bool selected;
   final VoidCallback onTap;
+  final int badgeCount;
 
   @override
   State<_AdminSidebarTile> createState() => _AdminSidebarTileState();
@@ -640,6 +804,31 @@ class _AdminSidebarTileState extends State<_AdminSidebarTile> {
                   ),
                 ),
               ),
+              if (widget.badgeCount > 0)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(999),
+                    color: GlassPalette.violet.withValues(alpha: 0.25),
+                    border: Border.all(
+                      color: GlassPalette.violet.withValues(alpha: 0.6),
+                    ),
+                  ),
+                  child: Text(
+                    '${widget.badgeCount}',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                      color: GlassPalette.accentInk(
+                        context,
+                        GlassPalette.violet,
+                      ),
+                    ),
+                  ),
+                ),
             ],
           ),
         ),

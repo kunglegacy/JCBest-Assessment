@@ -88,11 +88,158 @@ class ScoringEngine {
     );
   }
 
+  static final RegExp _nonTeachingOpRegex = RegExp(
+    r'\b(TRANSPORT|SECURITY|MINDERS?|DISCIPLINE|MENTORSHIP|OPERATIONS?|CLEANERS?|DRIVERS?|JANITORS?|MAINTENANCE|NON[\s\-]TEACHING|CANTEEN|KITCHEN|CLINIC|NURSES?|GATEKEEPERS?|HOSTEL|BURSARY|ACCOUNTS?|ACCOUNTING|WELFARE|MEDICAL|LIBRARY)\b',
+  );
+
+  static const Set<String> _divisionAndFallbackNames = {
+    'ACADEMIC',
+    'GENERAL',
+    'GENERAL DEPARTMENT',
+    'CDS',
+    'C.D.S',
+    'CDS DIVISION',
+    'C.D.S DIVISION',
+    'OPERATION',
+    'OPERATIONS',
+    'DISCIPLINE',
+    'ADMIN',
+    'ADMINISTRATION',
+    'NON-ACADEMIC',
+    'NON ACADEMIC',
+  };
+
+  /// Strips optional `'staff_'` identity prefix so `'staff_<uuid>'` and
+  /// `'<uuid>'` match identically across `public.staff` and submissions.
+  static String stripStaffKeyPrefix(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.startsWith('staff_')) {
+      return trimmed.substring(6);
+    }
+    return trimmed;
+  }
+
+  /// Returns `true` when [raw] represents a school division (e.g. `Academic`,
+  /// `CDS`, `Operation`, `Discipline`) or non-teaching operational unit
+  /// (`Transport`, `Security`, `Kitchen`, etc.) rather than an academic
+  /// teaching department.
+  static bool isNonAcademicDepartmentOrDivision(
+    String raw, {
+    AssessmentCategory? category,
+  }) {
+    final u = raw.trim().replaceAll(RegExp(r'\s+'), ' ').toUpperCase();
+    if (u.isEmpty) return true;
+
+    if (category == AssessmentCategory.nightSchool &&
+        (u == 'MALE WING' ||
+            u == 'FEMALE WING' ||
+            u.contains('MALE STUDENT') ||
+            u.contains('FEMALE STUDENT'))) {
+      return false;
+    }
+
+    if (category == AssessmentCategory.saturdaySchool &&
+        (u.startsWith('PRIMARY ') || u.startsWith('SECONDARY '))) {
+      final spaceIdx = u.indexOf(' ');
+      final suffix = spaceIdx > 0 ? u.substring(spaceIdx + 1).trim() : '';
+      if (suffix.isEmpty) return true;
+      return isNonAcademicDepartmentOrDivision(suffix);
+    }
+
+    if (u.contains('C.D.S') ||
+        u == 'CDS' ||
+        u.contains('CDS DIVISION') ||
+        _divisionAndFallbackNames.contains(u)) {
+      return true;
+    }
+    return _nonTeachingOpRegex.hasMatch(u);
+  }
+
+  /// Returns `true` strictly for academic teaching departments (plus Night
+  /// School Male/Female wings and Saturday School sections when [category]
+  /// matches).
+  static bool isAcademicDepartmentName(
+    String raw, {
+    AssessmentCategory? category,
+  }) {
+    return !isNonAcademicDepartmentOrDivision(raw, category: category);
+  }
+
+  /// Canonicalizes casing and common singular/plural/suffix variants so
+  /// e.g. `'Physical Sciences'` and `'PHYSICAL SCIENCES'` always merge into a
+  /// single department bucket. Returns `''` for non-academic/division entries.
+  static String canonicalAcademicDepartment(
+    String raw, {
+    AssessmentCategory? category,
+  }) {
+    final u = raw.trim().replaceAll(RegExp(r'\s+'), ' ').toUpperCase();
+    if (isNonAcademicDepartmentOrDivision(u, category: category)) return '';
+
+    if (category == AssessmentCategory.nightSchool) {
+      if (u == 'FEMALE WING' || u.contains('FEMALE')) return 'FEMALE WING';
+      if (u == 'MALE WING' || u.contains('MALE')) return 'MALE WING';
+    }
+
+    if (category == AssessmentCategory.saturdaySchool &&
+        (u.startsWith('PRIMARY ') || u.startsWith('SECONDARY '))) {
+      final isPri = u.startsWith('PRIMARY ');
+      final prefix = isPri ? 'PRIMARY' : 'SECONDARY';
+      final suffix = u.substring(prefix.length).trim();
+      final normSuffix = canonicalAcademicDepartment(suffix);
+      return normSuffix.isEmpty ? '' : '$prefix $normSuffix';
+    }
+
+    if (u.contains('; UK ') || u == 'HEADS OF DEPARTMENT' || u == 'SENIOR STAFFS') {
+      return u;
+    }
+
+    switch (u) {
+      case 'PHYSICAL SCIENCE':
+      case 'PHYSICAL SCIENCES':
+      case 'PHYSICAL SCIENCES DEPARTMENT':
+      case 'PHYSICAL SCIENCE DEPARTMENT':
+        return 'PHYSICAL SCIENCES';
+      case 'LIFE SCIENCE':
+      case 'LIFE SCIENCES':
+      case 'LIFE SCIENCES DEPARTMENT':
+      case 'LIFE SCIENCE DEPARTMENT':
+        return 'LIFE SCIENCES';
+      case 'SOCIAL SCIENCE':
+      case 'SOCIAL SCIENCES':
+      case 'SOCIAL SCIENCE DEPARTMENT':
+      case 'SOCIAL SCIENCES DEPARTMENT':
+        return 'SOCIAL SCIENCES';
+      case 'LANGUAGE':
+      case 'LANGUAGES':
+      case 'LANGUAGE DEPARTMENT':
+      case 'LANGUAGES DEPARTMENT':
+        return 'LANGUAGES';
+      case 'SCIENCE':
+      case 'SCIENCES':
+      case 'SCIENCE DEPARTMENT':
+        return 'SCIENCE';
+      case 'NURSERY':
+      case 'NURSERY/KG':
+      case 'NURSERY DEPARTMENT':
+        return 'NURSERY';
+    }
+
+    if (u.endsWith(' DEPARTMENT')) {
+      return u.substring(0, u.length - ' DEPARTMENT'.length).trim();
+    }
+    return u;
+  }
+
   static bool submissionMatchesTeacher(
     AssessmentSubmission s,
     TeacherProfile teacher,
   ) {
-    if (s.teacherId == teacher.id || s.canonicalTeacherKey == teacher.id) {
+    final tId = stripStaffKeyPrefix(teacher.id);
+    final sId = stripStaffKeyPrefix(s.teacherId);
+    final sCanon = stripStaffKeyPrefix(s.canonicalTeacherKey);
+    final sStaff = stripStaffKeyPrefix(s.staffId ?? '');
+    if (tId.isNotEmpty &&
+        (sId == tId || sCanon == tId || sStaff == tId)) {
       return true;
     }
     final tCode = teacher.code.trim().toUpperCase();
@@ -240,10 +387,19 @@ class ScoringEngine {
     final categoryTeachers =
         teachers.where((t) => t.category == category).toList();
 
-    // Preserve natural department insertion order.
+    // Preserve natural canonical academic department insertion order and
+    // exclude non-academic / division-only entries.
     final deptMap = <String, List<TeacherProfile>>{};
     for (final t in categoryTeachers) {
-      deptMap.putIfAbsent(t.department, () => []).add(t);
+      final canonDept = canonicalAcademicDepartment(
+        t.department,
+        category: category,
+      );
+      if (canonDept.isEmpty) continue;
+      final normalizedTeacher = t.department == canonDept
+          ? t
+          : t.copyWith(department: canonDept);
+      deptMap.putIfAbsent(canonDept, () => []).add(normalizedTeacher);
     }
 
     final reports = <DepartmentAppraisalReport>[];

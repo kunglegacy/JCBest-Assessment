@@ -17,6 +17,22 @@ class AdminTeachersScreen extends StatefulWidget {
 
   final AppraisalStore store;
 
+  /// Reusable staff Add/Edit dialog shared by Teachers management and Admin Review.
+  /// Returns the saved [StaffMember] when saved, or `null` if cancelled.
+  static Future<StaffMember?> openStaffEditor(
+    BuildContext context, {
+    required AppraisalStore store,
+    StaffMember? existing,
+    String? initialName,
+  }) async {
+    return _openStaffEditorDialog(
+      context,
+      store: store,
+      existing: existing,
+      initialName: initialName,
+    );
+  }
+
   /// Strictly valid Night School assessment days matching `NIGHT ASSESSMENT`
   /// workbook columns (`MON`, `TUES`, `THURS`, `SAT/SUN`).
   static const List<({String value, String label})> validNightClassDays = [
@@ -1185,51 +1201,67 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
     BuildContext context,
     StaffMember? existing,
   ) async {
-    final isNew = existing == null;
-    final nameCtrl = TextEditingController(text: existing?.name ?? '');
-    final codeCtrl = TextEditingController(text: existing?.staffCode ?? '');
-    final nightCodeCtrl =
-        TextEditingController(text: existing?.nightCode ?? '');
-    var selectedSchoolLevel = existing != null
-        ? existing.schoolLevelEnum
-        : TeacherSchoolLevel.seniorSecondary;
-    var selectedNightDay = AdminTeachersScreen.normalizeNightClassDayValue(
-      existing?.nightClassDay,
+    await AdminTeachersScreen.openStaffEditor(
+      context,
+      store: widget.store,
+      existing: existing,
     );
+  }
+}
 
-    final divisionOptions = <String>[
-      ...widget.store.divisions,
-      if (existing != null &&
-          existing.department.trim().isNotEmpty &&
-          !widget.store.divisions.contains(existing.department.trim()))
-        existing.department.trim(),
-    ];
-    var selectedDivision = (existing != null &&
-            existing.department.trim().isNotEmpty)
-        ? existing.department.trim()
-        : (divisionOptions.isNotEmpty ? divisionOptions.first : 'Academic');
+Future<StaffMember?> _openStaffEditorDialog(
+  BuildContext context, {
+  required AppraisalStore store,
+  StaffMember? existing,
+  String? initialName,
+}) async {
+  StaffMember? savedResult;
+  final isNew = existing == null;
+  final nameCtrl = TextEditingController(
+    text: existing?.name ?? (initialName ?? ''),
+  );
+  final codeCtrl = TextEditingController(text: existing?.staffCode ?? '');
+  final nightCodeCtrl = TextEditingController(text: existing?.nightCode ?? '');
+  var selectedSchoolLevel = existing != null
+      ? existing.schoolLevelEnum
+      : TeacherSchoolLevel.seniorSecondary;
+  var selectedNightDay = AdminTeachersScreen.normalizeNightClassDayValue(
+    existing?.nightClassDay,
+  );
 
-    final deptOptions = <String>[
-      ...widget.store.disciplineGroups,
-      if (existing != null &&
-          existing.staffGroup.trim().isNotEmpty &&
-          !widget.store.disciplineGroups.contains(existing.staffGroup.trim()))
-        existing.staffGroup.trim(),
-    ];
-    var selectedDept = (existing != null &&
-            existing.staffGroup.trim().isNotEmpty)
-        ? existing.staffGroup.trim()
-        : (deptOptions.isNotEmpty ? deptOptions.first : 'Life Sciences');
+  final divisionOptions = <String>[
+    ...store.divisions,
+    if (existing != null &&
+        existing.department.trim().isNotEmpty &&
+        !store.divisions.contains(existing.department.trim()))
+      existing.department.trim(),
+  ];
+  var selectedDivision = (existing != null &&
+          existing.department.trim().isNotEmpty)
+      ? existing.department.trim()
+      : (divisionOptions.isNotEmpty ? divisionOptions.first : 'Academic');
 
-    var selectedLeadership =
-        existing?.leadershipRole ?? TeacherLeadershipRole.none;
-    var active = existing?.active ?? true;
-    var saving = false;
+  final deptOptions = <String>[
+    ...store.disciplineGroups,
+    if (existing != null &&
+        existing.staffGroup.trim().isNotEmpty &&
+        !store.disciplineGroups.contains(existing.staffGroup.trim()))
+      existing.staffGroup.trim(),
+  ];
+  var selectedDept = (existing != null &&
+          existing.staffGroup.trim().isNotEmpty)
+      ? existing.staffGroup.trim()
+      : (deptOptions.isNotEmpty ? deptOptions.first : 'Life Sciences');
 
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlgState) => AlertDialog(
+  var selectedLeadership =
+      existing?.leadershipRole ?? TeacherLeadershipRole.none;
+  var active = existing?.active ?? true;
+  var saving = false;
+
+  await showDialog<void>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setDlgState) => AlertDialog(
           backgroundColor: GlassPalette.surfaceDialog(ctx),
           title: Text(
             isNew ? 'Add Teacher' : 'Edit Teacher',
@@ -1509,7 +1541,7 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                       if (isNameChanged) {
                         setDlgState(() => saving = true);
                         try {
-                          final map = await widget.store
+                          final map = await store
                               .inspectTeacherAppraisalHistory([existing]);
                           oldSummary = map[existing.id];
                         } catch (e) {
@@ -1644,7 +1676,7 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                               : selectedLeadership.label,
                           active: active,
                         );
-                        await widget.store.saveStaffMemberWithConsent(
+                        savedResult = await store.saveStaffMemberWithConsent(
                           item,
                           isNew: isNew,
                           removeOldRecords: removeOldRecords,
@@ -1679,7 +1711,7 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
         ),
       ),
     );
-  }
+  return savedResult;
 }
 
 class _StatBox extends StatelessWidget {

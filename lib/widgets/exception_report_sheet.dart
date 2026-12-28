@@ -10,8 +10,9 @@ import 'in_app_camera_dialog.dart';
 
 /// Dynamic bottom-sheet/dialog for reporting a teacher non-compliance exception
 /// directly while assessing — WITHOUT leaving the app or mixing with scores.
-/// Uploads compressed photo/video evidence to Backblaze B2 and writes directly
-/// to the shared `public.compliance_reports` Postgres table (with offline queue).
+/// Loads active Academic exception categories live from `public.compliance_checks`
+/// (`area_id = 'academic'`) and writes directly to shared `public.compliance_reports`.
+/// Severity is assigned automatically by the Compliance app.
 class ExceptionReportSheet extends StatefulWidget {
   const ExceptionReportSheet({
     super.key,
@@ -69,59 +70,45 @@ class ExceptionReportSheet extends StatefulWidget {
 class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
   static const Uuid _uuid = Uuid();
 
-  static const _categories = [
-    'CONDUCT',
-    'ATTENDANCE',
-    'ACADEMIC',
-    'SAFETY',
-    'DRESS_CODE',
-  ];
-
-  static const _severities = [
-    ('LOW', 1, GlassPalette.cyan),
-    ('MEDIUM', 2, GlassPalette.amber),
-    ('HIGH', 3, GlassPalette.rose),
-    ('CRITICAL', 4, GlassPalette.rose),
-  ];
-
-  static const _quickExceptions = [
-    'Late to Class',
-    'Unprepared Lesson',
-    'Absent Without Notice',
-    'Missing Lesson Note',
-    'No Instructional Material',
-    'Phone Distraction',
-    'Poor Class Control',
-    'Dress Code Violation',
-  ];
-
-  static const _quickEffects = [
-    'Learning Time Lost',
-    'Students Unattended',
-    'Syllabus Delay',
-    'Classroom Disorder',
-    'Poor Student Engagement',
-    'Safety Risk',
-  ];
-
   final TextEditingController _exceptionCtrl = TextEditingController();
   final TextEditingController _effectCtrl = TextEditingController();
-  final Set<String> _selectedExceptionTags = {};
-  final Set<String> _selectedEffectTags = {};
   final List<MediaEvidenceItem> _evidence = [];
 
-  String _reportCategory = 'CONDUCT';
-  String _severity = 'MEDIUM';
-  int _violationLevel = 2;
-  SchoolClass? _cls;
-  SchoolSubject? _subj;
+  List<ComplianceCheckItem> _checks = const [];
+  ComplianceCheckItem? _selectedCheck;
+  bool _loadingChecks = true;
+  String? _checksError;
+
+  SchoolClass? get _cls => widget.selectedClass;
+  SchoolSubject? get _subj => widget.selectedSubject;
   bool _submitting = false;
 
   @override
   void initState() {
     super.initState();
-    _cls = widget.selectedClass;
-    _subj = widget.selectedSubject;
+    _loadAcademicChecks();
+  }
+
+  Future<void> _loadAcademicChecks() async {
+    setState(() {
+      _loadingChecks = true;
+      _checksError = null;
+    });
+    try {
+      final rows = await widget.store.fetchAcademicComplianceChecks();
+      if (!mounted) return;
+      setState(() {
+        _checks = rows;
+        _selectedCheck = rows.isNotEmpty ? rows.first : null;
+        _loadingChecks = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadingChecks = false;
+        _checksError = 'Could not load Academic exception categories.';
+      });
+    }
   }
 
   @override
@@ -129,6 +116,135 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
     _exceptionCtrl.dispose();
     _effectCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _openCheckPicker() async {
+    final searchCtrl = TextEditingController();
+    var query = '';
+    final picked = await showModalBottomSheet<ComplianceCheckItem>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) {
+          final q = query.trim().toLowerCase();
+          final filtered = q.isEmpty
+              ? _checks
+              : _checks
+                  .where(
+                    (c) =>
+                        c.name.toLowerCase().contains(q) ||
+                        c.checkCode.toLowerCase().contains(q) ||
+                        c.description.toLowerCase().contains(q),
+                  )
+                  .toList();
+          return DraggableScrollableSheet(
+            initialChildSize: 0.72,
+            maxChildSize: 0.92,
+            minChildSize: 0.45,
+            builder: (_, scrollCtrl) => GlassCard(
+              borderRadius: 24,
+              tintColor: GlassPalette.surfaceDialog(ctx),
+              tintAlpha: 0.97,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Exception Category',
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w800,
+                            color: GlassPalette.inkPrimary(ctx),
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        icon: Icon(
+                          Icons.close_rounded,
+                          color: GlassPalette.inkSecondary(ctx),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  GlassTextField(
+                    controller: searchCtrl,
+                    hint: 'Search exception category...',
+                    prefixIcon: Icons.search_rounded,
+                    onChanged: (v) => setModal(() => query = v),
+                  ),
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: filtered.isEmpty
+                        ? Center(
+                            child: Text(
+                              'No matching categories.',
+                              style: TextStyle(
+                                color: GlassPalette.inkMuted(ctx),
+                              ),
+                            ),
+                          )
+                        : ListView.separated(
+                            controller: scrollCtrl,
+                            itemCount: filtered.length,
+                            separatorBuilder: (_, __) => Divider(
+                              height: 1,
+                              color: GlassPalette.dividerColor(ctx),
+                            ),
+                            itemBuilder: (_, idx) {
+                              final item = filtered[idx];
+                              final selected = _selectedCheck?.id == item.id;
+                              return ListTile(
+                                dense: true,
+                                selected: selected,
+                                title: Text(
+                                  item.name,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: selected
+                                        ? FontWeight.w800
+                                        : FontWeight.w600,
+                                    color: GlassPalette.inkPrimary(ctx),
+                                  ),
+                                ),
+                                subtitle: item.description.isNotEmpty
+                                    ? Text(
+                                        item.description,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 11.2,
+                                          color: GlassPalette.inkMuted(ctx),
+                                        ),
+                                      )
+                                    : null,
+                                trailing: selected
+                                    ? const Icon(
+                                        Icons.check_circle_rounded,
+                                        color: GlassPalette.emerald,
+                                        size: 19,
+                                      )
+                                    : null,
+                                onTap: () => Navigator.of(ctx).pop(item),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    searchCtrl.dispose();
+    if (picked != null && mounted) {
+      setState(() => _selectedCheck = picked);
+    }
   }
 
   String _extractSession(String termTitle) {
@@ -157,26 +273,18 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
     final user = store.currentUser;
     if (user == null) return;
 
-    final rawEx = _exceptionCtrl.text.trim();
-    final excTitle = rawEx.isNotEmpty
-        ? rawEx
-        : _selectedExceptionTags.join(', ');
-    if (excTitle.isEmpty) {
+    final chosen = _selectedCheck;
+    if (chosen == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Select an exception tag or enter the exception note.'),
+          content: Text('Select an Academic exception category first.'),
         ),
       );
       return;
     }
 
-    final rawEff = _effectCtrl.text.trim();
-    final effTitle = rawEff.isNotEmpty
-        ? rawEff
-        : (_selectedEffectTags.isNotEmpty
-            ? _selectedEffectTags.join(', ')
-            : 'Instructional quality & compliance affected');
-
+    final exceptionText = _exceptionCtrl.text.trim();
+    final effectText = _effectCtrl.text.trim();
     final teacherName = widget.staff?.name ??
         (widget.staffCode.isNotEmpty ? 'Code ${widget.staffCode}' : 'Teacher');
 
@@ -185,9 +293,9 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
       title: 'Stage Exception on Device?',
       message:
           'Teacher: $teacherName (${widget.staffCode.isNotEmpty ? widget.staffCode : '—'})\n'
-          'Category: $_reportCategory • Severity: $_severity\n'
+          'Category: ${chosen.name}\n'
           'Evidence: ${_evidence.length} compressed file(s)\n\n'
-          'This will stay saved on your device and automatically send to Backblaze & Compliance Division when you submit this assessment.',
+          'This will stay saved on your device and automatically send to Compliance Division when you submit this assessment.',
       confirmLabel: 'Save on Device',
       confirmColor: GlassPalette.rose,
       icon: Icons.save_alt_rounded,
@@ -203,11 +311,9 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
           'CMP-${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}-$shortRand';
 
       final staff = widget.staff;
-      final division = (staff?.department.trim().isNotEmpty ?? false)
-          ? staff!.department.trim()
-          : 'Academic';
-      if (division == 'Academic' && staff == null) {
+      if (staff == null) {
         if (mounted) {
+          setState(() => _submitting = false);
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text(
@@ -227,35 +333,36 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
         incidentDate: widget.incidentDate,
         weekNumber: widget.weekNumber,
         term: store.config.termTitle,
-        exception: excTitle,
-        effect: effTitle,
-        severity: _severity,
-        category: _reportCategory,
-        division: division,
+        exception: exceptionText.isNotEmpty ? exceptionText : chosen.name,
+        effect: effectText,
+        category: 'ACADEMIC',
+        division: 'Academic',
         targetType: 'staff',
-        violationLevel: _violationLevel,
+        violationLevel: 1,
         reportedBy: user.id,
         reporterId: user.id,
         reportingOfficer: user.fullName,
-        staffId: staff?.id,
+        staffId: staff.id,
         staffName: teacherName,
         staffCode: widget.staffCode.isNotEmpty
             ? widget.staffCode
-            : (staff?.staffCode ?? ''),
+            : staff.staffCode,
         staffCategory: widget.category?.label ?? '',
+        checkId: chosen.id,
         classId: _cls?.id,
         className: _cls?.name ?? '',
         subjectId: _subj?.id,
         subject: _subj?.name ?? '',
-        exceptionText: rawEx.isNotEmpty ? rawEx : excTitle,
-        exceptionTags: _selectedExceptionTags.toList(),
-        effectText: rawEff.isNotEmpty ? rawEff : effTitle,
-        effectTags: _selectedEffectTags.toList(),
-        complianceCheck: 'APPRAISAL_FIELD_EXCEPTION',
-        staffGroup: staff?.staffGroup ?? '',
-        role: staff?.role ?? 'Staff',
-        department: staff?.effectiveDepartment() ?? division,
-        assignedLocation: staff?.assignedLocation ?? '',
+        exceptionText: exceptionText.isNotEmpty ? exceptionText : chosen.name,
+        exceptionTags: [chosen.name],
+        effectText: effectText,
+        effectTags: const [],
+        complianceCheck:
+            chosen.checkCode.isNotEmpty ? chosen.checkCode : chosen.id,
+        staffGroup: staff.staffGroup,
+        role: staff.role.isNotEmpty ? staff.role : 'Staff',
+        department: staff.effectiveDepartment(),
+        assignedLocation: staff.assignedLocation,
         session: _extractSession(store.config.termTitle),
         pendingMedia: List<MediaEvidenceItem>.from(_evidence),
         synced: false,
@@ -278,13 +385,11 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
     final staff = widget.staff;
     final teacherName = staff?.name ??
         (widget.staffCode.isNotEmpty ? 'Code ${widget.staffCode}' : 'Teacher');
-    final classes = widget.store.classes;
-    final subjects = widget.store.subjects;
 
     return DraggableScrollableSheet(
-      initialChildSize: 0.90,
+      initialChildSize: 0.85,
       maxChildSize: 0.96,
-      minChildSize: 0.55,
+      minChildSize: 0.50,
       builder: (_, scrollCtrl) => GlassCard(
         borderRadius: 28,
         tintColor: GlassPalette.surfaceDialog(context),
@@ -387,86 +492,14 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
                       color: GlassPalette.inkSecondary(context),
                     ),
                   ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: DropdownButtonFormField<SchoolClass>(
-                          initialValue: _cls,
-                          isExpanded: true,
-                          dropdownColor: GlassPalette.surfaceDialog(context),
-                          style: TextStyle(
-                            color: GlassPalette.inkPrimary(context),
-                            fontSize: 12.5,
-                          ),
-                          decoration: InputDecoration(
-                            labelText: 'Class',
-                            labelStyle: TextStyle(
-                              color: GlassPalette.inkMuted(context),
-                            ),
-                            border: const OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                          items: classes
-                              .map(
-                                (c) => DropdownMenuItem(
-                                  value: c,
-                                  child: Text(
-                                    c.name,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              )
-                              .toList(),
-                          onChanged: _submitting
-                              ? null
-                              : (v) => setState(() => _cls = v),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: DropdownButtonFormField<SchoolSubject>(
-                          initialValue: _subj,
-                          isExpanded: true,
-                          dropdownColor: GlassPalette.surfaceDialog(context),
-                          style: TextStyle(
-                            color: GlassPalette.inkPrimary(context),
-                            fontSize: 12.5,
-                          ),
-                          decoration: InputDecoration(
-                            labelText: 'Subject',
-                            labelStyle: TextStyle(
-                              color: GlassPalette.inkMuted(context),
-                            ),
-                            border: const OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                          items: subjects
-                              .map(
-                                (s) => DropdownMenuItem(
-                                  value: s,
-                                  child: Text(
-                                    s.name,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              )
-                              .toList(),
-                          onChanged: _submitting
-                              ? null
-                              : (v) => setState(() => _subj = v),
-                        ),
-                      ),
-                    ],
-                  ),
                 ],
               ),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
 
-            // Category & Severity
+            // Academic Exception Category (live from `public.compliance_checks`, area_id = 'academic')
             Text(
-              'Category & Severity',
+              'Exception Category',
               style: TextStyle(
                 color: GlassPalette.inkPrimary(context),
                 fontSize: 13,
@@ -474,91 +507,112 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
               ),
             ),
             const SizedBox(height: 8),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: _categories.map((cat) {
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: GlassPill(
-                      label: cat.replaceAll('_', ' '),
-                      color: GlassPalette.violet,
-                      selected: _reportCategory == cat,
-                      fontSize: 11,
-                      onTap: _submitting
-                          ? null
-                          : () => setState(() => _reportCategory = cat),
+            if (_loadingChecks)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 14),
+                child: Center(
+                  child: SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: CircularProgressIndicator(strokeWidth: 2.2),
+                  ),
+                ),
+              )
+            else if (_checksError != null)
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  color: GlassPalette.rose.withValues(alpha: 0.12),
+                  border: Border.all(
+                    color: GlassPalette.rose.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _checksError!,
+                        style: TextStyle(
+                          fontSize: 12.2,
+                          color: GlassPalette.inkPrimary(context),
+                        ),
+                      ),
                     ),
-                  );
-                }).toList(),
+                    TextButton(
+                      onPressed: _loadAcademicChecks,
+                      child: const Text('Retry'),
+                    ),
+                  ],
+                ),
+              )
+            else if (_checks.isEmpty)
+              Text(
+                'No active Academic compliance checks found in the database.',
+                style: TextStyle(
+                  fontSize: 12.2,
+                  color: GlassPalette.inkMuted(context),
+                ),
+              )
+            else ...[
+              InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: _submitting ? null : _openCheckPicker,
+                child: InputDecorator(
+                  decoration: const InputDecoration(
+                    labelText: 'Select Exception Category',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                    suffixIcon: Icon(Icons.search_rounded, size: 20),
+                  ),
+                  child: Text(
+                    _selectedCheck?.name ?? 'Tap to search & select...',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: _selectedCheck != null
+                          ? GlassPalette.inkPrimary(context)
+                          : GlassPalette.inkMuted(context),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
               ),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: _severities.map((item) {
-                final (label, level, col) = item;
-                return GlassPill(
-                  label: label,
-                  color: col,
-                  selected: _severity == label,
-                  fontSize: 11,
-                  onTap: _submitting
-                      ? null
-                      : () => setState(() {
-                            _severity = label;
-                            _violationLevel = level;
-                          }),
-                );
-              }).toList(),
-            ),
+              if (_selectedCheck != null &&
+                  _selectedCheck!.description.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  _selectedCheck!.description,
+                  style: TextStyle(
+                    fontSize: 11.4,
+                    color: GlassPalette.inkMuted(context),
+                  ),
+                ),
+              ],
+            ],
             const SizedBox(height: 14),
 
-            // Exception Quick Tags & Note
+            // Exception Input (manual text only — no hardcoded tags)
             Text(
-              'Exception Observed',
+              'Exception',
               style: TextStyle(
                 color: GlassPalette.inkPrimary(context),
                 fontSize: 13,
                 fontWeight: FontWeight.w800,
               ),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: _quickExceptions.map((tag) {
-                final active = _selectedExceptionTags.contains(tag);
-                return GlassPill(
-                  label: tag,
-                  color: GlassPalette.rose,
-                  selected: active,
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  fontSize: 11,
-                  onTap: _submitting
-                      ? null
-                      : () => setState(() {
-                            if (active) {
-                              _selectedExceptionTags.remove(tag);
-                            } else {
-                              _selectedExceptionTags.add(tag);
-                            }
-                          }),
-                );
-              }).toList(),
             ),
             const SizedBox(height: 8),
             GlassTextField(
               controller: _exceptionCtrl,
-              hint: 'Describe non-compliance / exception note...',
+              hint: 'Describe the exception observed...',
               maxLines: 2,
             ),
             const SizedBox(height: 14),
 
-            // Effect Quick Tags & Note
+            // Effect Input (manual text only — no hardcoded tags)
             Text(
-              'Operational / Classroom Effect',
+              'Effect',
               style: TextStyle(
                 color: GlassPalette.inkPrimary(context),
                 fontSize: 13,
@@ -566,33 +620,9 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
               ),
             ),
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: _quickEffects.map((tag) {
-                final active = _selectedEffectTags.contains(tag);
-                return GlassPill(
-                  label: tag,
-                  color: GlassPalette.amber,
-                  selected: active,
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  fontSize: 11,
-                  onTap: _submitting
-                      ? null
-                      : () => setState(() {
-                            if (active) {
-                              _selectedEffectTags.remove(tag);
-                            } else {
-                              _selectedEffectTags.add(tag);
-                            }
-                          }),
-                );
-              }).toList(),
-            ),
-            const SizedBox(height: 8),
             GlassTextField(
               controller: _effectCtrl,
-              hint: 'Describe the impact / effect...',
+              hint: 'Describe the effect / impact...',
               maxLines: 2,
             ),
             const SizedBox(height: 14),
@@ -757,7 +787,9 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
                     borderRadius: BorderRadius.circular(16),
                   ),
                 ),
-                onPressed: _submitting ? null : _submit,
+                onPressed: _submitting || _selectedCheck == null
+                    ? null
+                    : _submit,
                 icon: Icon(
                   _submitting
                       ? Icons.cloud_upload_rounded

@@ -9,7 +9,7 @@ import '../theme/glass_theme.dart';
 import '../utils/duration_formatter.dart';
 import '../widgets/glass_widgets.dart';
 
-enum _HistoryFilter { all, submitted, queued, drafts, exceptions }
+enum _HistoryFilter { all, submitted, queued, drafts, review, exceptions }
 
 /// Directorate Officer History Screen:
 /// - Submitted assessments (compact: Teacher Name, Code, Weighted Score, Duration)
@@ -93,10 +93,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final submitted = store.mySubmissions;
     final queued = store.queuedSubmissions;
     final drafts = store.manualDrafts;
+    final reviews = store.myPendingReviewSubmissions;
     final exceptions = store.myComplianceReports;
     final queuedExceptions = store.queuedComplianceReports;
 
     final allItems = <_HistoryEntry>[
+      for (final rv in reviews)
+        _HistoryEntry(sub: rv, kind: _HistoryFilter.review),
       for (final d in drafts)
         _HistoryEntry(sub: d, kind: _HistoryFilter.drafts),
       for (final q in queued)
@@ -169,6 +172,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
         .where((e) => e.kind == _HistoryFilter.drafts && e.sub != null)
         .map((e) => e.sub!)
         .toList();
+    final scopedReviews = scopedItems
+        .where((e) => e.kind == _HistoryFilter.review && e.sub != null)
+        .map((e) => e.sub!)
+        .toList();
     final scopedExceptions = scopedItems
         .where((e) => e.kind == _HistoryFilter.exceptions)
         .toList();
@@ -176,9 +183,14 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final filtered = scopedItems.where((item) {
       if (_filter != _HistoryFilter.all && item.kind != _filter) return false;
       if (query.isNotEmpty) {
-        final name = (item.sub?.matchedTeacherName ??
-                item.report?.staffName ??
-                '')
+        final subName = item.sub == null
+            ? ''
+            : (item.sub!.matchedTeacherName.isNotEmpty
+                ? item.sub!.matchedTeacherName
+                : item.sub!.enteredTeacherName);
+        final name = (subName.isNotEmpty
+                ? subName
+                : (item.report?.staffName ?? ''))
             .toLowerCase();
         final code =
             (item.sub?.teacherCode ?? item.report?.staffCode ?? '').toLowerCase();
@@ -294,6 +306,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     _filterPill('Submitted (${scopedSubmitted.length})', _HistoryFilter.submitted),
                     _filterPill('Queued (${scopedQueued.length})', _HistoryFilter.queued),
                     _filterPill('Drafts (${scopedDrafts.length})', _HistoryFilter.drafts),
+                    _filterPill('Review (${scopedReviews.length})', _HistoryFilter.review),
                     _filterPill('Exceptions (${scopedExceptions.length})', _HistoryFilter.exceptions),
                   ],
                 ),
@@ -762,6 +775,30 @@ class _HistoryScreenState extends State<HistoryScreen> {
                           ),
                         ),
                       ),
+                      if (s.notes.toLowerCase().contains('assessed by head')) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(6),
+                            color: GlassPalette.violet.withValues(alpha: 0.18),
+                          ),
+                          child: Text(
+                            'Assessed by Head',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w800,
+                              color: GlassPalette.accentInk(
+                                context,
+                                GlassPalette.violet,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                       if (!s.isExcelUpload) ...[
                         const SizedBox(width: 8),
                         Icon(Icons.timer_outlined, size: 13, color: durColor),
@@ -795,6 +832,115 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   color: s.isAbsent ? GlassPalette.rose : GlassPalette.emerald,
                 ),
               ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (entry.kind == _HistoryFilter.review) {
+      final manualName = s.enteredTeacherName.isNotEmpty
+          ? s.enteredTeacherName
+          : (s.matchedTeacherName.isNotEmpty
+              ? s.matchedTeacherName
+              : s.teacherNameSnapshot);
+      return GlassCard(
+        margin: const EdgeInsets.only(bottom: 10),
+        tintColor: GlassPalette.violet,
+        tintAlpha: 0.11,
+        borderColor: GlassPalette.violet.withValues(alpha: 0.42),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            Icon(
+              Icons.fact_check_rounded,
+              color: GlassPalette.accentInk(context, GlassPalette.violet),
+              size: 22,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    manualName,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      color: GlassPalette.inkPrimary(context),
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(6),
+                          color: GlassPalette.violet.withValues(alpha: 0.22),
+                          border: Border.all(
+                            color: GlassPalette.violet.withValues(alpha: 0.50),
+                          ),
+                        ),
+                        child: Text(
+                          'Assessment on Review',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                            color: GlassPalette.accentInk(
+                              context,
+                              GlassPalette.violet,
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (s.isSavedForLaterReview)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(6),
+                            color: GlassPalette.amber.withValues(alpha: 0.18),
+                          ),
+                          child: Text(
+                            'Saved for Later',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: GlassPalette.accentInk(
+                                context,
+                                GlassPalette.amber,
+                              ),
+                            ),
+                          ),
+                        ),
+                      Text(
+                        '${_formatWeekDateBadge(entry, store)} • ${s.classRoom} • ${s.subject}',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: GlassPalette.inkSecondary(context),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            GlassPill(
+              label: s.isAbsent ? 'ABS' : projected.toStringAsFixed(2),
+              color: GlassPalette.violet,
+              selected: true,
+              fontSize: 12,
             ),
           ],
         ),
@@ -851,7 +997,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
       );
     }
 
-    // Type 2 Manual Draft: Timer Keeps Running + Continue Session Button
+    // Type 2 Manual Draft: Timer Pauses + Continue Session Button
     return GlassCard(
       margin: const EdgeInsets.only(bottom: 10),
       tintColor: GlassPalette.cyan,

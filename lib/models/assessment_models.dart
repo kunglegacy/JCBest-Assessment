@@ -415,9 +415,9 @@ extension DurationComplianceX on DurationCompliance {
       case DurationCompliance.underMin:
         return 'Under 15m';
       case DurationCompliance.onTarget:
-        return '15–30m';
+        return '15–40m';
       case DurationCompliance.overMax:
-        return 'Over 30m';
+        return 'Over 40m';
       case DurationCompliance.unrecorded:
         return '—';
     }
@@ -571,14 +571,23 @@ class AssessmentSubmission {
     );
   }
 
+  static const String contextManualReviewPending = 'manual_review_pending';
+  static const String contextManualReviewSavedLater = 'manual_review_later';
+
   bool get isControlRoom => assessmentContext == 'control_room';
+  bool get isManualReview =>
+      assessmentContext == contextManualReviewPending ||
+      assessmentContext == contextManualReviewSavedLater ||
+      id.startsWith('rev_');
+  bool get isSavedForLaterReview =>
+      assessmentContext == contextManualReviewSavedLater;
   bool get isExcelUpload =>
       submissionMethod == 'excel_upload' ||
       assessmentContext == 'excel_upload';
   String get methodBadgeLabel => isExcelUpload ? 'Excel Upload' : 'In-App';
 
   static const int minCompliantSeconds = 15 * 60;
-  static const int maxCompliantSeconds = 30 * 60;
+  static const int maxCompliantSeconds = 40 * 60;
 
   int get effectiveDurationSeconds {
     if (durationSeconds > 0) {
@@ -828,6 +837,7 @@ class AppraisalConfig {
     this.nightDays = const ['Monday', 'Tuesday', 'Thursday', 'Saturday'],
     this.locationCapacities = const {},
     this.defaultDeleteRecordsWeekThreshold = 7,
+    this.visibleWeeks,
   }) : _termStartDate = termStartDate;
 
   final String termTitle;
@@ -865,6 +875,21 @@ class AppraisalConfig {
   /// Default minimum weeks threshold used in Bulk Teacher Deletion Consent Dialog.
   final int defaultDeleteRecordsWeekThreshold;
 
+  /// Explicit set of weeks (1..totalWeeks) that non-admin officers are allowed
+  /// to view and download sheets for. When `null`, visibility has not yet been
+  /// restricted by Admin (all weeks 1..totalWeeks are visible). When non-null
+  /// (including empty `{}`), ONLY the weeks inside this set are visible to users.
+  final Set<int>? visibleWeeks;
+
+  bool isWeekVisibleToOfficers(int weekNumber) {
+    final allowed = visibleWeeks;
+    if (allowed == null) return true;
+    return allowed.contains(weekNumber);
+  }
+
+  Set<int> get effectiveVisibleWeeks =>
+      visibleWeeks ?? Set<int>.from(List.generate(totalWeeks, (i) => i + 1));
+
   String get cbtDaysSummary {
     if (cbtDays.isEmpty) return 'None';
     String shortDay(String d) {
@@ -893,6 +918,8 @@ class AppraisalConfig {
         'night_days': nightDays,
         'location_capacities': locationCapacities,
         'delete_records_week_threshold': defaultDeleteRecordsWeekThreshold,
+        if (visibleWeeks != null)
+          'visible_weeks': (visibleWeeks!.toList()..sort()),
       };
 
   static AppraisalConfig fromConfigMaps({
@@ -931,6 +958,13 @@ class AppraisalConfig {
         }
       });
     }
+    Set<int>? parsedVisibleWeeks;
+    if (ac.containsKey('visible_weeks') && ac['visible_weeks'] is List) {
+      parsedVisibleWeeks = (ac['visible_weeks'] as List<dynamic>)
+          .map((e) => (e as num).toInt())
+          .where((w) => w >= 1 && w <= 14)
+          .toSet();
+    }
     return AppraisalConfig(
       schoolName: schoolName,
       termTitle: termTitle,
@@ -962,6 +996,7 @@ class AppraisalConfig {
       defaultDeleteRecordsWeekThreshold:
           ((ac['delete_records_week_threshold'] as num?)?.toInt() ?? 7)
               .clamp(1, 14),
+      visibleWeeks: parsedVisibleWeeks,
     );
   }
 
@@ -1012,6 +1047,8 @@ class AppraisalConfig {
     List<String>? nightDays,
     Map<String, int>? locationCapacities,
     int? defaultDeleteRecordsWeekThreshold,
+    Set<int>? visibleWeeks,
+    bool clearVisibleWeeks = false,
   }) {
     final nextTotalWeeks = (totalWeeks ?? this.totalWeeks).clamp(1, 11);
     return AppraisalConfig(
@@ -1039,6 +1076,9 @@ class AppraisalConfig {
       defaultDeleteRecordsWeekThreshold: (defaultDeleteRecordsWeekThreshold ??
               this.defaultDeleteRecordsWeekThreshold)
           .clamp(1, 14),
+      visibleWeeks: clearVisibleWeeks
+          ? null
+          : (visibleWeeks ?? this.visibleWeeks),
     );
   }
 }

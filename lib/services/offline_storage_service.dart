@@ -18,6 +18,7 @@ class OfflineStorageService {
   static const String _configKey = 'jc_cached_config_v3';
   static const String _allocationsKey = 'jc_cached_allocations_v3';
   static const String _submissionsKey = 'jc_cached_submissions_v3';
+  static const String _pendingReviewsKey = 'jc_pending_reviews_v1';
   static const String _dailyTemplateB64Key = 'jc_cached_daily_tpl_b64_v1';
   static const String _themeModeKey = 'jc_app_theme_mode_v1';
 
@@ -26,6 +27,58 @@ class OfflineStorageService {
   String _biometricKeyForUser(String userId) => 'jc_device_biometrics_v1_$userId';
   String _backupB64KeyForUser(String userId) => 'jc_offline_xlsx_b64_v3_$userId';
   String _backupPathKeyForUser(String userId) => 'jc_offline_xlsx_path_v3_$userId';
+  String _firedNotifsKeyForUser(String userId) => 'jc_fired_notifs_v1_$userId';
+  String _knownAllocCodesKeyForUser(String userId) => 'jc_known_allocs_v1_$userId';
+  String _lastOnlineSyncKeyForUser(String userId) => 'jc_last_online_notif_sync_v1_$userId';
+
+  Future<DateTime?> loadLastOnlineNotificationSync(String userId) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_lastOnlineSyncKeyForUser(userId));
+    return raw == null || raw.isEmpty ? null : DateTime.tryParse(raw);
+  }
+
+  Future<void> saveLastOnlineNotificationSync(
+    String userId,
+    DateTime utcTime,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _lastOnlineSyncKeyForUser(userId),
+      utcTime.toUtc().toIso8601String(),
+    );
+  }
+
+  Future<Set<String>> loadFiredNotificationKeys(String userId) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getStringList(_firedNotifsKeyForUser(userId));
+    if (raw == null) return <String>{};
+    return raw.toSet();
+  }
+
+  Future<void> saveFiredNotificationKeys(
+    String userId,
+    Set<String> keys,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final bounded = keys.length > 300
+        ? keys.skip(keys.length - 300).toList()
+        : keys.toList();
+    await prefs.setStringList(_firedNotifsKeyForUser(userId), bounded);
+  }
+
+  Future<Set<String>?> loadKnownOfficerAllocKeys(String userId) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getStringList(_knownAllocCodesKeyForUser(userId));
+    return raw?.toSet();
+  }
+
+  Future<void> saveKnownOfficerAllocKeys(
+    String userId,
+    Set<String> keys,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_knownAllocCodesKeyForUser(userId), keys.toList());
+  }
 
   Future<void> saveThemeModeKey(String modeKey) async {
     final prefs = await SharedPreferences.getInstance();
@@ -260,6 +313,28 @@ class OfflineStorageService {
   Future<List<AssessmentSubmission>> loadSubmissions() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_submissionsKey);
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .map((e) => AssessmentSubmission.fromJson(e as Map<String, dynamic>))
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> savePendingReviews(List<AssessmentSubmission> reviews) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _pendingReviewsKey,
+      jsonEncode(reviews.map((r) => r.toJson()).toList()),
+    );
+  }
+
+  Future<List<AssessmentSubmission>> loadPendingReviews() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_pendingReviewsKey);
     if (raw == null || raw.isEmpty) return const [];
     try {
       final list = jsonDecode(raw) as List<dynamic>;

@@ -43,10 +43,6 @@ class _AdminExportCenterScreenState extends State<AdminExportCenterScreen> {
   static const _keyDaily = 'daily';
   static const _keyAll = 'all';
 
-  late TextEditingController _termCtrl;
-  late TextEditingController _nurDivCtrl;
-  late TextEditingController _secDivCtrl;
-
   /// Key of the export currently running (null when idle). Only one export
   /// runs at a time because each one opens the platform share/save flow.
   String? _busyKey;
@@ -58,21 +54,11 @@ class _AdminExportCenterScreenState extends State<AdminExportCenterScreen> {
   @override
   void initState() {
     super.initState();
-    _termCtrl = TextEditingController(text: widget.store.config.termTitle);
-    _nurDivCtrl = TextEditingController(
-      text: widget.store.config.nurPriDivisor.toStringAsFixed(0),
-    );
-    _secDivCtrl = TextEditingController(
-      text: widget.store.config.secDivisor.toStringAsFixed(0),
-    );
     _dailyWeek = widget.store.effectiveCurrentWeek.clamp(1, 11);
   }
 
   @override
   void dispose() {
-    _termCtrl.dispose();
-    _nurDivCtrl.dispose();
-    _secDivCtrl.dispose();
     super.dispose();
   }
 
@@ -129,6 +115,8 @@ class _AdminExportCenterScreenState extends State<AdminExportCenterScreen> {
       for (final p in store.allProfiles)
         if (p.role == UserRole.directorate && p.fullName.trim().isNotEmpty)
           p.fullName.trim(),
+      for (final a in store.allocations)
+        if (a.officerName.trim().isNotEmpty) a.officerName.trim(),
       for (final s in store.submissions)
         if (s.officerName.trim().isNotEmpty) s.officerName.trim(),
     }.toList()
@@ -196,15 +184,6 @@ class _AdminExportCenterScreenState extends State<AdminExportCenterScreen> {
               index: 5,
               child: _buildDailyCard(context, store, officerNames),
             ),
-            const SizedBox(height: 18),
-
-            _SectionLabel(
-              label: 'Export Settings',
-              icon: Icons.tune_rounded,
-              color: GlassPalette.inkMuted(context),
-            ),
-            const SizedBox(height: 10),
-            _buildSettingsCard(context),
           ],
         );
       },
@@ -386,10 +365,17 @@ class _AdminExportCenterScreenState extends State<AdminExportCenterScreen> {
     AppraisalStore store,
     List<String> officerNames,
   ) {
+    final officerUpper = _dailyOfficerName.trim().toUpperCase();
+    final dailyAllocCount = store.allocations
+        .where((a) {
+          final sameOfficer = officerUpper.isEmpty ||
+              a.officerName.trim().toUpperCase() == officerUpper;
+          return sameOfficer && a.weekNumber == _dailyWeek;
+        })
+        .fold<int>(0, (sum, a) => sum + a.staffCodes.length);
     final dailyMatchCount = store.submissions.where((s) {
-      final sameOfficer = _dailyOfficerName.isEmpty ||
-          s.officerName.trim().toUpperCase() ==
-              _dailyOfficerName.trim().toUpperCase();
+      final sameOfficer = officerUpper.isEmpty ||
+          s.officerName.trim().toUpperCase() == officerUpper;
       return sameOfficer && s.weekNumber == _dailyWeek;
     }).length;
     final busy = _busyKey == _keyDaily;
@@ -492,7 +478,8 @@ class _AdminExportCenterScreenState extends State<AdminExportCenterScreen> {
           ),
           const SizedBox(height: 12),
           _DownloadRow(
-            statLabel: '$dailyMatchCount records in Week $_dailyWeek',
+            statLabel:
+                '$dailyAllocCount allocated • $dailyMatchCount submitted (Week $_dailyWeek)',
             color: GlassPalette.rose,
             busy: busy,
             disabled: _busy,
@@ -502,65 +489,6 @@ class _AdminExportCenterScreenState extends State<AdminExportCenterScreen> {
               () => store.exportDailyAssessmentWorkbook(
                 officerName: _dailyOfficerName,
                 weekNumber: _dailyWeek,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSettingsCard(BuildContext context) {
-    return GlassCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Term title and divisors used in the exported workbooks.',
-            style: TextStyle(
-              fontSize: 12,
-              color: GlassPalette.inkSecondary(context),
-            ),
-          ),
-          const SizedBox(height: 10),
-          GlassTextField(
-            controller: _termCtrl,
-            hint: 'Term Title',
-            prefixIcon: Icons.school_outlined,
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: GlassTextField(
-                  controller: _nurDivCtrl,
-                  hint: 'Nur/Pri Divisor (113)',
-                  keyboardType: TextInputType.number,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: GlassTextField(
-                  controller: _secDivCtrl,
-                  hint: 'Secondary Divisor (115)',
-                  keyboardType: TextInputType.number,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Align(
-            alignment: Alignment.centerRight,
-            child: ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: GlassPalette.cyan,
-                foregroundColor: GlassPalette.bgDeep,
-              ),
-              onPressed: _busy ? null : _saveConfig,
-              icon: const Icon(Icons.save_rounded, size: 18),
-              label: const Text(
-                'Save Settings',
-                style: TextStyle(fontWeight: FontWeight.w800),
               ),
             ),
           ),
@@ -628,21 +556,6 @@ class _AdminExportCenterScreenState extends State<AdminExportCenterScreen> {
         isError: true,
       );
     }
-  }
-
-  Future<void> _saveConfig() async {
-    final nur = double.tryParse(_nurDivCtrl.text.trim()) ?? 113.0;
-    final sec = double.tryParse(_secDivCtrl.text.trim()) ?? 115.0;
-    await widget.store.updateConfig(
-      widget.store.config.copyWith(
-        termTitle: _termCtrl.text.trim().isEmpty
-            ? widget.store.config.termTitle
-            : _termCtrl.text.trim(),
-        nurPriDivisor: nur > 0 ? nur : 113.0,
-        secDivisor: sec > 0 ? sec : 115.0,
-      ),
-    );
-    _showSnack('Export settings updated.');
   }
 }
 

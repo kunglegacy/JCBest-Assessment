@@ -39,15 +39,23 @@ class _AdminConfigScreenState extends State<AdminConfigScreen> {
   static const List<({String day, String label})> _cbtDayChoices = [
     (day: 'Monday', label: 'MON'),
     (day: 'Tuesday', label: 'TUES'),
+    (day: 'Wednesday', label: 'WED'),
     (day: 'Thursday', label: 'THURS'),
+    (day: 'Friday', label: 'FRI'),
     (day: 'Saturday', label: 'SAT/SUN'),
   ];
 
   static Set<String> _normalizeCbtDays(List<String> raw) {
     if (raw.isEmpty) return <String>{};
-    const valid = {'Monday', 'Tuesday', 'Thursday', 'Saturday'};
+    const valid = {
+      'Monday',
+      'Tuesday',
+      'Wednesday',
+      'Thursday',
+      'Friday',
+      'Saturday',
+    };
     final out = <String>{};
-    var hadLegacyInvalid = false;
     for (final item in raw) {
       final norm = item.trim().toLowerCase();
       if (norm.isEmpty || norm == 'none') continue;
@@ -55,17 +63,15 @@ class _AdminConfigScreenState extends State<AdminConfigScreen> {
         out.add('Monday');
       } else if (norm.startsWith('tue')) {
         out.add('Tuesday');
+      } else if (norm.startsWith('wed')) {
+        out.add('Wednesday');
       } else if (norm.startsWith('thu')) {
         out.add('Thursday');
+      } else if (norm.startsWith('fri')) {
+        out.add('Friday');
       } else if (norm.contains('sat') || norm.contains('sun')) {
         out.add('Saturday');
-      } else {
-        // Legacy invalid values such as Wednesday/WED or Friday/FRI
-        hadLegacyInvalid = true;
       }
-    }
-    if (out.isEmpty && hadLegacyInvalid) {
-      out.add('Monday');
     }
     return out.where(valid.contains).toSet();
   }

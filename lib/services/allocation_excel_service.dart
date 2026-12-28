@@ -471,11 +471,16 @@ class AllocationExcelService {
     }
 
     // Unlock ONLY active Officer grid cells B5:<lastSatCol><5 + rowSpecs.length - 1>;
-    // ALL Col A Assigned Codes, headers (Rows 1..4), and footers (Rows 11..13) are LOCKED!
+    // ALL Col A Assigned Codes, headers (Rows 1..4), and footers (P.S:) are LOCKED!
     final unlockedRefs = <String>{};
     final lastSatRow = 5 + rowSpecs.length - 1;
     final lastSatCol = OoxmlCoords.indexToCol(activeWeeks);
+    var trimmedSatMaxRow = 13;
     if (rowSpecs.isNotEmpty) {
+      if (rowSpecs.length < 6) {
+        sheet.deleteRowRangeAndShift(5 + rowSpecs.length, 10);
+        trimmedSatMaxRow = 5 + rowSpecs.length + 2; // Keep shifted P.S: rows 11..13
+      }
       for (var r = 5; r <= lastSatRow; r++) {
         for (var w = 1; w <= activeWeeks; w++) {
           unlockedRefs.add('${OoxmlCoords.indexToCol(w)}$r');
@@ -496,7 +501,7 @@ class AllocationExcelService {
     }
 
     sheet.enforceStrictSheetLocking(unlockedRefs: unlockedRefs);
-    sheet.trimSheetToBounds(maxColIdx: activeWeeks, maxRowIdx: 13);
+    sheet.trimSheetToBounds(maxColIdx: activeWeeks, maxRowIdx: trimmedSatMaxRow);
     sheet.setFreezePanes(freezeColumns: 1, freezeRows: 4);
   }
 
@@ -1063,8 +1068,14 @@ class AllocationExcelService {
 
     final weekOfficerSeen = <int, Map<String, String>>{};
 
-    for (var row = 5; row <= 10; row++) {
+    final maxSatRow = sheet.maxRow > 10 ? sheet.maxRow : 10;
+    for (var row = 5; row <= maxSatRow; row++) {
       final rawCodes = sheet.textAt(0, row);
+      final upperCodes = rawCodes.toUpperCase();
+      if (upperCodes.startsWith('SUPERVISION') ||
+          upperCodes.startsWith('P.S')) {
+        break;
+      }
       final rowEntries = <({int colIdx, String rawText})>[];
       for (var colIdx = 1; colIdx <= activeWeeks; colIdx++) {
         final val = sheet.textAt(colIdx, row);

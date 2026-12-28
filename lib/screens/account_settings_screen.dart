@@ -2,11 +2,13 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:local_auth/local_auth.dart';
 import '../models/phase2_models.dart';
+import '../services/device_notification_bridge.dart';
 import '../services/web_biometrics.dart';
 import '../state/appraisal_store.dart';
 import '../theme/glass_theme.dart';
 import '../widgets/auth_security_widgets.dart';
 import '../widgets/glass_widgets.dart';
+import 'device_security_setup_screen.dart';
 
 /// Prompts the user to configure per-device biometrics & lock policy
 /// (`Always Open`, `Every 24 Hours`, `Always Lock`) stored strictly on this device.
@@ -14,6 +16,20 @@ import '../widgets/glass_widgets.dart';
 /// Requires the user's account password + device biometric verification whenever
 /// enabling `Every 24 Hours` or `Always Lock`.
 Future<bool?> showBiometricSetupSheet(
+  BuildContext context,
+  AppraisalStore store, {
+  bool isFirstLogin = false,
+  BiometricLockMode? initialMode,
+}) {
+  return BiometricSetupScreen.open(
+    context,
+    store,
+    isFirstLogin: isFirstLogin,
+    initialMode: initialMode,
+  );
+}
+
+Future<bool?> _legacyShowBiometricSetupDialog(
   BuildContext context,
   AppraisalStore store, {
   bool isFirstLogin = false,
@@ -473,11 +489,13 @@ class AccountSettingsScreen extends StatelessWidget {
     required this.store,
     this.onOpenAdminPanel,
     this.onExitAdminPanel,
+    this.onOpenAdminAssess,
   });
 
   final AppraisalStore store;
   final VoidCallback? onOpenAdminPanel;
   final VoidCallback? onExitAdminPanel;
+  final VoidCallback? onOpenAdminAssess;
 
   @override
   Widget build(BuildContext context) {
@@ -555,6 +573,44 @@ class AccountSettingsScreen extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 14),
+
+            // Admin Officer Assessment Entry Card (Mobile & Tablet access)
+            if (store.isAdmin && onOpenAdminAssess != null) ...[
+              GlassCard(
+                tintColor: GlassPalette.cyan,
+                tintAlpha: 0.14,
+                borderColor: GlassPalette.cyan.withValues(alpha: 0.4),
+                onTap: onOpenAdminAssess,
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.assignment_turned_in_rounded,
+                      color: GlassPalette.accentInk(
+                        context,
+                        GlassPalette.cyan,
+                      ),
+                      size: 26,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        'Assess for Officer',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                          color: GlassPalette.inkPrimary(context),
+                        ),
+                      ),
+                    ),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      color: GlassPalette.inkSecondary(context),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
 
             // Admin Panel Entry Card (Mobile & Tablet access via Account)
             if (store.isAdmin &&
@@ -700,6 +756,20 @@ class _AccountSettingsSubpageState extends State<AccountSettingsSubpage> {
   final TextEditingController _confirmPassCtrl = TextEditingController();
   bool _obscurePass = true;
   bool _savingPass = false;
+  bool _notifGranted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshNotifState();
+  }
+
+  Future<void> _refreshNotifState() async {
+    final granted = await DeviceNotificationBridge.isPermissionGranted();
+    if (mounted) {
+      setState(() => _notifGranted = granted);
+    }
+  }
 
   @override
   void dispose() {
@@ -883,6 +953,63 @@ class _AccountSettingsSubpageState extends State<AccountSettingsSubpage> {
                                         store.setThemeMode(ThemeMode.dark),
                                   ),
                                 ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+
+                        // Per-Device OS Notifications (Android + Browser / PWA)
+                        GlassCard(
+                          tintColor: _notifGranted
+                              ? GlassPalette.emerald
+                              : GlassPalette.cyan,
+                          tintAlpha: 0.08,
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Device OS Notifications',
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w800,
+                                        color: GlassPalette.inkPrimary(context),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      _notifGranted
+                                          ? 'Active on this device for assessment reminders, missed reports, unlocks, and reviews.'
+                                          : 'Enable system notifications on this device for timely reminders and alerts.',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: GlassPalette.inkSecondary(context),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              GlassPill(
+                                label: _notifGranted ? 'Active' : 'Enable',
+                                icon: _notifGranted
+                                    ? Icons.check_circle_rounded
+                                    : Icons.notifications_active_outlined,
+                                color: _notifGranted
+                                    ? GlassPalette.emerald
+                                    : GlassPalette.cyan,
+                                selected: true,
+                                onTap: () async {
+                                  final granted = await DeviceNotificationBridge
+                                      .requestPermission();
+                                  await _refreshNotifState();
+                                  if (granted) {
+                                    await store.evaluateNotificationsNow();
+                                  }
+                                },
                               ),
                             ],
                           ),

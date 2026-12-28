@@ -26,50 +26,180 @@ class AnalyticsEngine {
     return false;
   }
 
+  static String resolveStaffAcademicDepartment(
+    StaffMember s, {
+    AssessmentCategory? category,
+    List<SchoolSubject> subjects = const [],
+  }) {
+    if (!s.active) return '';
+    if (s.isAssessableTeacher == false) return '';
+    if (s.staffCode.toUpperCase().contains('JCB-O-')) return '';
+
+    final grp = s.staffGroup.trim();
+    final dept = s.department.trim();
+    final deptUpper = dept.toUpperCase();
+    final cat = category ?? s.inferCategory();
+
+    // Exclude non-teaching operational roles/divisions unless explicitly opted in
+    if (s.isAssessableTeacher != true) {
+      if (grp.isNotEmpty &&
+          grp.toLowerCase() != 'general' &&
+          ScoringEngine.isNonAcademicDepartmentOrDivision(
+            grp,
+            category: cat,
+          )) {
+        return '';
+      }
+      if (deptUpper.isNotEmpty &&
+          deptUpper != 'ACADEMIC' &&
+          ScoringEngine.isNonAcademicDepartmentOrDivision(
+            deptUpper,
+            category: cat,
+          )) {
+        return '';
+      }
+      if (s.role.trim().toUpperCase() != 'STAFF' &&
+          s.role.trim().toUpperCase() != 'TEACHER' &&
+          ScoringEngine.isNonAcademicDepartmentOrDivision(
+            s.role,
+            category: cat,
+          )) {
+        return '';
+      }
+    }
+
+    if (grp.isNotEmpty && grp.toLowerCase() != 'general') {
+      final canon = ScoringEngine.canonicalAcademicDepartment(grp, category: cat);
+      if (canon.isNotEmpty) return canon;
+      return '';
+    }
+
+    if (dept.isNotEmpty && deptUpper != 'ACADEMIC') {
+      final canon = ScoringEngine.canonicalAcademicDepartment(dept, category: cat);
+      if (canon.isNotEmpty) return canon;
+      return '';
+    }
+
+    // Fallback for teachers left under General/Academic: infer from assigned subjects or Nursery level
+    if (s.subjects.trim().isNotEmpty && subjects.isNotEmpty) {
+      final tokens = s.subjects
+          .split(RegExp(r'[,;/]+'))
+          .map((e) => e.trim().toLowerCase())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      for (final subj in subjects) {
+        final sName = subj.name.trim().toLowerCase();
+        if (tokens.any((t) => sName == t || sName.contains(t) || t.contains(sName))) {
+          final canon = ScoringEngine.canonicalAcademicDepartment(
+            subj.disciplineGroup,
+            category: cat,
+          );
+          if (canon.isNotEmpty) return canon;
+        }
+      }
+    }
+
+    if (s.schoolLevelEnum == TeacherSchoolLevel.nurseryKg) {
+      return 'NURSERY';
+    }
+    return '';
+  }
+
   static List<TeacherProfile> buildCanonicalTeachers({
     required List<StaffMember> staffRegistry,
     required List<AssessmentSubmission> submissions,
+    List<SchoolSubject> subjects = const [],
   }) {
     final map = <String, TeacherProfile>{};
+    final excludedIds = <String>{};
+    final excludedCodes = <String>{};
+    final knownIdCats = <String>{};
+    final knownCodeCats = <String>{};
+    final knownNameCats = <String>{};
 
     for (final s in staffRegistry) {
       if (!s.active) continue;
-      map[s.id] = TeacherProfile(
-        id: s.id,
+      final cleanId = ScoringEngine.stripStaffKeyPrefix(s.id);
+      final cleanCode = s.staffCode.trim().toUpperCase();
+      final cat = s.inferCategory();
+      final canonDept = resolveStaffAcademicDepartment(
+        s,
+        category: cat,
+        subjects: subjects,
+      );
+      if (canonDept.isEmpty) {
+        excludedIds.add(cleanId);
+        if (cleanCode.isNotEmpty) excludedCodes.add(cleanCode);
+        continue;
+      }
+
+      map[cleanId] = TeacherProfile(
+        id: cleanId,
         code: s.staffCode,
         name: s.name.trim().toUpperCase(),
-        category: s.inferCategory(),
-        department: s.effectiveDepartment(),
+        category: cat,
+        department: canonDept,
         subjectHint: s.subjects,
         leadershipRole: s.leadershipRole.dbValue,
         isHod: s.isHod,
         isHeadStaff: s.isHeadStaff,
       );
+      knownIdCats.add('${cleanId}__${cat.name}');
+      if (cleanCode.isNotEmpty) knownCodeCats.add('${cleanCode}__${cat.name}');
+      final cleanName = s.name.trim().toUpperCase();
+      if (cleanName.isNotEmpty) knownNameCats.add('${cleanName}__${cat.name}');
     }
 
     for (final sub in submissions) {
-      final key = sub.canonicalTeacherKey.isNotEmpty
+      final rawKey = sub.canonicalTeacherKey.isNotEmpty
           ? sub.canonicalTeacherKey
           : sub.teacherId;
+      final key = ScoringEngine.stripStaffKeyPrefix(
+        (sub.staffId != null && sub.staffId!.trim().isNotEmpty)
+            ? sub.staffId!
+            : rawKey,
+      );
       if (key.isEmpty) continue;
-      final compositeKey = '${key}__${sub.category.name}';
-      if (!map.containsKey(key) && !map.containsKey(compositeKey)) {
-        final displayName = sub.matchedTeacherName.isNotEmpty
-            ? sub.matchedTeacherName
-            : (sub.enteredTeacherName.isNotEmpty
-                ? sub.enteredTeacherName
-                : key);
-        map[compositeKey] = TeacherProfile(
-          id: key,
-          code: sub.teacherCode,
-          name: displayName.toUpperCase(),
-          category: sub.category,
-          department: sub.department.isNotEmpty
-              ? sub.department
-              : 'GENERAL DEPARTMENT',
-          subjectHint: sub.subject,
-        );
+      final sCode = sub.teacherCode.trim().toUpperCase();
+      final sName = (sub.matchedTeacherName.isNotEmpty
+              ? sub.matchedTeacherName
+              : sub.enteredTeacherName)
+          .trim()
+          .toUpperCase();
+
+      if (excludedIds.contains(key) ||
+          (sCode.isNotEmpty && excludedCodes.contains(sCode))) {
+        continue;
       }
+
+      final idCat = '${key}__${sub.category.name}';
+      final codeCat = sCode.isNotEmpty ? '${sCode}__${sub.category.name}' : '';
+      final nameCat = sName.isNotEmpty ? '${sName}__${sub.category.name}' : '';
+      if (knownIdCats.contains(idCat) ||
+          (codeCat.isNotEmpty && knownCodeCats.contains(codeCat)) ||
+          (nameCat.isNotEmpty && knownNameCats.contains(nameCat)) ||
+          map.containsKey(idCat)) {
+        continue;
+      }
+
+      final canonDept = ScoringEngine.canonicalAcademicDepartment(
+        sub.department,
+        category: sub.category,
+      );
+      if (canonDept.isEmpty) continue;
+
+      final displayName = sName.isNotEmpty ? sName : key;
+      map[idCat] = TeacherProfile(
+        id: key,
+        code: sub.teacherCode,
+        name: displayName,
+        category: sub.category,
+        department: canonDept,
+        subjectHint: sub.subject,
+      );
+      knownIdCats.add(idCat);
+      if (codeCat.isNotEmpty) knownCodeCats.add(codeCat);
+      if (nameCat.isNotEmpty) knownNameCats.add(nameCat);
     }
 
     return map.values.toList();
@@ -195,6 +325,81 @@ class AnalyticsEngine {
     }).toList();
   }
 
+  static ({
+    List<DepartmentAppraisalReport> deptReports,
+    List<TeacherAppraisalResult> allScoredResults,
+  }) _collectAcademicResults({
+    required List<StaffMember> staffRegistry,
+    required List<TeacherProfile> canonicalTeachers,
+    required List<AssessmentSubmission> submissions,
+    required AppraisalConfig config,
+  }) {
+    final allResults = <TeacherAppraisalResult>[];
+    final deptReports = <DepartmentAppraisalReport>[];
+
+    for (final cat in AssessmentCategory.values) {
+      final reps = ScoringEngine.computeDepartmentReports(
+        category: cat,
+        teachers: canonicalTeachers,
+        submissions: submissions,
+        config: config,
+      );
+      deptReports.addAll(reps);
+      for (final rep in reps) {
+        for (final t in rep.rankedTeachers) {
+          if (t.hasScores) allResults.add(t);
+        }
+      }
+    }
+
+    // Preserve any uncategorized orphan submissions (department == '') in overall
+    // leaderboards without exposing blank/non-academic department tabs.
+    final seenIds = {
+      for (final r in allResults)
+        '${ScoringEngine.stripStaffKeyPrefix(r.teacher.id)}__${r.teacher.category.name}',
+    };
+    final excludedIds = {
+      for (final s in staffRegistry)
+        if (!s.active ||
+            resolveStaffAcademicDepartment(s, category: s.inferCategory())
+                .isEmpty)
+          ScoringEngine.stripStaffKeyPrefix(s.id),
+    };
+    for (final sub in submissions) {
+      if (sub.isAbsent || sub.department.trim().isNotEmpty) continue;
+      final key = ScoringEngine.stripStaffKeyPrefix(
+        (sub.staffId != null && sub.staffId!.trim().isNotEmpty)
+            ? sub.staffId!
+            : (sub.canonicalTeacherKey.isNotEmpty
+                ? sub.canonicalTeacherKey
+                : sub.teacherId),
+      );
+      if (key.isEmpty || excludedIds.contains(key)) continue;
+      final idCat = '${key}__${sub.category.name}';
+      if (!seenIds.add(idCat)) continue;
+      final sName = (sub.matchedTeacherName.isNotEmpty
+              ? sub.matchedTeacherName
+              : sub.enteredTeacherName)
+          .trim()
+          .toUpperCase();
+      final res = ScoringEngine.computeTeacherAppraisal(
+        teacher: TeacherProfile(
+          id: key,
+          code: sub.teacherCode,
+          name: sName.isNotEmpty ? sName : key,
+          category: sub.category,
+          department: '',
+          subjectHint: sub.subject,
+        ),
+        allSubmissions: submissions,
+        config: config,
+      );
+      if (res.hasScores) allResults.add(res);
+    }
+
+    return (deptReports: deptReports, allScoredResults: allResults);
+  }
+
   static PeriodAnalyticsReport computeAdminAnalytics({
     required List<StaffMember> staffRegistry,
     required List<UserProfile> profiles,
@@ -202,6 +407,7 @@ class AnalyticsEngine {
     required List<AssessmentSubmission> submissions,
     required List<AssessmentSubmission> drafts,
     required AppraisalConfig config,
+    List<SchoolSubject> subjects = const [],
     DateTime? specificDay,
     int? weekNumber,
     DateTime? startDate,
@@ -227,24 +433,16 @@ class AnalyticsEngine {
     final canonicalTeachers = buildCanonicalTeachers(
       staffRegistry: staffRegistry,
       submissions: filtered,
+      subjects: subjects,
     );
-    final allResults = <TeacherAppraisalResult>[];
-    final deptReports = <DepartmentAppraisalReport>[];
-
-    for (final cat in AssessmentCategory.values) {
-      final reps = ScoringEngine.computeDepartmentReports(
-        category: cat,
-        teachers: canonicalTeachers,
-        submissions: filtered,
-        config: config,
-      );
-      deptReports.addAll(reps);
-      for (final rep in reps) {
-        for (final t in rep.rankedTeachers) {
-          if (t.hasScores) allResults.add(t);
-        }
-      }
-    }
+    final collected = _collectAcademicResults(
+      staffRegistry: staffRegistry,
+      canonicalTeachers: canonicalTeachers,
+      submissions: filtered,
+      config: config,
+    );
+    final allResults = collected.allScoredResults;
+    final deptReports = collected.deptReports;
 
     allResults.sort((a, b) {
       final sa = a.teacher.category.isWeighted
@@ -277,13 +475,30 @@ class AnalyticsEngine {
         .take(10)
         .toList();
 
-    final top5ByDepartment = <String, List<TeacherAppraisalResult>>{};
+    final mergedDeptBuckets = <String, List<TeacherAppraisalResult>>{};
     for (final rep in deptReports) {
+      final strictAcademic = ScoringEngine.canonicalAcademicDepartment(
+        rep.departmentName,
+      );
+      if (strictAcademic.isEmpty) continue;
       final scored = rep.rankedTeachers.where((t) => t.hasScores).toList();
       if (scored.isNotEmpty) {
-        top5ByDepartment[rep.departmentName] = scored.take(5).toList();
+        mergedDeptBuckets.putIfAbsent(strictAcademic, () => []).addAll(scored);
       }
     }
+    final top5ByDepartment = <String, List<TeacherAppraisalResult>>{};
+    mergedDeptBuckets.forEach((deptName, list) {
+      list.sort((a, b) {
+        final sa = a.teacher.category.isWeighted
+            ? a.finalAverage
+            : (a.finalAverage / 4.9);
+        final sb = b.teacher.category.isWeighted
+            ? b.finalAverage
+            : (b.finalAverage / 4.9);
+        return sb.compareTo(sa);
+      });
+      top5ByDepartment[deptName] = list.take(5).toList();
+    });
 
     final activeSubs = filtered.where((s) => !s.isAbsent).toList();
     final paramAvgs = List<double>.filled(10, 0.0);
@@ -403,20 +618,12 @@ class AnalyticsEngine {
       staffRegistry: staffRegistry,
       submissions: mySubmissions,
     );
-    final myResults = <TeacherAppraisalResult>[];
-    for (final cat in AssessmentCategory.values) {
-      final reps = ScoringEngine.computeDepartmentReports(
-        category: cat,
-        teachers: canonicalTeachers,
-        submissions: mySubmissions,
-        config: config,
-      );
-      for (final rep in reps) {
-        for (final t in rep.rankedTeachers) {
-          if (t.hasScores) myResults.add(t);
-        }
-      }
-    }
+    final myResults = _collectAcademicResults(
+      staffRegistry: staffRegistry,
+      canonicalTeachers: canonicalTeachers,
+      submissions: mySubmissions,
+      config: config,
+    ).allScoredResults;
 
     double normScore(TeacherAppraisalResult r) => r.teacher.category.isWeighted
         ? r.finalAverage

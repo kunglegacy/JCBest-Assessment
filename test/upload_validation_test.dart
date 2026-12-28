@@ -273,13 +273,16 @@ void main() {
           templateBytes: tpl,
         );
 
-        // Officer scores 5 of 8 Tuesday teachers (D..H), leaves 3 blank (I, J, K),
+        // Officer scores 5 of 8 Tuesday teachers (D..H), marks 3 as NIL (I, J, K),
         // leaves Wednesday completely blank, leaves Thursday today blank,
         // scores Night Thursday teacher cleanly, and leaves Saturday future blank.
         final wb = OoxmlTemplateWorkbook.fromBytes(exported);
         final tue = wb.sheet('TUESDAY');
         for (final col in ['D', 'E', 'F', 'G', 'H']) {
           _fillTeacherColumn(sheet: tue, col: col);
+        }
+        for (final col in ['I', 'J', 'K']) {
+          tue.setString('${col}8', 'NIL');
         }
         final night = wb.sheet('NIGHT');
         _fillTeacherColumn(sheet: night, col: 'D');
@@ -304,6 +307,11 @@ void main() {
         expect(result.groupedErrors, isEmpty);
         expect(result.submissions.length, equals(6)); // 5 Tue + 1 Night Thu
         expect(result.duplicateCount, equals(2)); // 2 Monday in-app preserved
+        expect(result.alreadyRecordedEntries.length, equals(2));
+        expect(
+          result.alreadyRecordedEntries.every((a) => a.dayOfWeek == 'Monday'),
+          isTrue,
+        );
         // 3 Tuesday unassessed + 2 Wednesday unassessed = 5 Missed (NOT Monday, NOT Thursday today, NOT Saturday future)
         expect(result.missedEntries.length, equals(5));
         expect(
@@ -802,6 +810,99 @@ void main() {
         expect(text, isNot(contains('D10')));
         expect(text, isNot(contains('D11')));
         expect(text, isNot(contains('D12')));
+      },
+    );
+
+    test(
+      'Scenario 6: Unfilled teacher on active day without NIL rejects; NIL with 1 sub-parameter score rejects',
+      () async {
+        final officer = _directorateOfficer();
+        final tpl = _readDailyTemplate();
+        final classes = _sampleClasses();
+        final subjects = _sampleSubjects();
+        final slots = [
+          AllocationSlot(
+            id: 'slot-tue-nil',
+            termTitle: config.termTitle,
+            weekNumber: 2,
+            dayOfWeek: 'Tuesday',
+            scheduledDate: DateTime(2026, 9, 22),
+            officerId: officer.id,
+            officerName: officer.fullName,
+            category: AssessmentCategory.nurseryPrimary,
+            department: 'LANGUAGES DEPARTMENT; UK PRIMARY',
+            dutyMode: DutyMode.classAssessment,
+            positionLabel: 'CLASSROOM (PRI)',
+            staffCodes: [
+              kSeedTeachers[0].code,
+              kSeedTeachers[1].code,
+            ],
+          ),
+        ];
+        final exported = await DailySheetService.generateOfficerWeeklyWorkbook(
+          officer: officer,
+          weekNumber: 2,
+          allocations: slots,
+          teachers: kSeedTeachers,
+          staffRegistry: const [],
+          classes: classes,
+          subjects: subjects,
+          config: config,
+          now: DateTime(2026, 9, 22, 9, 0),
+          templateBytes: tpl,
+        );
+
+        // Verify NIL is present in _LISTS dropdown values
+        final listsSheet = OoxmlWorkbookReader.fromBytes(exported).sheets['_LISTS']!;
+        expect(
+          listsSheet.cells.values.any((c) => c.text.trim() == 'NIL'),
+          isTrue,
+        );
+
+        // 1. Score D cleanly, leave E completely blank (no NIL) -> REJECT
+        final wbIncomplete = OoxmlTemplateWorkbook.fromBytes(exported);
+        _fillTeacherColumn(sheet: wbIncomplete.sheet('TUESDAY'), col: 'D');
+        final incompleteRes = DailySheetService.parseDailyAssessmentWorkbook(
+          bytes: wbIncomplete.encode(),
+          currentUser: officer,
+          teachers: kSeedTeachers,
+          staffRegistry: const [],
+          classes: classes,
+          subjects: subjects,
+          existingSubmissions: const [],
+          allocations: slots,
+          config: config,
+          now: DateTime(2026, 9, 22, 14, 0),
+        );
+        expect(incompleteRes.hasErrors, isTrue);
+        expect(
+          incompleteRes.groupedErrors.any((e) => e.headerTitle.contains('Left Unfilled')),
+          isTrue,
+        );
+
+        // 2. Mark E as NIL in Class, but also enter 1 sub-parameter score -> REJECT
+        final wbNilScore = OoxmlTemplateWorkbook.fromBytes(exported);
+        final tueNilScore = wbNilScore.sheet('TUESDAY');
+        _fillTeacherColumn(sheet: tueNilScore, col: 'D');
+        tueNilScore.setString('E8', 'NIL');
+        tueNilScore.setNumber('E10', 3.0);
+        final nilConflictRes = DailySheetService.parseDailyAssessmentWorkbook(
+          bytes: wbNilScore.encode(),
+          currentUser: officer,
+          teachers: kSeedTeachers,
+          staffRegistry: const [],
+          classes: classes,
+          subjects: subjects,
+          existingSubmissions: const [],
+          allocations: slots,
+          config: config,
+          now: DateTime(2026, 9, 22, 14, 0),
+        );
+        expect(nilConflictRes.hasErrors, isTrue);
+        expect(
+          nilConflictRes.groupedErrors.any((e) => e.headerTitle.contains('NIL Conflict')),
+          isTrue,
+        );
       },
     );
   });
