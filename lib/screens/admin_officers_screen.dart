@@ -7,6 +7,7 @@ import '../services/scoring_engine.dart';
 import '../state/appraisal_store.dart';
 import '../theme/glass_theme.dart';
 import '../widgets/glass_widgets.dart';
+import '../widgets/user_avatar.dart';
 
 enum _OfficerTimeFilter {
   allTerm,
@@ -281,6 +282,12 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                 children: [
                   Row(
                     children: [
+                      UserAvatar(
+                        user: user,
+                        imageUrl: store.resolvedAvatarUrlFor(user),
+                        size: 40,
+                      ),
+                      const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -342,6 +349,16 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                         selected: user.isResident,
                         fontSize: 10.5,
                       ),
+                      GlassPill(
+                        label: store.hasSecretKeyConfigured(user)
+                            ? 'Secret Key Set'
+                            : 'No Secret Key',
+                        icon: Icons.key_rounded,
+                        color: store.hasSecretKeyConfigured(user)
+                            ? GlassPalette.emerald
+                            : GlassPalette.amber,
+                        fontSize: 10.5,
+                      ),
                       if (!user.isAdmin) ...[
                         GlassPill(
                           label: '${_timeFilter.label}: $ratioStr',
@@ -367,58 +384,75 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                     ],
                   ),
                   const SizedBox(height: 10),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      GlassPill(
-                        label: 'View Assessments',
-                        icon: Icons.visibility_rounded,
-                        color: GlassPalette.cyan,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        fontSize: 11,
-                        onTap: () => _openOfficerMonitorSheet(context, user),
-                      ),
-                      const SizedBox(width: 8),
-                      GlassPill(
-                        label: 'Edit',
-                        icon: Icons.edit_outlined,
-                        color: GlassPalette.violet,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        fontSize: 11,
-                        onTap: () => _showEditUserDialog(context, user),
-                      ),
-                      if (!isProtected) ...[
-                        const SizedBox(width: 8),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: Wrap(
+                      alignment: WrapAlignment.end,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
                         GlassPill(
-                          label: user.isSuspended ? 'Activate' : 'Suspend',
-                          color: user.isSuspended
-                              ? GlassPalette.emerald
-                              : GlassPalette.amber,
+                          label: 'View Assessments',
+                          icon: Icons.visibility_rounded,
+                          color: GlassPalette.cyan,
                           padding: const EdgeInsets.symmetric(
                             horizontal: 10,
                             vertical: 5,
                           ),
                           fontSize: 11,
-                          onTap: _busy ? null : () => _toggleStatus(user),
+                          onTap: () => _openOfficerMonitorSheet(context, user),
                         ),
-                        const SizedBox(width: 8),
-                        IconButton(
-                          tooltip: 'Remove User',
-                          onPressed: _busy ? null : () => _confirmDelete(user),
-                          icon: const Icon(
-                            Icons.delete_outline_rounded,
-                            color: GlassPalette.rose,
-                            size: 18,
+                        GlassPill(
+                          label: 'Edit',
+                          icon: Icons.edit_outlined,
+                          color: GlassPalette.violet,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
                           ),
+                          fontSize: 11,
+                          onTap: () => _showEditUserDialog(context, user),
                         ),
+                        if (!isProtected) ...[
+                          GlassPill(
+                            label: 'Reset Secret',
+                            icon: Icons.lock_reset_rounded,
+                            color: GlassPalette.cyan,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            fontSize: 11,
+                            onTap: _busy
+                                ? null
+                                : () => _confirmResetSecret(context, user),
+                          ),
+                          GlassPill(
+                            label: user.isSuspended ? 'Activate' : 'Suspend',
+                            color: user.isSuspended
+                                ? GlassPalette.emerald
+                                : GlassPalette.amber,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            fontSize: 11,
+                            onTap: _busy ? null : () => _toggleStatus(user),
+                          ),
+                          IconButton(
+                            tooltip: 'Remove User',
+                            onPressed:
+                                _busy ? null : () => _confirmDelete(user),
+                            icon: const Icon(
+                              Icons.delete_outline_rounded,
+                              color: GlassPalette.rose,
+                              size: 18,
+                            ),
+                          ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ],
               ),
@@ -430,6 +464,41 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
 
   /// Opens the Officer Assessment Sheet with its own time-period filters
   /// (`Today`, `This Week`, `2 Weeks`, `This Month`, `All Term`, `Custom`).
+  Future<void> _confirmResetSecret(
+    BuildContext context,
+    UserProfile user,
+  ) async {
+    final ok = await showGlassConfirmDialog(
+      context,
+      title: 'Reset Secret Key?',
+      message:
+          'Clear ${user.fullName}\'s secret question and answer across Appraisal & Compliance? They will be asked to set a new one.',
+      confirmLabel: 'Reset Secret',
+      confirmColor: GlassPalette.cyan,
+      icon: Icons.lock_reset_rounded,
+    );
+    if (!ok || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await widget.store.resetUserSecretQuestion(user);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Secret key reset for ${user.fullName}.'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _openOfficerMonitorSheet(
     BuildContext context,
     UserProfile officer,

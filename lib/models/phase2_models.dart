@@ -198,6 +198,8 @@ class UserProfile {
     this.isOwner = false,
     this.isResident = false,
     this.isLeadership = false,
+    this.avatarUrl = '',
+    this.avatarUpdatedAt = '',
   });
 
   /// Supabase Auth `user_id` (`auth.users.id`).
@@ -221,6 +223,10 @@ class UserProfile {
   /// `true` = Directorate Leadership (strictly excluded from Weekday, Saturday,
   /// Night allocations, officer effort ledgers, and Excel officer dropdowns).
   final bool isLeadership;
+
+  /// Synced profile image key/URL from shared `public.user_roles.avatar_url`.
+  final String avatarUrl;
+  final String avatarUpdatedAt;
 
   String get residencyLabel => isResident ? 'On School' : 'Off School';
   String get leadershipLabel => isLeadership ? 'Yes' : 'No';
@@ -249,6 +255,8 @@ class UserProfile {
     bool? isOwner,
     bool? isResident,
     bool? isLeadership,
+    String? avatarUrl,
+    String? avatarUpdatedAt,
   }) {
     return UserProfile(
       id: id ?? this.id,
@@ -265,6 +273,8 @@ class UserProfile {
       isOwner: isOwner ?? this.isOwner,
       isResident: isResident ?? this.isResident,
       isLeadership: isLeadership ?? this.isLeadership,
+      avatarUrl: avatarUrl ?? this.avatarUrl,
+      avatarUpdatedAt: avatarUpdatedAt ?? this.avatarUpdatedAt,
     );
   }
 
@@ -282,6 +292,8 @@ class UserProfile {
         'is_owner': isOwner,
         'is_resident': isResident,
         'is_leadership': isLeadership,
+        'avatar_url': avatarUrl,
+        'avatar_updated_at': avatarUpdatedAt,
         'created_at': createdAt.toIso8601String(),
       };
 
@@ -316,6 +328,8 @@ class UserProfile {
       isOwner: (json['is_owner'] as bool?) ?? false,
       isResident: parsedResident,
       isLeadership: parsedLeadership,
+      avatarUrl: (json['avatar_url'] as String?) ?? '',
+      avatarUpdatedAt: (json['avatar_updated_at'] as String?) ?? '',
       createdAt: json['created_at'] != null
           ? DateTime.tryParse(json['created_at'] as String) ?? DateTime.now()
           : DateTime.now(),
@@ -520,6 +534,7 @@ class StaffMember {
     this.leadershipRole = TeacherLeadershipRole.none,
     this.nightCode = '',
     this.nightClassDay = '',
+    this.isSaturdayTeacher = false,
     this.isAssessableTeacher,
     bool? isHeadStaff,
   }) : _explicitHeadStaff = isHeadStaff ?? false;
@@ -545,6 +560,9 @@ class StaffMember {
 
   /// Explicit DB override for teaching eligibility (`null` = auto-filter ops codes).
   final bool? isAssessableTeacher;
+
+  /// Whether this teacher is explicitly selected for Saturday School assessments.
+  final bool isSaturdayTeacher;
   final bool _explicitHeadStaff;
 
   bool get isHod => leadershipRole.isHod;
@@ -574,6 +592,7 @@ class StaffMember {
     TeacherLeadershipRole? leadershipRole,
     String? nightCode,
     String? nightClassDay,
+    bool? isSaturdayTeacher,
     bool? isAssessableTeacher,
     bool? isHeadStaff,
   }) {
@@ -592,6 +611,7 @@ class StaffMember {
       leadershipRole: nextLead,
       nightCode: nightCode ?? this.nightCode,
       nightClassDay: nightClassDay ?? this.nightClassDay,
+      isSaturdayTeacher: isSaturdayTeacher ?? this.isSaturdayTeacher,
       isAssessableTeacher: isAssessableTeacher ?? this.isAssessableTeacher,
       isHeadStaff: isHeadStaff ?? (nextLead.isHeadStaff || _explicitHeadStaff),
     );
@@ -647,6 +667,7 @@ class StaffMember {
         'leadership_role': leadershipRole.dbValue,
         'night_code': nightCode,
         'night_class_day': nightClassDay,
+        'is_saturday_teacher': isSaturdayTeacher,
         if (isAssessableTeacher != null)
           'is_assessable_teacher': isAssessableTeacher,
         'is_hod': isHod,
@@ -662,6 +683,7 @@ class StaffMember {
       isHodFlag: isHodFlag,
     );
     final explicitHead = (json['is_head_staff'] as bool?) ?? false;
+    final satRaw = json['is_saturday_teacher'] ?? json['isSaturdayTeacher'];
     final assessRaw = json['is_assessable_teacher'] ?? json['isAssessableTeacher'];
     return StaffMember(
       id: json['id'].toString(),
@@ -677,6 +699,7 @@ class StaffMember {
       leadershipRole: parsedLead,
       nightCode: (json['night_code'] as String?) ?? '',
       nightClassDay: (json['night_class_day'] as String?) ?? '',
+      isSaturdayTeacher: satRaw is bool ? satRaw : false,
       isAssessableTeacher: assessRaw is bool ? assessRaw : null,
       isHeadStaff: explicitHead || parsedLead.isHeadStaff,
     );

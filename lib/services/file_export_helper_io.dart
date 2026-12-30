@@ -16,7 +16,11 @@ String _mimeTypeForFilename(String filename) {
   return 'application/octet-stream';
 }
 
-Future<String> saveOrDownloadFile(Uint8List bytes, String filename) async {
+Future<String> saveOrDownloadFile(
+  Uint8List bytes,
+  String filename, {
+  bool share = true,
+}) async {
   final dir = await getApplicationDocumentsDirectory();
   final exportDir =
       Directory('${dir.path}${Platform.pathSeparator}jc_appraisal_exports');
@@ -29,7 +33,7 @@ Future<String> saveOrDownloadFile(Uint8List bytes, String filename) async {
   if (Platform.isAndroid) {
     try {
       final savedLocation = await _androidExportChannel.invokeMethod<String>(
-        'saveAndShare',
+        share ? 'saveAndShare' : 'saveOnly',
         <String, dynamic>{
           'filePath': file.path,
           'filename': filename,
@@ -59,4 +63,27 @@ Future<String> writeOfflineBackupFile(Uint8List bytes, String filename) async {
   final file = File('${backupDir.path}${Platform.pathSeparator}$filename');
   await file.writeAsBytes(bytes, flush: true);
   return file.path;
+}
+
+Future<String> shareTextToWhatsApp(
+  String text, {
+  String subject = 'JC-BEST Allocation Update',
+}) async {
+  if (Platform.isAndroid) {
+    try {
+      final res = await _androidExportChannel.invokeMethod<String>(
+        'shareText',
+        <String, dynamic>{
+          'text': text,
+          'subject': subject,
+        },
+      );
+      return res ?? 'shared';
+    } on MissingPluginException {
+      return 'unavailable';
+    } on PlatformException {
+      return 'unavailable';
+    }
+  }
+  return 'clipboard';
 }

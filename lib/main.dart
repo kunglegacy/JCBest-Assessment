@@ -27,6 +27,7 @@ import 'services/web_theme_color.dart';
 import 'state/appraisal_store.dart';
 import 'theme/glass_theme.dart';
 import 'widgets/glass_widgets.dart';
+import 'widgets/user_avatar.dart';
 import 'widgets/web_frontend_download_banner.dart';
 
 Future<void> main() async {
@@ -364,19 +365,10 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
                     final o = officers[i];
                     return ListTile(
                       dense: true,
-                      leading: CircleAvatar(
-                        radius: 15,
-                        backgroundColor: GlassPalette.cyan.withValues(alpha: 0.2),
-                        child: Text(
-                          o.fullName.isNotEmpty
-                              ? o.fullName[0].toUpperCase()
-                              : 'O',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w800,
-                            color: GlassPalette.accentInk(ctx, GlassPalette.cyan),
-                          ),
-                        ),
+                      leading: UserAvatar(
+                        user: o,
+                        imageUrl: _store.resolvedAvatarUrlFor(o),
+                        size: 32,
                       ),
                       title: Text(
                         o.fullName,
@@ -1174,17 +1166,11 @@ class _DesktopTopBar extends StatelessWidget {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            CircleAvatar(
-                              radius: 13,
-                              backgroundColor: cyanAccent,
-                              child: Text(
-                                initial,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w800,
-                                  color: Colors.white,
-                                ),
-                              ),
+                            UserAvatar(
+                              user: user,
+                              imageUrl: store.resolvedAvatarUrlFor(user),
+                              size: 26,
+                              gradientColors: [cyanAccent, GlassPalette.violet],
                             ),
                             const SizedBox(width: 8),
                             Text(

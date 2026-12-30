@@ -3,10 +3,13 @@ import 'package:flutter/material.dart';
 import '../models/assessment_models.dart';
 import '../models/phase2_models.dart';
 import '../services/allocation_engine.dart';
+import '../services/allocation_whatsapp_service.dart';
 import '../services/date_guardrail.dart';
 import '../state/appraisal_store.dart';
 import '../theme/glass_theme.dart';
+import '../widgets/excel_share_dialog.dart';
 import '../widgets/glass_widgets.dart';
+import '../widgets/whatsapp_share_sheet.dart';
 
 /// Admin Allocation Control Hub:
 /// - Auto-generate 11-week balanced allocations across active Directorate users
@@ -228,10 +231,16 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                       style: const TextStyle(fontWeight: FontWeight.w800),
                     ),
                   );
+                  final isPushedAllocation =
+                      store.draftAllocations.isEmpty &&
+                      store.allocations.isNotEmpty;
                   final secondaryActions = [
                     GlassPill(
-                      label: 'Download Excel',
-                      icon: Icons.download_rounded,
+                      label:
+                          isPushedAllocation ? 'Share Excel' : 'Download Excel',
+                      icon: isPushedAllocation
+                          ? Icons.share_rounded
+                          : Icons.download_rounded,
                       color: GlassPalette.emerald,
                       selected: true,
                       onTap: (store.allocations.isEmpty &&
@@ -1400,12 +1409,27 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
         moveFromConflict: true,
       );
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Moved $selectedCode from Row $oldRowNum to Row $targetRowNumber.',
-            ),
-          ),
+        final msg = AllocationWhatsAppService.buildMoveMessage(
+          recipientOfficerName: slot.officerName,
+          code: selectedCode,
+          teacherName: teacherName,
+          weekNumber: slot.weekNumber,
+          dayOfWeek: slot.dayOfWeek,
+          scheduledDate: slot.scheduledDate,
+          positionLabel: slot.positionLabel,
+          previousOfficerName: oldSlot.officerName,
+          now: widget.nowOverride,
+        );
+        final early = AllocationWhatsAppService.isEarlyNotice(
+          scheduledDate: slot.scheduledDate,
+          now: widget.nowOverride,
+        );
+        await showWhatsAppShareSheet(
+          context,
+          title: 'Move Code Notice',
+          message: msg,
+          isEarlyNotice: early,
+          subject: 'Additional Assessment Code: $selectedCode',
         );
       }
       return;
@@ -1598,6 +1622,8 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
 
   Future<void> _downloadExcel(BuildContext context) async {
     final store = widget.store;
+    final isPushedAllocation =
+        store.draftAllocations.isEmpty && store.allocations.isNotEmpty;
     final source =
         store.allocations.isNotEmpty ? store.allocations : store.draftAllocations;
     final availableWeeks = source.map((s) => s.weekNumber).toSet().toList()
@@ -1611,6 +1637,17 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
       return;
     }
 
+    var shouldShare = false;
+    if (isPushedAllocation) {
+      final action = await showExcelShareDialog(
+        context,
+        title: 'Share Allocations Excel',
+        subtitle: 'JCBest_General_Allocations.xlsx',
+      );
+      if (action == null || !context.mounted) return;
+      shouldShare = action == ExcelExportAction.shareWhatsApp;
+    }
+
     final selectedWeeks = Set<int>.from(availableWeeks);
     final confirmed = await showDialog<bool>(
       context: context,
@@ -1620,7 +1657,9 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
           return AlertDialog(
             backgroundColor: GlassPalette.surfaceDialog(ctx),
             title: Text(
-              'Select Weeks to Download',
+              shouldShare
+                  ? 'Select Weeks to Share'
+                  : 'Select Weeks to Download',
               style: TextStyle(
                 color: GlassPalette.inkPrimary(ctx),
                 fontWeight: FontWeight.w800,
@@ -1710,9 +1749,14 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                 onPressed: selectedWeeks.isEmpty
                     ? null
                     : () => Navigator.of(ctx).pop(true),
-                icon: const Icon(Icons.download_rounded, size: 18),
+                icon: Icon(
+                  shouldShare ? Icons.share_rounded : Icons.download_rounded,
+                  size: 18,
+                ),
                 label: Text(
-                  'Download (${selectedWeeks.length})',
+                  shouldShare
+                      ? 'Share (${selectedWeeks.length})'
+                      : 'Download (${selectedWeeks.length})',
                   style: const TextStyle(fontWeight: FontWeight.w800),
                 ),
               ),
@@ -1727,6 +1771,7 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
     try {
       final result = await widget.store.downloadAllocationsWorkbook(
         weekNumbers: selectedWeeks,
+        share: shouldShare,
       );
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -2290,13 +2335,37 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                                     }
                                     if (ctx.mounted) Navigator.of(ctx).pop();
                                     if (context.mounted) {
-                                      ScaffoldMessenger.of(context)
-                                          .showSnackBar(
-                                        SnackBar(
-                                          content: Text(
-                                            'Successful: Assigned ${selectedStaff.staffCode} to ${targetOfficer.fullName} (Wk $week $day).',
-                                          ),
-                                        ),
+                                      final schedDate =
+                                          DateGuardrail.scheduledDateFor(
+                                        termStartDate:
+                                            store.config.termStartDate,
+                                        weekNumber: week,
+                                        dayOfWeek: day,
+                                      );
+                                      final msg = AllocationWhatsAppService
+                                          .buildMoveMessage(
+                                        recipientOfficerName:
+                                            targetOfficer.fullName,
+                                        code: selectedStaff.staffCode,
+                                        teacherName: selectedStaff.name,
+                                        weekNumber: week,
+                                        dayOfWeek: day,
+                                        scheduledDate: schedDate,
+                                        previousOfficerName: currentHolder,
+                                        now: widget.nowOverride,
+                                      );
+                                      final early = AllocationWhatsAppService
+                                          .isEarlyNotice(
+                                        scheduledDate: schedDate,
+                                        now: widget.nowOverride,
+                                      );
+                                      await showWhatsAppShareSheet(
+                                        context,
+                                        title: 'Move Code Notice',
+                                        message: msg,
+                                        isEarlyNotice: early,
+                                        subject:
+                                            'Additional Assessment Code: ${selectedStaff.staffCode}',
                                       );
                                     }
                                   } catch (e) {
@@ -2829,12 +2898,31 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                                   );
                                   if (ctx.mounted) Navigator.of(ctx).pop();
                                   if (context.mounted) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text(
-                                          'Successful: Split ${slot.staffCodes.length} codes across ${dist.length} officers.',
-                                        ),
-                                      ),
+                                    final teacherNameByCode = <String, String>{
+                                      for (final st in store.staffRegistry)
+                                        if (st.staffCode.trim().isNotEmpty)
+                                          st.staffCode.trim().toUpperCase():
+                                              st.name.trim(),
+                                    };
+                                    final msg = AllocationWhatsAppService
+                                        .buildSplitMessage(
+                                      sourceSlot: slot,
+                                      assignmentsByOfficer: dist,
+                                      teacherNameByCode: teacherNameByCode,
+                                      now: widget.nowOverride,
+                                    );
+                                    final early = AllocationWhatsAppService
+                                        .isEarlyNotice(
+                                      scheduledDate: slot.scheduledDate,
+                                      now: widget.nowOverride,
+                                    );
+                                    await showWhatsAppShareSheet(
+                                      context,
+                                      title: 'Split Allocation Notice',
+                                      message: msg,
+                                      isEarlyNotice: early,
+                                      subject:
+                                          'Allocation Split Update — Week ${slot.weekNumber} ${slot.dayOfWeek}',
                                     );
                                   }
                                 } catch (e) {

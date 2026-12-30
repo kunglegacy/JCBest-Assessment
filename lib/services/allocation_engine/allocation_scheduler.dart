@@ -30,6 +30,7 @@ class CircularAllocationScheduler {
     AllocationEngineConfig engineConfig = const AllocationEngineConfig(),
     List<AllocationSlot> frozenOrPinnedSlots = const [],
     int? freezeBeforeWeek,
+    bool strictSaturdaySelection = false,
   }) {
     final warnings = <String>[];
 
@@ -439,7 +440,16 @@ class CircularAllocationScheduler {
       saturdayTeachers: saturdayTeachers,
       weekdayTeachers: weekdayTeachers,
       totalGroupRows: engineConfig.saturdayGroupCount,
+      strictSaturdaySelection: strictSaturdaySelection,
     );
+    if (satGroups.isEmpty &&
+        strictSaturdaySelection &&
+        (freezeBeforeWeek == null ||
+            freezeBeforeWeek <= engineConfig.saturdayEndWeek)) {
+      warnings.add(
+        'No teachers are marked for Saturday class; Saturday allocations were skipped.',
+      );
+    }
     final satStart = freezeBeforeWeek != null &&
             freezeBeforeWeek > engineConfig.saturdayStartWeek
         ? freezeBeforeWeek
@@ -646,72 +656,11 @@ class CircularAllocationScheduler {
 
     final nurCap = config.profileFor(LocationCategory.nurseryControlRoom).baseCapacity;
     final priCtrlCap = config.profileFor(LocationCategory.primaryControlRoom).baseCapacity;
+    final priSecCap = config.profileFor(LocationCategory.classroomPriSec).baseCapacity;
     final priClsCap = config.profileFor(LocationCategory.classroomPri).baseCapacity;
     final snrCtrlCap = config.profileFor(LocationCategory.snrSecControlRoom).baseCapacity;
     final jnrCtrlCap = config.profileFor(LocationCategory.jnrSecControlRoom).baseCapacity;
     final secClsCap = config.profileFor(LocationCategory.classroomSec).baseCapacity;
-
-    // 2. Determine macro row budgets (nurRows + priRows + secRows == targetTotal)
-    final pools = <String, ({List<TeacherCode> list, double avgCap})>{
-      if (nurPool.isNotEmpty) 'NUR': (list: nurPool, avgCap: nurCap.toDouble()),
-      if (priPool.isNotEmpty)
-        'PRI': (list: priPool, avgCap: (priCtrlCap + priClsCap) / 2.0),
-      if (secPool.isNotEmpty)
-        'SEC': (list: secPool, avgCap: (snrCtrlCap + jnrCtrlCap + secClsCap * 3) / 5.0),
-    };
-
-    final rowBudget = <String, int>{
-      for (final e in pools.entries)
-        e.key: max(1, (e.value.list.length / e.value.avgCap).round())
-            .clamp(1, e.value.list.length),
-    };
-
-    var sumRows = rowBudget.values.fold<int>(0, (a, b) => a + b);
-
-    // If officer count is smaller than number of non-empty pools, merge lowest pool
-    while (sumRows > targetTotal) {
-      String? shrinkKey;
-      var lowestLoad = double.infinity;
-      for (final e in pools.entries) {
-        final cur = rowBudget[e.key]!;
-        if (cur <= 1) continue;
-        final nextLoad = e.value.list.length / ((cur - 1) * e.value.avgCap);
-        if (nextLoad < lowestLoad) {
-          lowestLoad = nextLoad;
-          shrinkKey = e.key;
-        }
-      }
-      if (shrinkKey == null) {
-        // Fallback when officerCount < number of active macro pools
-        final smallest = pools.entries.reduce(
-          (a, b) => a.value.list.length <= b.value.list.length ? a : b,
-        );
-        rowBudget[smallest.key] = 0;
-        pools.remove(smallest.key);
-        sumRows = rowBudget.values.fold<int>(0, (a, b) => a + b);
-        continue;
-      }
-      rowBudget[shrinkKey] = rowBudget[shrinkKey]! - 1;
-      sumRows--;
-    }
-
-    while (sumRows < targetTotal) {
-      String? growKey;
-      var highestLoad = -1.0;
-      for (final e in pools.entries) {
-        final cur = rowBudget[e.key]!;
-        if (cur >= e.value.list.length) continue;
-        final load = e.value.list.length / (cur * e.value.avgCap);
-        final bias = e.key == 'SEC' ? 0.005 : 0.0;
-        if (load + bias > highestLoad) {
-          highestLoad = load + bias;
-          growKey = e.key;
-        }
-      }
-      if (growKey == null) break;
-      rowBudget[growKey] = rowBudget[growKey]! + 1;
-      sumRows++;
-    }
 
     // Helper: sort teachers strictly by departmentId + chronological natural code
     List<TeacherCode> clusterByDepartment(List<TeacherCode> input) {
@@ -749,7 +698,6 @@ class CircularAllocationScheduler {
         var bestScore = -1e9;
         for (var i = 0; i < k; i++) {
           final deficit = exacts[i] - sizes[i];
-          // Break equal-weight ties evenly from back to front so Classroom rows share remainder without loading JNR SEC!
           final tie = (weights[i] * 0.0005) + (i * 0.00001);
           if (deficit + tie > bestScore) {
             bestScore = deficit + tie;
@@ -775,6 +723,189 @@ class CircularAllocationScheduler {
         diff++;
       }
       return sizes;
+    }
+
+    // 2. Pre-order pools with Control Room hints first
+    final nurOrdered = clusterByDepartment(nurPool);
+    final priCtrlPool = priPool
+        .where((t) => t.locationCategory == LocationCategory.primaryControlRoom)
+        .toList()
+      ..sort((a, b) => compareStaffCodesNaturally(a.code, b.code));
+    final priClsPool = clusterByDepartment(
+      priPool
+          .where((t) => t.locationCategory != LocationCategory.primaryControlRoom)
+          .toList(),
+    );
+
+    final snrHint = clusterByDepartment(
+      secPool
+          .where((t) => t.locationCategory == LocationCategory.snrSecControlRoom)
+          .toList(),
+    );
+    final jnrHint = clusterByDepartment(
+      secPool
+          .where(
+            (t) =>
+                (t.section == TeacherSection.juniorSec ||
+                    t.locationCategory == LocationCategory.jnrSecControlRoom) &&
+                t.locationCategory != LocationCategory.snrSecControlRoom,
+          )
+          .toList(),
+    );
+    final secClsPool = clusterByDepartment(
+      secPool
+          .where(
+            (t) =>
+                t.locationCategory != LocationCategory.snrSecControlRoom &&
+                t.locationCategory != LocationCategory.jnrSecControlRoom &&
+                t.section != TeacherSection.juniorSec,
+          )
+          .toList(),
+    );
+
+    // 3. Determine fair cross-section bridging & macro row budgets:
+    //    - Bridge leftover Nursery rows with Primary classroom teachers so no
+    //      Nursery row is starved (e.g., 9 NUR + 3 PRI = 2 rows of 6).
+    //    - Create a CLASSROOM (PRI/SEC) bridge row whenever Primary has a partial
+    //      remainder (or small Primary count) and Secondary teachers exist.
+    final nurWork = List<TeacherCode>.from(nurOrdered);
+    final priClsWork = List<TeacherCode>.from(priClsPool);
+    final priCtrlWork = List<TeacherCode>.from(priCtrlPool);
+    final secClsWork = List<TeacherCode>.from(secClsPool);
+
+    // Initial Nursery row count
+    final nurRows = nurWork.isEmpty
+        ? 0
+        : max(1, (nurWork.length / nurCap).round()).clamp(1, targetTotal);
+    if (nurRows > 0 && targetTotal >= 3) {
+      final idealNur = nurRows * nurCap;
+      final nurDeficit = idealNur - nurWork.length;
+      if (nurDeficit > 0 && priClsWork.length >= nurDeficit + 2) {
+        // Borrow from the tail of Primary classroom pool to fill Nursery rows cleanly
+        final borrowCount = min(nurDeficit, priClsWork.length - 2);
+        final borrowed = priClsWork.sublist(priClsWork.length - borrowCount);
+        priClsWork.removeRange(priClsWork.length - borrowCount, priClsWork.length);
+        nurWork.addAll(borrowed);
+      }
+    }
+
+    // Remaining Primary pool after Nursery bridge
+    final priRemainingTotal = priCtrlWork.length + priClsWork.length;
+    final secTotal = snrHint.length + jnrHint.length + secClsWork.length;
+
+    // Decide whether a CLASSROOM (PRI/SEC) bridge row should be created
+    final priSecBridge = <TeacherCode>[];
+    var hasPriSecRow = false;
+    if (priRemainingTotal > 0 &&
+        secTotal > 0 &&
+        targetTotal >= (nurRows + 3)) {
+      final priAvg = (priCtrlCap + priClsCap) / 2.0;
+      final estPriRows = priRemainingTotal / priAvg;
+      final fullPriRows = estPriRows.floor();
+      final priLeftover = priRemainingTotal - (fullPriRows * priClsCap);
+
+      // Bridge when Primary is small (< priClsCap) OR leaves 1..(priSecCap - 1) leftover
+      // OR when borrowing 4 Primary + 1 Secondary creates exact balanced 7-code Primary rows!
+      var takePriForBridge = 0;
+      if (priRemainingTotal < priClsCap) {
+        takePriForBridge = min(priRemainingTotal, max(1, priSecCap - 1));
+      } else if (priLeftover > 0 && priLeftover < priSecCap) {
+        takePriForBridge = priLeftover;
+      } else if (priLeftover == priSecCap && priClsWork.length >= priSecCap) {
+        // e.g. 26 PRI = 7 (PRI CONT) + 7 (PRI) + 8 (PRI) + 4 PRI + 1 SEC (PRI/SEC)!
+        takePriForBridge = priSecCap - 1;
+      }
+
+      if (takePriForBridge > 0) {
+        final takeSecForBridge =
+            min(priSecCap - takePriForBridge, secClsWork.length);
+        if (takeSecForBridge > 0) {
+          for (var i = 0; i < takePriForBridge; i++) {
+            if (priClsWork.isNotEmpty) {
+              priSecBridge.add(priClsWork.removeAt(0));
+            } else if (priCtrlWork.isNotEmpty) {
+              priSecBridge.add(priCtrlWork.removeLast());
+            }
+          }
+          for (var i = 0; i < takeSecForBridge; i++) {
+            if (secClsWork.isNotEmpty) {
+              priSecBridge.add(secClsWork.removeLast());
+            }
+          }
+          if (priSecBridge.isNotEmpty) {
+            hasPriSecRow = true;
+          }
+        }
+      }
+    }
+
+    // Macro row budgets for remaining pools: NUR, PRI (pure), PRI/SEC (0 or 1), SEC
+    final purePriList = <TeacherCode>[...priCtrlWork, ...priClsWork];
+    final pureSecList = <TeacherCode>[...snrHint, ...jnrHint, ...secClsWork];
+
+    final fixedBridgeRows = hasPriSecRow ? 1 : 0;
+    final availableForMacro = max(1, targetTotal - fixedBridgeRows);
+
+    final pools = <String, ({List<TeacherCode> list, double avgCap})>{
+      if (nurWork.isNotEmpty) 'NUR': (list: nurWork, avgCap: nurCap.toDouble()),
+      if (purePriList.isNotEmpty)
+        'PRI': (list: purePriList, avgCap: (priCtrlCap + priClsCap) / 2.0),
+      if (pureSecList.isNotEmpty)
+        'SEC': (
+          list: pureSecList,
+          avgCap: (snrCtrlCap + jnrCtrlCap + secClsCap * 4) / 6.0,
+        ),
+    };
+
+    final rowBudget = <String, int>{
+      for (final e in pools.entries)
+        e.key: max(1, (e.value.list.length / e.value.avgCap).round())
+            .clamp(1, e.value.list.length),
+    };
+
+    var sumRows = rowBudget.values.fold<int>(0, (a, b) => a + b);
+
+    while (sumRows > availableForMacro) {
+      String? shrinkKey;
+      var lowestLoad = double.infinity;
+      for (final e in pools.entries) {
+        final cur = rowBudget[e.key]!;
+        if (cur <= 1) continue;
+        final nextLoad = e.value.list.length / ((cur - 1) * e.value.avgCap);
+        if (nextLoad < lowestLoad) {
+          lowestLoad = nextLoad;
+          shrinkKey = e.key;
+        }
+      }
+      if (shrinkKey == null) {
+        final smallest = pools.entries.reduce(
+          (a, b) => a.value.list.length <= b.value.list.length ? a : b,
+        );
+        rowBudget[smallest.key] = 0;
+        pools.remove(smallest.key);
+        sumRows = rowBudget.values.fold<int>(0, (a, b) => a + b);
+        continue;
+      }
+      rowBudget[shrinkKey] = rowBudget[shrinkKey]! - 1;
+      sumRows--;
+    }
+
+    while (sumRows < availableForMacro) {
+      String? growKey;
+      var highestLoad = -1.0;
+      for (final e in pools.entries) {
+        final cur = rowBudget[e.key]!;
+        if (cur >= e.value.list.length) continue;
+        final load = e.value.list.length / (cur * e.value.avgCap);
+        final bias = e.key == 'SEC' ? 0.005 : 0.0;
+        if (load + bias > highestLoad) {
+          highestLoad = load + bias;
+          growKey = e.key;
+        }
+      }
+      if (growKey == null) break;
+      rowBudget[growKey] = rowBudget[growKey]! + 1;
+      sumRows++;
     }
 
     final rawBuckets = <AllocationBucket>[];
@@ -812,49 +943,97 @@ class CircularAllocationScheduler {
       }
     }
 
-    // 3a. NURSERY (Canonical Rank 1: NURSERY CONT.ROOM/PHYSICAL)
-    final nurRows = rowBudget['NUR'] ?? 0;
-    if (nurRows > 0 && nurPool.isNotEmpty) {
+    // 4a. NURSERY (Canonical Rank 1: NURSERY CONT.ROOM/PHYSICAL)
+    final finalNurRows = rowBudget['NUR'] ?? 0;
+    if (finalNurRows > 0 && nurWork.isNotEmpty) {
       addBucketsForCategories(
-        clusterByDepartment(nurPool),
-        List<LocationCategory>.filled(nurRows, LocationCategory.nurseryControlRoom),
+        nurWork,
+        List<LocationCategory>.filled(
+          finalNurRows,
+          LocationCategory.nurseryControlRoom,
+        ),
       );
     }
 
-    // 3b. PRIMARY (Canonical Ranks 2 & 4: PRIMARY CONT.ROOM -> CLASSROOM (PRI))
+    // 4b. PRIMARY CONTROL ROOM (Rank 2) -> CLASSROOM (PRI/SEC) (Rank 3) -> CLASSROOM (PRI) (Rank 4)
     final priRows = rowBudget['PRI'] ?? 0;
-    if (priRows > 0 && priPool.isNotEmpty) {
-      final priCtrlFirst = [
-        ...priPool.where((t) => t.locationCategory == LocationCategory.primaryControlRoom),
-        ...clusterByDepartment(
-          priPool
-              .where((t) => t.locationCategory != LocationCategory.primaryControlRoom)
-              .toList(),
-        ),
-      ];
-      final priCats = <LocationCategory>[];
+    if (priRows > 0 && purePriList.isNotEmpty) {
       if (priRows == 1) {
-        priCats.add(
-          priPool.length >= priCtrlCap - 1
-              ? LocationCategory.primaryControlRoom
-              : LocationCategory.classroomPri,
-        );
+        final singleCat = priCtrlWork.isNotEmpty || purePriList.length >= priCtrlCap - 1
+            ? LocationCategory.primaryControlRoom
+            : LocationCategory.classroomPri;
+        addBucketsForCategories(purePriList, [singleCat]);
+        if (hasPriSecRow) {
+          addBucketsForCategories(priSecBridge, [LocationCategory.classroomPriSec]);
+        }
       } else {
         final ctrlCount = max(1, (priRows / 3).round()).clamp(1, priRows - 1);
+        final clsCount = priRows - ctrlCount;
+        final priCats = <LocationCategory>[
+          ...List<LocationCategory>.filled(ctrlCount, LocationCategory.primaryControlRoom),
+          ...List<LocationCategory>.filled(clsCount, LocationCategory.classroomPri),
+        ];
+        final weights = [
+          for (final cat in priCats) config.profileFor(cat).baseCapacity,
+        ];
+        final sizes = apportionByCapacity(purePriList.length, weights);
+
+        var offset = 0;
+        // Emit PRIMARY CONT.ROOM rows first (Rank 2)
         for (var i = 0; i < ctrlCount; i++) {
-          priCats.add(LocationCategory.primaryControlRoom);
+          final sz = sizes[i];
+          if (sz <= 0) continue;
+          final slice = purePriList.sublist(offset, offset + sz);
+          offset += sz;
+          final profile = config.profileFor(LocationCategory.primaryControlRoom);
+          rawBuckets.add(
+            AllocationBucket(
+              rowIndex: rawBuckets.length,
+              locationCategory: LocationCategory.primaryControlRoom,
+              positionLabel: profile.positionLabel,
+              dutyMode: profile.dutyMode,
+              programCategory: profile.programCategory,
+              departmentId: _dominantDepartmentId(slice, 'PRIMARY'),
+              teachers: slice,
+              weightedEffort: profile.effortFor(slice.length),
+            ),
+          );
         }
-        for (var i = ctrlCount; i < priRows; i++) {
-          priCats.add(LocationCategory.classroomPri);
+
+        // Emit CLASSROOM (PRI/SEC) right after PRIMARY CONT.ROOM (Rank 3)
+        if (hasPriSecRow) {
+          addBucketsForCategories(priSecBridge, [LocationCategory.classroomPriSec]);
+        }
+
+        // Emit CLASSROOM (PRI) rows (Rank 4)
+        for (var i = ctrlCount; i < priCats.length; i++) {
+          final sz = sizes[i];
+          if (sz <= 0) continue;
+          final slice = purePriList.sublist(offset, offset + sz);
+          offset += sz;
+          final profile = config.profileFor(LocationCategory.classroomPri);
+          rawBuckets.add(
+            AllocationBucket(
+              rowIndex: rawBuckets.length,
+              locationCategory: LocationCategory.classroomPri,
+              positionLabel: profile.positionLabel,
+              dutyMode: profile.dutyMode,
+              programCategory: profile.programCategory,
+              departmentId: _dominantDepartmentId(slice, 'PRIMARY'),
+              teachers: slice,
+              weightedEffort: profile.effortFor(slice.length),
+            ),
+          );
         }
       }
-      addBucketsForCategories(priCtrlFirst, priCats);
+    } else if (hasPriSecRow) {
+      addBucketsForCategories(priSecBridge, [LocationCategory.classroomPriSec]);
     }
 
-    // 3c. SECONDARY (Canonical Ranks 5, 6, 7:
-    //     SNR SEC. CONT.ROOM (MANDATORY) -> JNR SEC CONT.ROOM (MANDATORY) -> CLASSROOM (SEC))
+    // 4c. SECONDARY (Canonical Ranks 5, 6, 7:
+    //     SNR SEC. CONT.ROOM -> JNR SEC CONT.ROOM -> CLASSROOM (SEC))
     final secRows = rowBudget['SEC'] ?? 0;
-    if (secRows > 0 && secPool.isNotEmpty) {
+    if (secRows > 0 && pureSecList.isNotEmpty) {
       final secCats = <LocationCategory>[];
       if (secRows == 1) {
         secCats.add(LocationCategory.snrSecControlRoom);
@@ -863,7 +1042,7 @@ class CircularAllocationScheduler {
         secCats.add(LocationCategory.classroomSec);
       } else {
         final snrCtrlRows = secRows >= 10 ? 2 : 1;
-        final jnrCtrlRows = secRows >= 14 ? 2 : 1;
+        final jnrCtrlRows = secRows >= 15 ? 2 : 1;
         final clsSecRows = max(1, secRows - snrCtrlRows - jnrCtrlRows);
         for (var i = 0; i < snrCtrlRows; i++) {
           secCats.add(LocationCategory.snrSecControlRoom);
@@ -876,36 +1055,10 @@ class CircularAllocationScheduler {
         }
       }
 
-      // Partition Secondary pool honoring Senior/Junior levels while preserving
-      // department clustering & natural numeric sorting inside each block
-      final snrHint = clusterByDepartment(
-        secPool
-            .where((t) => t.locationCategory == LocationCategory.snrSecControlRoom)
-            .toList(),
-      );
-      final jnrPool = clusterByDepartment(
-        secPool
-            .where(
-              (t) =>
-                  t.section == TeacherSection.juniorSec &&
-                  t.locationCategory != LocationCategory.snrSecControlRoom,
-            )
-            .toList(),
-      );
-      final snrRemaining = clusterByDepartment(
-        secPool
-            .where(
-              (t) =>
-                  t.section != TeacherSection.juniorSec &&
-                  t.locationCategory != LocationCategory.snrSecControlRoom,
-            )
-            .toList(),
-      );
-
       final weights = [
         for (final cat in secCats) config.profileFor(cat).baseCapacity,
       ];
-      final sizes = apportionByCapacity(secPool.length, weights);
+      final sizes = apportionByCapacity(pureSecList.length, weights);
 
       final snrCtrlTarget = [
         for (var i = 0; i < secCats.length; i++)
@@ -917,8 +1070,8 @@ class CircularAllocationScheduler {
           if (secCats[i] == LocationCategory.jnrSecControlRoom) sizes[i],
       ].fold<int>(0, (a, b) => a + b);
 
-      final snrQueue = <TeacherCode>[...snrHint, ...snrRemaining];
-      final jnrQueue = <TeacherCode>[...jnrPool];
+      final snrQueue = <TeacherCode>[...snrHint, ...secClsWork];
+      final jnrQueue = <TeacherCode>[...jnrHint];
 
       final snrCtrlAssigned = <TeacherCode>[];
       while (snrCtrlAssigned.length < snrCtrlTarget && snrQueue.isNotEmpty) {
@@ -1202,6 +1355,7 @@ class CircularAllocationScheduler {
     required List<TeacherCode> saturdayTeachers,
     required List<TeacherCode> weekdayTeachers,
     int totalGroupRows = 6,
+    bool strictSaturdaySelection = false,
   }) {
     final secCodes = <String>[];
     final priCodes = <String>[];
@@ -1224,6 +1378,9 @@ class CircularAllocationScheduler {
     }
 
     if (secCodes.isEmpty && priCodes.isEmpty) {
+      if (strictSaturdaySelection) {
+        return const [];
+      }
       for (final t in weekdayTeachers) {
         final c = t.code.trim().toUpperCase();
         if (c.isEmpty) continue;

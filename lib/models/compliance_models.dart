@@ -313,6 +313,19 @@ class ComplianceReport {
   static bool isValidUuid(String? value) =>
       value != null && _uuidPattern.hasMatch(value.trim());
 
+  /// Normalizes term labels (e.g. "FIRST TERM 2026/2027" -> "First Term")
+  /// so Appraisal submissions match Compliance Web & Android term filters.
+  static String normalizeTermLabel(String rawTerm) {
+    final lower = rawTerm.trim().toLowerCase();
+    if (lower.contains('second') || lower.startsWith('2nd')) {
+      return 'Second Term';
+    }
+    if (lower.contains('third') || lower.startsWith('3rd')) {
+      return 'Third Term';
+    }
+    return 'First Term';
+  }
+
   /// Exact snake_case payload matching `public.compliance_reports` in Postgres.
   Map<String, dynamic> toDbInsertJson() {
     final dateStr = incidentDate.toIso8601String().split('T').first;
@@ -322,6 +335,8 @@ class ComplianceReport {
     final safeWeek = weekNumber.clamp(1, 12);
     const validDivisions = {'Academic', 'CDS', 'Operation', 'Operations', 'Discipline'};
     final safeDivision = validDivisions.contains(division) ? division : 'Academic';
+    final canonicalTerm = normalizeTermLabel(term);
+    final safeSeverity = severity.trim().isNotEmpty ? severity.trim().toUpperCase() : 'MEDIUM';
     return {
       if (isValidUuid(id)) 'id': id.trim(),
       'report_number': reportNumber,
@@ -329,9 +344,10 @@ class ComplianceReport {
       'reporter_role': reporterRole,
       'incident_date': dateStr,
       'week_number': safeWeek,
-      'term': term,
-      if (exception.isNotEmpty) 'exception': exception,
-      if (effect.isNotEmpty) 'effect': effect,
+      'term': canonicalTerm,
+      'exception': exception,
+      'effect': effect,
+      'severity': safeSeverity,
       'category': category,
       'division': safeDivision,
       'target_type': targetType,

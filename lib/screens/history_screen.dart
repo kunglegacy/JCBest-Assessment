@@ -146,9 +146,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
           if (!sameDate && !sameDayName) return false;
         } else if (item.report != null) {
           final rep = item.report!;
-          final repDateRaw = rep.createdAt;
-          if (repDateRaw == null) return false;
-          final repDate = DateGuardrail.dateOnly(repDateRaw);
+          final repDate = DateGuardrail.dateOnly(rep.createdAt ?? rep.incidentDate);
           final targetDate = DateGuardrail.dateOnly(selectedDayOption.date);
           if (repDate != targetDate &&
               repDate.weekday != targetDate.weekday) {
@@ -483,8 +481,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
       return DateGuardrail.dateOnly(entry.sub!.date);
     }
     final rep = entry.report;
-    if (rep?.createdAt != null) {
-      return DateGuardrail.dateOnly(rep!.createdAt!);
+    if (rep != null) {
+      return DateGuardrail.dateOnly(rep.createdAt ?? rep.incidentDate);
     }
     return DateGuardrail.scheduledDateFor(
       termStartDate: store.config.termStartDate,

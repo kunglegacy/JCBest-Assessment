@@ -919,10 +919,34 @@ void main() {
         nightEndWeek: 9,
       );
 
+      final testStaff = [
+        ...staffRegistry,
+        for (var i = 1; i <= 5; i++)
+          StaffMember(
+            id: 'pri-$i',
+            staffCode: 'PRI-${i.toString().padLeft(2, '0')}',
+            name: 'PRIMARY TEACHER $i',
+            department: 'Academic',
+            schoolSection: 'SENIOR_PRIMARY',
+            active: true,
+            isSaturdayTeacher: true,
+          ),
+        for (var i = 1; i <= 12; i++)
+          StaffMember(
+            id: 'sec-$i',
+            staffCode: 'SEC-${i.toString().padLeft(2, '0')}',
+            name: 'SECONDARY TEACHER $i',
+            department: 'Academic',
+            schoolSection: 'SENIOR_SECONDARY',
+            active: true,
+            isSaturdayTeacher: true,
+          ),
+      ];
+
       final result = AllocationEngine.generateTermPlan(
         profiles: officers,
         teachers: teachers,
-        staffRegistry: staffRegistry,
+        staffRegistry: testStaff,
         appConfig: exportCfg,
       );
 

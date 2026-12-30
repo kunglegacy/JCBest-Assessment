@@ -3,6 +3,7 @@ import '../models/phase2_models.dart';
 import '../state/appraisal_store.dart';
 import '../theme/glass_theme.dart';
 import '../widgets/glass_widgets.dart';
+import '../widgets/user_avatar.dart';
 
 /// Admin User & Directorate Management screen backed by the `admin-manage-user`
 /// Supabase Edge Function (Add User, Suspend/Reactivate, Delete).
@@ -124,6 +125,12 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                 children: [
                   Row(
                     children: [
+                      UserAvatar(
+                        user: user,
+                        imageUrl: store.resolvedAvatarUrlFor(user),
+                        size: 40,
+                      ),
+                      const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -176,6 +183,16 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                         color: GlassPalette.violet,
                         fontSize: 11,
                       ),
+                      GlassPill(
+                        label: store.hasSecretKeyConfigured(user)
+                            ? 'Secret Key Set'
+                            : 'No Secret Key',
+                        icon: Icons.key_rounded,
+                        color: store.hasSecretKeyConfigured(user)
+                            ? GlassPalette.emerald
+                            : GlassPalette.amber,
+                        fontSize: 11,
+                      ),
                     ],
                   ),
                   if (!isProtected) ...[
@@ -183,9 +200,19 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                       height: 20,
                       color: GlassPalette.dividerColor(context),
                     ),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
+                    Wrap(
+                      alignment: WrapAlignment.end,
+                      spacing: 8,
+                      runSpacing: 8,
                       children: [
+                        GlassPill(
+                          label: 'Reset Secret',
+                          icon: Icons.lock_reset_rounded,
+                          color: GlassPalette.cyan,
+                          onTap: _busy
+                              ? null
+                              : () => _confirmResetSecret(context, user),
+                        ),
                         GlassPill(
                           label: user.isActive ? 'Suspend' : 'Reactivate',
                           icon: user.isActive
@@ -199,7 +226,6 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                               ? null
                               : () => _toggleStatus(context, user),
                         ),
-                        const SizedBox(width: 8),
                         GlassPill(
                           label: 'Delete',
                           icon: Icons.delete_outline_rounded,
@@ -217,6 +243,41 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
           }),
       ],
     );
+  }
+
+  Future<void> _confirmResetSecret(
+    BuildContext context,
+    UserProfile user,
+  ) async {
+    final ok = await showGlassConfirmDialog(
+      context,
+      title: 'Reset Secret Key?',
+      message:
+          'Clear ${user.fullName}\'s secret question and answer across Appraisal & Compliance? They will be asked to set a new one.',
+      confirmLabel: 'Reset Secret',
+      confirmColor: GlassPalette.cyan,
+      icon: Icons.lock_reset_rounded,
+    );
+    if (!ok || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      await widget.store.resetUserSecretQuestion(user);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Secret key reset for ${user.fullName}.'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _toggleStatus(BuildContext context, UserProfile user) async {

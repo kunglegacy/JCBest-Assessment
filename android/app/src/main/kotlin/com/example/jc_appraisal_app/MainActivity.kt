@@ -61,24 +61,49 @@ class MainActivity : FlutterActivity() {
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, exportChannel)
             .setMethodCallHandler { call, result ->
-                if (call.method == "saveAndShare") {
-                    val filePath = call.argument<String>("filePath")
-                    val filename = call.argument<String>("filename") ?: "export.xlsx"
-                    val mimeType = call.argument<String>("mimeType")
-                        ?: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                    if (filePath.isNullOrBlank()) {
-                        result.error("INVALID_ARGS", "Missing filePath", null)
-                        return@setMethodCallHandler
+                when (call.method) {
+                    "saveAndShare", "saveOnly" -> {
+                        val filePath = call.argument<String>("filePath")
+                        val filename = call.argument<String>("filename") ?: "export.xlsx"
+                        val mimeType = call.argument<String>("mimeType")
+                            ?: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                        if (filePath.isNullOrBlank()) {
+                            result.error("INVALID_ARGS", "Missing filePath", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val savedLocation = saveToDownloads(File(filePath), filename, mimeType)
+                            if (call.method == "saveAndShare") {
+                                launchShareSheet(File(filePath), filename, mimeType)
+                            }
+                            result.success(savedLocation)
+                        } catch (e: Exception) {
+                            result.error("EXPORT_ERROR", e.message, null)
+                        }
                     }
-                    try {
-                        val savedLocation = saveToDownloads(File(filePath), filename, mimeType)
-                        launchShareSheet(File(filePath), filename, mimeType)
-                        result.success(savedLocation)
-                    } catch (e: Exception) {
-                        result.error("EXPORT_ERROR", e.message, null)
+                    "shareText" -> {
+                        val text = call.argument<String>("text") ?: ""
+                        val subject = call.argument<String>("subject") ?: "JC-BEST Allocation Update"
+                        if (text.isBlank()) {
+                            result.error("INVALID_ARGS", "Missing text", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, subject)
+                                putExtra(Intent.EXTRA_TEXT, text)
+                            }
+                            val chooser = Intent.createChooser(shareIntent, "Share via WhatsApp or other app").apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(chooser)
+                            result.success("shared")
+                        } catch (e: Exception) {
+                            result.error("SHARE_ERROR", e.message, null)
+                        }
                     }
-                } else {
-                    result.notImplemented()
+                    else -> result.notImplemented()
                 }
             }
 

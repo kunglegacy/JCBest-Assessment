@@ -90,6 +90,12 @@ class AllocationEngine {
         if (tc.code.isNotEmpty && seenWeekday.add(tc.code)) {
           weekdayCodes.add(tc);
         }
+        // A regular weekday teacher marked for Saturday class is ALSO added to Saturday pool.
+        if ((staff?.isSaturdayTeacher ?? false) &&
+            tc.code.isNotEmpty &&
+            seenSaturday.add(tc.code)) {
+          saturdayCodes.add(tc);
+        }
       } else if (t.category == AssessmentCategory.saturdaySchool) {
         if (tc.code.isNotEmpty && seenSaturday.add(tc.code)) {
           saturdayCodes.add(tc);
@@ -122,6 +128,40 @@ class AllocationEngine {
       );
     }
 
+    // Also include any active assessable staff in `staffRegistry` flagged
+    // `isSaturdayTeacher == true` that wasn't already added via `teachers`
+    for (final s in staffRegistry) {
+      if (!s.active || !s.isSaturdayTeacher) continue;
+      final c = s.staffCode.trim().toUpperCase();
+      if (c.isEmpty || !seenSaturday.add(c)) continue;
+      final sec = s.schoolLevelEnum == TeacherSchoolLevel.nurseryKg
+          ? TeacherSection.nursery
+          : (s.schoolLevelEnum == TeacherSchoolLevel.juniorPrimary ||
+                  s.schoolLevelEnum == TeacherSchoolLevel.seniorPrimary)
+              ? TeacherSection.primary
+              : (s.schoolLevelEnum == TeacherSchoolLevel.juniorSecondary
+                  ? TeacherSection.juniorSec
+                  : TeacherSection.seniorSec);
+      saturdayCodes.add(
+        TeacherCode(
+          code: c,
+          teacherName: s.name.trim().toUpperCase(),
+          section: sec,
+          departmentId: s.effectiveDepartment(),
+          locationCategory: sec == TeacherSection.primary
+              ? LocationCategory.classroomPri
+              : LocationCategory.classroomSec,
+          isSaturdayTeacher: true,
+          programCategory: AssessmentCategory.saturdaySchool,
+          schoolLevel: s.schoolLevelEnum,
+        ),
+      );
+    }
+
+    // Strict Saturday filtering whenever `staffRegistry` is provided (live DB mode)
+    // or explicit Saturday teachers exist. Keeps legacy tests without `staffRegistry` working.
+    final strictSaturday = staffRegistry.isNotEmpty || saturdayCodes.isNotEmpty;
+
     return CircularAllocationScheduler.generateSchedule(
       officers: officers,
       weekdayTeachers: weekdayCodes,
@@ -131,6 +171,7 @@ class AllocationEngine {
       engineConfig: effectiveConfig,
       frozenOrPinnedSlots: frozenOrPinnedSlots,
       freezeBeforeWeek: freezeBeforeWeek,
+      strictSaturdaySelection: strictSaturday,
     );
   }
 

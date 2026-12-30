@@ -13,7 +13,11 @@ String _mimeTypeForFilename(String filename) {
   return 'application/octet-stream';
 }
 
-Future<String> saveOrDownloadFile(Uint8List bytes, String filename) async {
+Future<String> saveOrDownloadFile(
+  Uint8List bytes,
+  String filename, {
+  bool share = true,
+}) async {
   final mimeType = _mimeTypeForFilename(filename);
   final jsBytes = bytes.toJS;
   final blob = web.Blob(
@@ -36,7 +40,11 @@ Future<String> saveOrDownloadFile(Uint8List bytes, String filename) async {
     } catch (_) {}
   });
 
-  // 2. Also trigger native OS Share Sheet when supported (Installed PWA / Mobile Safari / Android Chrome).
+  if (!share) {
+    return 'Downloaded: $filename';
+  }
+
+  // 2. Trigger native OS Share Sheet when requested and supported (mobile Chrome/Safari/PWA).
   var shared = false;
   try {
     final navObj = globalContext['navigator'] as JSObject?;
@@ -73,11 +81,58 @@ Future<String> saveOrDownloadFile(Uint8List bytes, String filename) async {
     // User dismissed share sheet or browser blocked Web Share; file is already downloaded.
   }
 
-  return shared ? 'Saved & Shared: $filename' : 'Downloaded: $filename';
+  return shared
+      ? 'Saved & Shared: $filename'
+      : 'Downloaded $filename — attach it in WhatsApp to share.';
 }
 
 Future<String> writeOfflineBackupFile(Uint8List bytes, String filename) async {
   // On Web, offline Excel backups are persisted in SharedPreferences (base64)
   // and can be downloaded on demand via saveOrDownloadFile without auto-popping tabs.
   return 'Web offline cache: $filename (${bytes.length} bytes)';
+}
+
+Future<String> shareTextToWhatsApp(
+  String text, {
+  String subject = 'JC-BEST Allocation Update',
+}) async {
+  // 1. Prefer built-in Web Share API (mobile browsers & installed PWAs)
+  try {
+    final navObj = globalContext['navigator'] as JSObject?;
+    final hasShare = navObj != null &&
+        navObj['share'] != null &&
+        !navObj['share'].isUndefinedOrNull;
+    if (hasShare) {
+      final shareData = JSObject();
+      shareData['title'] = subject.toJS;
+      shareData['text'] = text.toJS;
+
+      var canShare = true;
+      final hasCanShare =
+          navObj['canShare'] != null && !navObj['canShare'].isUndefinedOrNull;
+      if (hasCanShare) {
+        final check = navObj.callMethod<JSBoolean>('canShare'.toJS, shareData);
+        canShare = check.toDart;
+      }
+
+      if (canShare) {
+        await navObj
+            .callMethod<JSPromise<JSAny?>>('share'.toJS, shareData)
+            .toDart;
+        return 'shared';
+      }
+    }
+  } catch (_) {
+    // Fall through to WhatsApp link if Web Share dismissed or unavailable
+  }
+
+  // 2. Fallback: open WhatsApp Web/App compose URL directly
+  try {
+    final encoded = Uri.encodeComponent(text);
+    final url = 'https://wa.me/?text=$encoded';
+    web.window.open(url, '_blank');
+    return 'whatsapp_opened';
+  } catch (_) {
+    return 'clipboard';
+  }
 }

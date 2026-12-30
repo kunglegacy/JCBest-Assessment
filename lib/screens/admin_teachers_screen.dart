@@ -390,6 +390,7 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                           [
                             staff.effectiveDepartment(),
                             staff.schoolLevelEnum.label,
+                            if (staff.isSaturdayTeacher) 'Saturday Class',
                             if (staff.hasNightDuty)
                               'Night ${staff.nightCode}${staff.nightClassDay.isNotEmpty ? ' (${staff.nightClassDay})' : ''}',
                             if (staff.leadershipRole !=
@@ -1255,6 +1256,7 @@ Future<StaffMember?> _openStaffEditorDialog(
 
   var selectedLeadership =
       existing?.leadershipRole ?? TeacherLeadershipRole.none;
+  var isSaturdayTeacher = existing?.isSaturdayTeacher ?? false;
   var active = existing?.active ?? true;
   var saving = false;
 
@@ -1498,6 +1500,27 @@ Future<StaffMember?> _openStaffEditorDialog(
                   SwitchListTile.adaptive(
                     contentPadding: EdgeInsets.zero,
                     title: Text(
+                      'Is teacher for Saturday class',
+                      style: TextStyle(
+                        color: GlassPalette.inkPrimary(ctx),
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    subtitle: Text(
+                      'Include this teacher in Saturday assessment allocations',
+                      style: TextStyle(
+                        color: GlassPalette.inkMuted(ctx),
+                        fontSize: 11.5,
+                      ),
+                    ),
+                    value: isSaturdayTeacher,
+                    onChanged: (v) =>
+                        setDlgState(() => isSaturdayTeacher = v),
+                  ),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
                       'Active',
                       style: TextStyle(
                         color: GlassPalette.inkPrimary(ctx),
@@ -1666,6 +1689,7 @@ Future<StaffMember?> _openStaffEditorDialog(
                           staffCode: newCode,
                           nightCode: nightCodeCtrl.text.trim().toUpperCase(),
                           nightClassDay: selectedNightDay,
+                          isSaturdayTeacher: isSaturdayTeacher,
                           department: selectedDivision,
                           staffGroup: selectedDept,
                           schoolSection: nextSection,

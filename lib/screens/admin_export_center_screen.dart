@@ -3,6 +3,7 @@ import '../models/assessment_models.dart';
 import '../models/phase2_models.dart';
 import '../state/appraisal_store.dart';
 import '../theme/glass_theme.dart';
+import '../widgets/excel_share_dialog.dart';
 import '../widgets/glass_widgets.dart';
 
 /// Admin Excel Exports hub: download the Teachers' Appraisal master and every
@@ -159,7 +160,9 @@ class _AdminExportCenterScreenState extends State<AdminExportCenterScreen> {
                 onDownload: () => _runExport(
                   _keyMaster,
                   "Teachers' Appraisal",
-                  store.exportMasterAppraisalWorkbook,
+                  'JCBest_Teachers_Appraisal.xlsx',
+                  ({required bool share}) =>
+                      store.exportMasterAppraisalWorkbook(share: share),
                 ),
               ),
             ),
@@ -320,7 +323,9 @@ class _AdminExportCenterScreenState extends State<AdminExportCenterScreen> {
           onDownload: () => _runExport(
             s.key,
             s.title,
-            () => store.exportCategoryWorkbook(s.category),
+            s.filename,
+            ({required bool share}) =>
+                store.exportCategoryWorkbook(s.category, share: share),
           ),
         ),
       );
@@ -486,9 +491,11 @@ class _AdminExportCenterScreenState extends State<AdminExportCenterScreen> {
             onDownload: () => _runExport(
               _keyDaily,
               'Daily Assessment Sheet',
-              () => store.exportDailyAssessmentWorkbook(
+              'JCBest_Daily_Assessment.xlsx',
+              ({required bool share}) => store.exportDailyAssessmentWorkbook(
                 officerName: _dailyOfficerName,
                 weekNumber: _dailyWeek,
+                share: share,
               ),
             ),
           ),
@@ -510,13 +517,22 @@ class _AdminExportCenterScreenState extends State<AdminExportCenterScreen> {
   Future<void> _runExport(
     String key,
     String label,
-    Future<String> Function() action,
+    String filename,
+    Future<String> Function({required bool share}) action,
   ) async {
     if (_busy) return;
+    final choice = await showExcelShareDialog(
+      context,
+      title: label,
+      subtitle: filename,
+    );
+    if (choice == null || !mounted) return;
+    final shouldShare = choice == ExcelExportAction.shareWhatsApp;
+
     setState(() => _busyKey = key);
     try {
-      final msg = await action();
-      _showSnack(msg.trim().isEmpty ? '$label downloaded.' : msg);
+      final msg = await action(share: shouldShare);
+      _showSnack(msg.trim().isEmpty ? '$label ready.' : msg);
     } catch (e) {
       _showSnack(
         '$label export failed: ${e.toString().replaceFirst('Exception: ', '')}',
@@ -534,9 +550,12 @@ class _AdminExportCenterScreenState extends State<AdminExportCenterScreen> {
     if (_busy) return;
     setState(() => _busyKey = _keyAll);
     final jobs = <(String, Future<String> Function())>[
-      ("Teachers' Appraisal", store.exportMasterAppraisalWorkbook),
+      (
+        "Teachers' Appraisal",
+        () => store.exportMasterAppraisalWorkbook(share: false),
+      ),
       for (final s in stages)
-        (s.title, () => store.exportCategoryWorkbook(s.category)),
+        (s.title, () => store.exportCategoryWorkbook(s.category, share: false)),
     ];
     final failed = <String>[];
     for (final (label, job) in jobs) {
@@ -752,9 +771,9 @@ class _DownloadRow extends StatelessWidget {
                   height: 15,
                   child: CircularProgressIndicator(strokeWidth: 2, color: fg),
                 )
-              : const Icon(Icons.download_rounded, size: 17),
+              : const Icon(Icons.share_rounded, size: 17),
           label: Text(
-            busy ? 'Preparing...' : 'Download .xlsx',
+            busy ? 'Preparing...' : 'Export / Share',
             style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
           ),
         ),

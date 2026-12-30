@@ -146,6 +146,8 @@ Deno.serve(async (req: Request) => {
       dataBase64?: string;
       reportId?: string;
       objectKey?: string;
+      objectKeys?: string[];
+      includeDataUrls?: boolean;
     };
 
     // Authorize Backblaze B2 Native API
@@ -174,10 +176,24 @@ Deno.serve(async (req: Request) => {
     const bucketId = creds.bucketId || authData.allowed?.bucketId || '';
     const bucketName =
       creds.bucketName || authData.allowed?.bucketName || 'JC-Best-Compliance';
-    const downloadBase = creds.endpoint || authData.downloadUrl.replace(/\/+$/, '');
+    const authDownloadBase = authData.downloadUrl.replace(/\/+$/, '');
+    const isNativeB2DownloadEndpoint = /^https?:\/\/f\d+\.backblazeb2\.com$/i.test(
+      creds.endpoint,
+    );
+    const downloadBase = isNativeB2DownloadEndpoint
+      ? creds.endpoint
+      : authDownloadBase || creds.endpoint;
 
-    // Optional download authorization for `allPrivate` B2 buckets
-    if (body.action === 'authorize_download' && body.objectKey) {
+    const bytesToBase64 = (bytes: Uint8Array): string => {
+      let binary = '';
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+      }
+      return btoa(binary);
+    };
+
+    const authorizePrefixToken = async (fileNamePrefix: string): Promise<string> => {
       const dlAuthRes = await fetch(
         `${authData.apiUrl}/b2api/v2/b2_get_download_authorization`,
         {
@@ -188,25 +204,234 @@ Deno.serve(async (req: Request) => {
           },
           body: JSON.stringify({
             bucketId,
-            fileNamePrefix: body.objectKey,
+            fileNamePrefix,
             validDurationInSeconds: 3600,
           }),
         },
       );
       if (!dlAuthRes.ok) {
         const errTxt = await dlAuthRes.text();
-        return jsonResponse(
-          { error: `Download authorization failed: ${errTxt}` },
-          502,
-        );
+        throw new Error(`Download authorization failed: ${errTxt}`);
       }
       const dlData = (await dlAuthRes.json()) as { authorizationToken: string };
-      const encodedKey = body.objectKey
+      return dlData.authorizationToken;
+    };
+
+    const buildSignedUrl = (key: string, token: string): string => {
+      const encodedKey = key
         .split('/')
         .map((seg) => encodeURIComponent(seg))
         .join('/');
-      const signedUrl = `${downloadBase}/file/${bucketName}/${encodedKey}?Authorization=${encodeURIComponent(dlData.authorizationToken)}`;
-      return jsonResponse({ signedUrl, expiresInSeconds: 3600 });
+      return `${downloadBase}/file/${bucketName}/${encodedKey}?Authorization=${encodeURIComponent(token)}`;
+    };
+
+    // Batch download authorization (uses a single B2 token for all `avatars/` keys)
+    if (body.action === 'authorize_downloads' && Array.isArray(body.objectKeys)) {
+      const cleanKeys = Array.from(
+        new Set(
+          body.objectKeys
+            .map((k) => String(k ?? '').trim().replace(/^\/+/, ''))
+            .filter(Boolean),
+        ),
+      );
+      const urls: Record<string, string> = {};
+      const dataUrls: Record<string, string> = {};
+      if (cleanKeys.length > 0) {
+        const avatarKeys = cleanKeys.filter((k) => k.startsWith('avatars/'));
+        const otherKeys = cleanKeys.filter((k) => !k.startsWith('avatars/'));
+
+        if (avatarKeys.length > 0) {
+          const avatarToken = await authorizePrefixToken('avatars/');
+          for (const key of avatarKeys) {
+            urls[key] = buildSignedUrl(key, avatarToken);
+          }
+
+          if (body.includeDataUrls === true) {
+            const maxAvatarBytes = 200 * 1024;
+            await Promise.all(
+              avatarKeys.slice(0, 40).map(async (key) => {
+                try {
+                  const res = await fetch(urls[key]);
+                  if (!res.ok) return;
+                  const lenHeader = Number(res.headers.get('content-length') ?? '0');
+                  if (lenHeader > maxAvatarBytes) return;
+                  const buf = new Uint8Array(await res.arrayBuffer());
+                  if (buf.byteLength === 0 || buf.byteLength > maxAvatarBytes) return;
+                  const mime = (res.headers.get('content-type') ?? 'image/jpeg')
+                    .split(';')[0]
+                    .trim();
+                  const safeMime = mime.startsWith('image/') ? mime : 'image/jpeg';
+                  dataUrls[key] = `data:${safeMime};base64,${bytesToBase64(buf)}`;
+                } catch (_) {}
+              }),
+            );
+          }
+        }
+        for (const key of otherKeys) {
+          try {
+            const tok = await authorizePrefixToken(key);
+            urls[key] = buildSignedUrl(key, tok);
+          } catch (_) {}
+        }
+      }
+      return jsonResponse({
+        urls,
+        ...(body.includeDataUrls === true ? { dataUrls } : {}),
+        expiresInSeconds: 3600,
+      });
+    }
+
+    // Optional download authorization for `allPrivate` B2 buckets
+    if (body.action === 'authorize_download' && body.objectKey) {
+      const cleanKey = body.objectKey.trim().replace(/^\/+/, '');
+      const tok = await authorizePrefixToken(cleanKey);
+      return jsonResponse({
+        signedUrl: buildSignedUrl(cleanKey, tok),
+        expiresInSeconds: 3600,
+      });
+    }
+
+    // Upload & sync user profile avatar into shared B2 bucket + public.user_roles + auth user_metadata
+    if (body.action === 'upload_avatar') {
+      const contentType = body.contentType ?? 'image/jpeg';
+      const dataBase64 = body.dataBase64 ?? '';
+      if (!dataBase64) {
+        return jsonResponse({ error: 'Missing dataBase64 payload.' }, 400);
+      }
+
+      const fileBytes = decodeBase64Bytes(dataBase64);
+      const sha1Hex = toHex(await crypto.subtle.digest('SHA-1', fileBytes));
+      if (!bucketId) {
+        return jsonResponse(
+          { error: 'Could not determine Backblaze B2 bucketId.' },
+          500,
+        );
+      }
+
+      const upUrlRes = await fetch(
+        `${authData.apiUrl}/b2api/v2/b2_get_upload_url`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: authData.authorizationToken,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ bucketId }),
+        },
+      );
+      if (!upUrlRes.ok) {
+        const errTxt = await upUrlRes.text();
+        return jsonResponse(
+          { error: `Failed to obtain B2 upload URL: ${errTxt}` },
+          502,
+        );
+      }
+      const upData = (await upUrlRes.json()) as {
+        uploadUrl: string;
+        authorizationToken: string;
+      };
+
+      const safeName = `avatar_${Date.now()}.jpg`;
+      const objectKey = `avatars/${callerId}/${safeName}`;
+      const encodedPath = objectKey
+        .split('/')
+        .map((seg) => encodeURIComponent(seg))
+        .join('/');
+
+      const uploadRes = await fetch(upData.uploadUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: upData.authorizationToken,
+          'X-Bz-File-Name': encodedPath,
+          'Content-Type': contentType,
+          'Content-Length': String(fileBytes.byteLength),
+          'X-Bz-Content-Sha1': sha1Hex,
+        },
+        body: fileBytes,
+      });
+
+      if (!uploadRes.ok) {
+        const errTxt = await uploadRes.text();
+        return jsonResponse(
+          { error: `Backblaze B2 avatar upload rejected: ${errTxt}` },
+          502,
+        );
+      }
+
+      const b2FileMeta = (await uploadRes.json()) as { fileId?: string };
+      const publicUrl = `${downloadBase}/file/${bucketName}/${encodedPath}`;
+      const nowIso = new Date().toISOString();
+
+      try {
+        await adminClient.from('storage_objects').insert({
+          provider: 'backblaze',
+          bucket_name: bucketName,
+          bucket_id: bucketId,
+          object_key: objectKey,
+          b2_file_id: b2FileMeta.fileId ?? '',
+          file_name: safeName,
+          content_type: contentType,
+          size_bytes: fileBytes.byteLength,
+          sha1_hash: sha1Hex,
+          category: 'avatar',
+          uploaded_by: callerId,
+          public_url: publicUrl,
+          is_deleted: false,
+        });
+      } catch (_) {}
+
+      // Persist to public.user_roles so Compliance Web & Android show it immediately
+      const { data: existingRole } = await adminClient
+        .from('user_roles')
+        .select('user_id')
+        .eq('user_id', callerId)
+        .maybeSingle();
+
+      if (existingRole) {
+        await adminClient
+          .from('user_roles')
+          .update({
+            avatar_url: objectKey,
+            avatar_updated_at: nowIso,
+            updated_at: nowIso,
+          })
+          .eq('user_id', callerId);
+      } else {
+        const existingMeta = (userData.user.user_metadata ?? {}) as Record<string, unknown>;
+        const displayName = String(
+          existingMeta.display_name ??
+            existingMeta.full_name ??
+            (userData.user.email ?? 'User').split('@')[0],
+        );
+        await adminClient.from('user_roles').insert({
+          user_id: callerId,
+          email: (userData.user.email ?? '').toLowerCase(),
+          display_name: displayName,
+          role: 'standard',
+          avatar_url: objectKey,
+          avatar_updated_at: nowIso,
+          updated_at: nowIso,
+        });
+      }
+
+      // Mirror avatar_url into auth.users.user_metadata preserving existing fields
+      const existingMeta = (userData.user.user_metadata ?? {}) as Record<string, unknown>;
+      await adminClient.auth.admin.updateUserById(callerId, {
+        user_metadata: {
+          ...existingMeta,
+          avatar_url: objectKey,
+        },
+      });
+
+      const avatarToken = await authorizePrefixToken('avatars/');
+      const signedUrl = buildSignedUrl(objectKey, avatarToken);
+
+      return jsonResponse({
+        objectKey,
+        url: publicUrl,
+        signedUrl,
+        avatarUpdatedAt: nowIso,
+      });
     }
 
     const rawFileName = (body.fileName ?? `evidence_${Date.now()}.bin`)
@@ -282,7 +507,7 @@ Deno.serve(async (req: Request) => {
 
     // Register object in Compliance Management `public.storage_objects`
     try {
-      await adminClient.from('storage_objects').insert({
+      const { error: objErr } = await adminClient.from('storage_objects').insert({
         provider: 'backblaze',
         bucket_name: bucketName,
         bucket_id: bucketId,
@@ -298,10 +523,37 @@ Deno.serve(async (req: Request) => {
         public_url: publicUrl,
         is_deleted: false,
       });
+      if (objErr && body.reportId) {
+        // Retry without report_id when evidence is uploaded prior to inserting compliance_reports row
+        await adminClient.from('storage_objects').insert({
+          provider: 'backblaze',
+          bucket_name: bucketName,
+          bucket_id: bucketId,
+          object_key: objectKey,
+          b2_file_id: b2FileMeta.fileId ?? '',
+          file_name: rawFileName,
+          content_type: contentType,
+          size_bytes: fileBytes.byteLength,
+          sha1_hash: sha1Hex,
+          category: 'evidence',
+          report_id: null,
+          uploaded_by: callerId,
+          public_url: publicUrl,
+          is_deleted: false,
+        });
+      }
+    } catch (_) {}
+
+    // Best-effort signed URL so private buckets can immediately preview uploaded evidence
+    let signedUrl = '';
+    try {
+      const evToken = await authorizePrefixToken(objectKey);
+      signedUrl = buildSignedUrl(objectKey, evToken);
     } catch (_) {}
 
     return jsonResponse({
       url: publicUrl,
+      signedUrl: signedUrl || publicUrl,
       objectKey,
       b2FileId: b2FileMeta.fileId ?? '',
       sha1Hash: sha1Hex,

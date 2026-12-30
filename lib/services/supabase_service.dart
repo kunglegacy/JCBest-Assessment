@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/assessment_models.dart';
 import '../models/compliance_models.dart';
@@ -22,7 +23,7 @@ class SupabaseService {
   static const String _staffCols =
       'id, staff_code, name, department, staff_group, role, school_section, '
       'assigned_location, subjects, active, leadership_role, is_hod, '
-      'is_head_staff, night_code, night_class_day, is_assessable_teacher';
+      'is_head_staff, night_code, night_class_day, is_saturday_teacher, is_assessable_teacher';
   static const String _classCols = 'id, name, section, order_index';
   static const String _subjectCols = 'id, name, code, department, discipline_group';
   static const String _configCols =
@@ -224,7 +225,29 @@ class SupabaseService {
     required String userId,
     required String question,
     required String answer,
+    String? currentPassword,
   }) async {
+    try {
+      await _client.functions.invoke(
+        'admin-manage-user',
+        body: {
+          'action': 'set_my_secret_question',
+          'question': question.trim(),
+          'answer': answer.trim(),
+          if (currentPassword != null && currentPassword.isNotEmpty)
+            'current_password': currentPassword,
+        },
+      );
+      final refreshed = await fetchProfile(userId);
+      if (refreshed != null) {
+        return refreshed.copyWith(
+          secretQuestion: question.trim(),
+          secretAnswer: answer.trim(),
+        );
+      }
+    } catch (_) {
+      // Fallback to direct table update if Edge Function is unavailable
+    }
     final row = await _client
         .from('appraisal_user_roles')
         .update({
@@ -235,6 +258,145 @@ class SupabaseService {
         .select()
         .single();
     return UserProfile.fromJson(row);
+  }
+
+  Future<void> changePasswordWithSecret({
+    required String secretAnswer,
+    required String newPassword,
+  }) async {
+    final res = await _client.functions.invoke(
+      'admin-manage-user',
+      body: {
+        'action': 'change_password_with_secret',
+        'secret_answer': secretAnswer.trim(),
+        'new_password': newPassword,
+      },
+    );
+    _unwrapFunctionData(res);
+  }
+
+  /// Fetches synced avatars & secret-key status across Appraisal & Compliance.
+  Future<Map<String, dynamic>> fetchUserSyncProfiles({
+    bool includeAll = false,
+  }) async {
+    final res = await _client.functions.invoke(
+      'admin-manage-user',
+      body: {
+        'action': 'get_user_sync_profiles',
+        'include_all': includeAll,
+      },
+    );
+    return _unwrapFunctionData(res);
+  }
+
+  /// Extracts canonical Backblaze object key from any stored URL/path format.
+  static String normalizeB2ObjectKey(String rawUrl) {
+    final raw = rawUrl.trim();
+    if (raw.isEmpty) return '';
+    if (raw.startsWith('/api/storage/b2/file')) {
+      final uri = Uri.tryParse('http://localhost$raw');
+      final p = uri?.queryParameters['path'] ?? '';
+      if (p.isNotEmpty) return Uri.decodeComponent(p).replaceFirst(RegExp(r'^/+'), '');
+    }
+    if (raw.startsWith('b2://')) {
+      final rest = raw.substring(5);
+      final idx = rest.indexOf('/');
+      return idx != -1 ? rest.substring(idx + 1).replaceFirst(RegExp(r'^/+'), '') : '';
+    }
+    if (raw.startsWith('http://') || raw.startsWith('https://')) {
+      final uri = Uri.tryParse(raw);
+      if (uri != null) {
+        final m = RegExp(r'^/file/[^/]+/(.+)$').firstMatch(uri.path);
+        if (m != null && m.group(1) != null) {
+          return Uri.decodeComponent(m.group(1)!).replaceFirst(RegExp(r'^/+'), '');
+        }
+      }
+      return '';
+    }
+    return raw.split('?').first.replaceFirst(RegExp(r'^/+'), '');
+  }
+
+  /// Batch-signs Backblaze object keys in a single Edge Function round trip.
+  /// When [includeDataUrls] is true (default on Web), small avatar images are
+  /// returned inline as `data:` URLs to avoid browser CORS blocks.
+  Future<Map<String, String>> authorizeB2Downloads(
+    List<String> rawKeys, {
+    bool includeDataUrls = kIsWeb,
+  }) async {
+    final cleanKeys = rawKeys
+        .map(normalizeB2ObjectKey)
+        .where((k) => k.isNotEmpty)
+        .toSet()
+        .toList();
+    if (cleanKeys.isEmpty) return const {};
+    final res = await _client.functions.invoke(
+      'b2-upload',
+      body: {
+        'action': 'authorize_downloads',
+        'objectKeys': cleanKeys,
+        if (includeDataUrls) 'includeDataUrls': true,
+      },
+    );
+    final data = _unwrapFunctionData(res);
+    final resolved = <String, String>{};
+    final rawUrls = data['urls'];
+    if (rawUrls is Map) {
+      rawUrls.forEach((k, v) {
+        final s = v.toString().trim();
+        if (s.isNotEmpty) resolved[k.toString()] = s;
+      });
+    }
+    if (includeDataUrls) {
+      final rawDataUrls = data['dataUrls'];
+      if (rawDataUrls is Map) {
+        rawDataUrls.forEach((k, v) {
+          final s = v.toString().trim();
+          if (s.startsWith('data:image/')) {
+            resolved[k.toString()] = s;
+          }
+        });
+      }
+    }
+    return resolved;
+  }
+
+  /// Uploads a compressed user avatar directly to shared Backblaze B2 and syncs
+  /// `public.user_roles.avatar_url` + `auth.users.user_metadata.avatar_url`.
+  Future<Map<String, dynamic>> uploadUserAvatar({
+    required String dataBase64,
+    String contentType = 'image/jpeg',
+  }) async {
+    final res = await _client.functions.invoke(
+      'b2-upload',
+      body: {
+        'action': 'upload_avatar',
+        'contentType': contentType,
+        'dataBase64': dataBase64,
+      },
+    );
+    return _unwrapFunctionData(res);
+  }
+
+  /// Reads Compliance's canonical `public.system_settings` (`current_term`, `current_session`, `current_week`).
+  Future<Map<String, String>> fetchComplianceSystemSettings() async {
+    try {
+      final rows = await _client
+          .from('system_settings')
+          .select('key, value')
+          .inFilter('key', ['current_term', 'current_session', 'current_week']);
+      final map = <String, String>{};
+      for (final raw in (rows as List<dynamic>)) {
+        final m = raw as Map<String, dynamic>;
+        final k = (m['key'] ?? '').toString().trim();
+        final v = (m['value'] ?? '').toString().trim();
+        if (k.isNotEmpty && v.isNotEmpty && v != 'null') {
+          map[k] = v;
+        }
+      }
+      return map;
+    } catch (_) {
+      return const {};
+    }
   }
 
   Future<Map<String, dynamic>> getSecretQuestionByEmail(String email) async {
@@ -454,6 +616,7 @@ class SupabaseService {
       'is_head_staff': staff.isHeadStaff,
       'night_code': staff.nightCode.trim().toUpperCase(),
       'night_class_day': staff.nightClassDay.trim(),
+      'is_saturday_teacher': staff.isSaturdayTeacher,
     };
     try {
       final row = isNew
@@ -471,7 +634,8 @@ class SupabaseService {
           e.message.contains('is_hod') ||
           e.message.contains('is_head_staff') ||
           e.message.contains('night_code') ||
-          e.message.contains('night_class_day')) {
+          e.message.contains('night_class_day') ||
+          e.message.contains('is_saturday_teacher')) {
         final row = isNew
             ? await _client.from('staff').insert(basePayload).select().single()
             : await _client
@@ -1259,6 +1423,8 @@ class SupabaseService {
       'appraisal_user_roles',
       'appraisal_drafts',
       'assessment_mercy_unlocks',
+      'compliance_reports',
+      'user_roles',
       'notifications',
       'staff',
       'classes',
@@ -1426,7 +1592,7 @@ class SupabaseService {
     final authUid = _client.auth.currentUser?.id;
     if (ComplianceReport.isValidUuid(authUid)) {
       payload['reported_by'] = authUid;
-      payload.putIfAbsent('reporter_id', () => authUid);
+      payload['reporter_id'] = authUid;
     }
 
     try {
@@ -1437,12 +1603,29 @@ class SupabaseService {
         return;
       }
       if (e.code == '23503' || e.code == '22P02') {
-        // Optional FK (staff_id / class_id / subject_id) may not exist in target table;
-        // retry with text metadata preserved so the report still lands in compliance_reports.
-        final fallback = Map<String, dynamic>.from(payload)
-          ..remove('staff_id')
-          ..remove('class_id')
-          ..remove('subject_id');
+        // Retry removing ONLY the specific failing optional FK column.
+        // Never remove `staff_id` on Academic reports (violates chk_compliance_reports_staff_integrity).
+        final msg = '${e.message} ${e.details ?? ''}'.toLowerCase();
+        final fallback = Map<String, dynamic>.from(payload);
+        var removedAny = false;
+        if (msg.contains('check_id') || msg.contains('compliance_checks')) {
+          fallback.remove('check_id');
+          removedAny = true;
+        }
+        if (msg.contains('class_id') || msg.contains('classes')) {
+          fallback.remove('class_id');
+          removedAny = true;
+        }
+        if (msg.contains('subject_id') || msg.contains('subjects')) {
+          fallback.remove('subject_id');
+          removedAny = true;
+        }
+        if (!removedAny) {
+          fallback
+            ..remove('check_id')
+            ..remove('class_id')
+            ..remove('subject_id');
+        }
         try {
           await _client.from('compliance_reports').insert(fallback);
         } on PostgrestException catch (e2) {
@@ -1466,6 +1649,7 @@ class SupabaseService {
           'actor_user_id': payload['reported_by'],
         'actor_name': report.reporterName,
         'metadata': {
+          'source': 'appraisal',
           'report_number': report.reportNumber,
           'division': report.division,
           'week_number': report.weekNumber.clamp(1, 12),

@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show ThemeMode;
 import 'package:flutter/services.dart';
+import 'package:image/image.dart' as img;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../models/assessment_models.dart';
@@ -62,6 +64,10 @@ class AppraisalStore extends ChangeNotifier {
   final List<AllocationSlot> _draftAllocations = [];
   final List<UserProfile> _allProfiles = [];
   final List<ComplianceReport> _myComplianceReports = [];
+  final Map<String, ({String url, DateTime expiresAt})> _signedAvatarUrls = {};
+  final Map<String, bool> _secretKeyStatusMap = {};
+  String _complianceTerm = '';
+  String _complianceSession = '';
   final List<AssessmentMercyUnlock> _mercyUnlocks = [];
 
   AppraisalConfig _config = const AppraisalConfig();
@@ -151,6 +157,210 @@ class AppraisalStore extends ChangeNotifier {
       List.unmodifiable(_myComplianceReports);
   List<ComplianceReport> get queuedComplianceReports =>
       _myComplianceReports.where((r) => !r.synced).toList();
+
+  /// Canonical Compliance term ("First Term" / "Second Term" / "Third Term")
+  /// synced from shared `public.system_settings` with fallback to `config.termTitle`.
+  String get complianceTerm => _complianceTerm.isNotEmpty
+      ? ComplianceReport.normalizeTermLabel(_complianceTerm)
+      : ComplianceReport.normalizeTermLabel(_config.termTitle);
+
+  /// Canonical Compliance session (e.g. "2026/2027").
+  String get complianceSession {
+    if (_complianceSession.isNotEmpty) return _complianceSession;
+    final m = RegExp(r'\d{4}/\d{4}').firstMatch(_config.termTitle);
+    return m?.group(0) ?? '2026/2027';
+  }
+
+  /// Resolves the best displayable profile picture URL for [user] from the
+  /// shared Backblaze B2 avatar cache (inline data URL on Web, signed URL on
+  /// mobile, or direct HTTP/blob/data URL if already resolved).
+  String? resolvedAvatarUrlFor(UserProfile? user) {
+    if (user == null) return null;
+    final raw = user.avatarUrl.trim();
+    if (raw.isEmpty) return null;
+    if (raw.startsWith('data:') || raw.startsWith('blob:')) {
+      return raw;
+    }
+    final key = SupabaseService.normalizeB2ObjectKey(raw);
+    if (key.isNotEmpty) {
+      final cached = _signedAvatarUrls[key];
+      if (cached != null && DateTime.now().isBefore(cached.expiresAt)) {
+        return cached.url;
+      }
+    }
+    if (raw.startsWith('http://') || raw.startsWith('https://')) {
+      return raw;
+    }
+    return null;
+  }
+
+  bool hasSecretKeyConfigured(UserProfile user) =>
+      _secretKeyStatusMap[user.id] ?? user.hasSecretQuestion;
+
+  Future<void> syncUserAvatarsAndSecretStatus() async {
+    final user = _currentUser;
+    if (user == null || offlineTestMode || !_isOnline) return;
+
+    // 1. Canonical Compliance term/session settings (independent error boundary)
+    try {
+      final compSettings = await _supabase.fetchComplianceSystemSettings();
+      final t = compSettings['current_term'] ?? '';
+      final s = compSettings['current_session'] ?? '';
+      if (t.isNotEmpty) _complianceTerm = t;
+      if (s.isNotEmpty) _complianceSession = s;
+    } catch (e) {
+      debugPrint('syncUserAvatarsAndSecretStatus: settings sync skipped: $e');
+    }
+
+    // 2. Synced user profiles & avatar object keys (independent error boundary)
+    final avatarKeysToSign = <String>[];
+    if (user.avatarUrl.trim().isNotEmpty) {
+      avatarKeysToSign.add(user.avatarUrl.trim());
+    }
+    for (final p in _allProfiles) {
+      if (p.avatarUrl.trim().isNotEmpty) {
+        avatarKeysToSign.add(p.avatarUrl.trim());
+      }
+    }
+
+    try {
+      final syncData = await _supabase.fetchUserSyncProfiles(
+        includeAll: user.isAdmin,
+      );
+      final rawProfiles = syncData['profiles'];
+      if (rawProfiles is Map) {
+        rawProfiles.forEach((uidKey, value) {
+          if (value is! Map) return;
+          final uid = uidKey.toString();
+          final avatar = (value['avatar_url'] ?? '').toString().trim();
+          final avatarAt = (value['avatar_updated_at'] ?? '').toString().trim();
+          final hasSecret = value['has_secret_question'] == true;
+          final secretQ = (value['secret_question'] ?? '').toString().trim();
+
+          _secretKeyStatusMap[uid] = hasSecret;
+          if (avatar.isNotEmpty) avatarKeysToSign.add(avatar);
+
+          if (_currentUser?.id == uid) {
+            final effectiveAvatar =
+                avatar.isNotEmpty ? avatar : _currentUser!.avatarUrl;
+            _currentUser = _currentUser!.copyWith(
+              avatarUrl: effectiveAvatar,
+              avatarUpdatedAt: avatarAt.isNotEmpty
+                  ? avatarAt
+                  : _currentUser!.avatarUpdatedAt,
+              secretQuestion: hasSecret && secretQ.isNotEmpty
+                  ? secretQ
+                  : _currentUser!.secretQuestion,
+            );
+            unawaited(_storage.saveCachedProfile(_currentUser));
+          }
+          final idx = _allProfiles.indexWhere((p) => p.id == uid);
+          if (idx != -1) {
+            final effectiveAvatar =
+                avatar.isNotEmpty ? avatar : _allProfiles[idx].avatarUrl;
+            _allProfiles[idx] = _allProfiles[idx].copyWith(
+              avatarUrl: effectiveAvatar,
+              avatarUpdatedAt: avatarAt.isNotEmpty
+                  ? avatarAt
+                  : _allProfiles[idx].avatarUpdatedAt,
+              secretQuestion: hasSecret && secretQ.isNotEmpty
+                  ? secretQ
+                  : _allProfiles[idx].secretQuestion,
+            );
+          }
+        });
+      }
+    } catch (e) {
+      debugPrint('syncUserAvatarsAndSecretStatus: profile sync failed: $e');
+    }
+
+    // 3. Batch-authorize B2 downloads (returns inline data URLs on Web to avoid CORS)
+    final needSign = avatarKeysToSign
+        .map(SupabaseService.normalizeB2ObjectKey)
+        .where((k) {
+          if (k.isEmpty) return false;
+          final cached = _signedAvatarUrls[k];
+          if (cached == null || DateTime.now().isAfter(cached.expiresAt)) {
+            return true;
+          }
+          if (kIsWeb && !cached.url.startsWith('data:image/')) {
+            return true;
+          }
+          return false;
+        })
+        .toSet()
+        .toList();
+
+    if (needSign.isNotEmpty) {
+      try {
+        final signedMap = await _supabase.authorizeB2Downloads(
+          needSign,
+          includeDataUrls: kIsWeb,
+        );
+        final expiry = DateTime.now().add(const Duration(minutes: 45));
+        signedMap.forEach((key, url) {
+          _signedAvatarUrls[key] = (url: url, expiresAt: expiry);
+        });
+      } catch (e) {
+        debugPrint('syncUserAvatarsAndSecretStatus: avatar sign failed: $e');
+      }
+    }
+
+    _safeNotify();
+  }
+
+  /// Compresses and uploads the signed-in user's profile picture to shared
+  /// Backblaze B2 storage so Compliance Web, Compliance Android, and Appraisal
+  /// all display the updated photo immediately.
+  Future<void> uploadOwnAvatar(Uint8List rawBytes) async {
+    final user = _currentUser;
+    if (user == null) {
+      throw Exception('You must be signed in to update your photo.');
+    }
+    if (offlineTestMode) return;
+
+    Uint8List jpegBytes = rawBytes;
+    try {
+      final decoded = img.decodeImage(rawBytes);
+      if (decoded != null) {
+        final resized = (decoded.width > 320 || decoded.height > 320)
+            ? img.copyResize(
+                decoded,
+                width: decoded.width >= decoded.height ? 320 : null,
+                height: decoded.height > decoded.width ? 320 : null,
+              )
+            : decoded;
+        jpegBytes = Uint8List.fromList(img.encodeJpg(resized, quality: 78));
+      }
+    } catch (_) {}
+
+    final res = await _supabase.uploadUserAvatar(
+      dataBase64: base64Encode(jpegBytes),
+      contentType: 'image/jpeg',
+    );
+    final objectKey = (res['objectKey'] ?? '').toString().trim();
+    final signedUrl = (res['signedUrl'] ?? '').toString().trim();
+    final updatedAt = (res['avatarUpdatedAt'] ?? '').toString().trim();
+    final inlineDataUrl = kIsWeb
+        ? 'data:image/jpeg;base64,${base64Encode(jpegBytes)}'
+        : '';
+    final preferredUrl = inlineDataUrl.isNotEmpty ? inlineDataUrl : signedUrl;
+    if (objectKey.isNotEmpty && preferredUrl.isNotEmpty) {
+      _signedAvatarUrls[objectKey] = (
+        url: preferredUrl,
+        expiresAt: DateTime.now().add(const Duration(minutes: 45)),
+      );
+    }
+    final updated = user.copyWith(
+      avatarUrl: objectKey,
+      avatarUpdatedAt: updatedAt,
+    );
+    _currentUser = updated;
+    final idx = _allProfiles.indexWhere((p) => p.id == updated.id);
+    if (idx != -1) _allProfiles[idx] = updated;
+    await _storage.saveCachedProfile(updated);
+    _safeNotify();
+  }
 
   AppraisalConfig get config => _config;
   AllocationEngineConfig get engineConfig =>
@@ -919,6 +1129,9 @@ class AppraisalStore extends ChangeNotifier {
         );
       } catch (_) {}
 
+      // Sync shared Compliance profile pictures, secret-key status & canonical term/session
+      unawaited(syncUserAvatarsAndSecretStatus());
+
       // Fetch cross-device push notifications (split/move/unlock/review) emitted while offline
       try {
         final remoteNotifs = await _supabase.fetchRecentAppraisalNotifications(
@@ -1178,6 +1391,17 @@ class AppraisalStore extends ChangeNotifier {
     await _supabase.changeOwnPassword(newPassword);
   }
 
+  Future<void> changePasswordWithSecret({
+    required String secretAnswer,
+    required String newPassword,
+  }) async {
+    if (offlineTestMode) return;
+    await _supabase.changePasswordWithSecret(
+      secretAnswer: secretAnswer,
+      newPassword: newPassword,
+    );
+  }
+
   /// Verifies the currently signed-in user's password before enabling or
   /// configuring per-device biometrics.
   Future<void> verifyCurrentPassword(String password) async {
@@ -1251,6 +1475,7 @@ class AppraisalStore extends ChangeNotifier {
       answer: cleanA,
     );
     _currentUser = updated;
+    _secretKeyStatusMap[updated.id] = true;
     await _storage.saveCachedProfile(updated);
     _safeNotify();
   }
@@ -2234,7 +2459,7 @@ class AppraisalStore extends ChangeNotifier {
     _safeNotify();
   }
 
-  Future<String> downloadDraftAllocationsWorkbook() async {
+  Future<String> downloadDraftAllocationsWorkbook({bool share = false}) async {
     final target =
         _draftAllocations.isNotEmpty ? _draftAllocations : _allocations;
     final bytes = await AllocationExcelService.exportAllocationsWorkbook(
@@ -2243,7 +2468,11 @@ class AppraisalStore extends ChangeNotifier {
       config: _config,
       officers: _allProfiles,
     );
-    return saveOrDownloadFile(bytes, 'JCBest_General_Allocations_Draft.xlsx');
+    return saveOrDownloadFile(
+      bytes,
+      'JCBest_General_Allocations_Draft.xlsx',
+      share: share,
+    );
   }
 
   Future<int> pushDraftAllocations() async {
@@ -2260,7 +2489,10 @@ class AppraisalStore extends ChangeNotifier {
     return toPush.length;
   }
 
-  Future<String> downloadAllocationsWorkbook({Set<int>? weekNumbers}) async {
+  Future<String> downloadAllocationsWorkbook({
+    Set<int>? weekNumbers,
+    bool share = true,
+  }) async {
     final base = _allocations.isNotEmpty ? _allocations : _draftAllocations;
     final target = weekNumbers == null
         ? base
@@ -2271,7 +2503,11 @@ class AppraisalStore extends ChangeNotifier {
       config: _config,
       officers: _allProfiles,
     );
-    return saveOrDownloadFile(bytes, 'JCBest_General_Allocations.xlsx');
+    return saveOrDownloadFile(
+      bytes,
+      'JCBest_General_Allocations.xlsx',
+      share: share,
+    );
   }
 
   /// Assigns or moves [code] into [targetOfficer]'s slot on ([weekNumber], [dayOfWeek]).
@@ -2566,6 +2802,7 @@ class AppraisalStore extends ChangeNotifier {
       return updated;
     }
     final updated = await _supabase.adminResetSecretQuestion(userId: user.id);
+    _secretKeyStatusMap[updated.id] = false;
     final idx = _allProfiles.indexWhere((p) => p.id == updated.id);
     if (idx != -1) {
       _allProfiles[idx] = updated;
@@ -3081,6 +3318,7 @@ class AppraisalStore extends ChangeNotifier {
   Future<String> exportDailyAssessmentWorkbook({
     required String officerName,
     required int weekNumber,
+    bool share = true,
   }) async {
     final upper = officerName.trim().toUpperCase();
     String? officerId;
@@ -3105,10 +3343,13 @@ class AppraisalStore extends ChangeNotifier {
       officerName: officerName.trim().isEmpty ? 'ALL OFFICERS' : officerName,
       weekNumber: weekNumber,
     );
-    return saveOrDownloadFile(bytes, filename);
+    return saveOrDownloadFile(bytes, filename, share: share);
   }
 
-  Future<String> exportCategoryWorkbook(AssessmentCategory category) async {
+  Future<String> exportCategoryWorkbook(
+    AssessmentCategory category, {
+    bool share = true,
+  }) async {
     final currentTeachers = teachersForCategory(category);
     late Uint8List bytes;
     late String filename;
@@ -3146,10 +3387,10 @@ class AppraisalStore extends ChangeNotifier {
         );
         filename = 'JCBest_Saturday_Assessment.xlsx';
     }
-    return saveOrDownloadFile(bytes, filename);
+    return saveOrDownloadFile(bytes, filename, share: share);
   }
 
-  Future<String> exportMasterAppraisalWorkbook() async {
+  Future<String> exportMasterAppraisalWorkbook({bool share = true}) async {
     final bytes = await AppraisalExcelService.exportMasterAppraisalWorkbook(
       teachers: teachers,
       submissions: _submissions,
@@ -3158,6 +3399,7 @@ class AppraisalStore extends ChangeNotifier {
     return saveOrDownloadFile(
       bytes,
       'JCBest_Teachers_Appraisal.xlsx',
+      share: share,
     );
   }
 

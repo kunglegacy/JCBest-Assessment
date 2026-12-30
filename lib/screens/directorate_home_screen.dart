@@ -4,6 +4,7 @@ import '../services/scoring_engine.dart';
 import '../state/appraisal_store.dart';
 import '../theme/glass_theme.dart';
 import '../widgets/glass_widgets.dart';
+import '../widgets/user_avatar.dart';
 
 /// Directorate Officer Front-Facing Personal Analytics Dashboard.
 /// Strictly shows this officer's own Top 5 Highest-Scoring Teachers,
@@ -36,19 +37,10 @@ class DirectorateHomeScreen extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           child: Row(
             children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Image.asset(
-                  'web/icons/logo.webp',
-                  width: 40,
-                  height: 40,
-                  fit: BoxFit.contain,
-                  errorBuilder: (_, __, ___) => const Icon(
-                    Icons.verified_user_rounded,
-                    color: GlassPalette.cyan,
-                    size: 28,
-                  ),
-                ),
+              UserAvatar(
+                user: user,
+                imageUrl: store.resolvedAvatarUrlFor(user),
+                size: 44,
               ),
               const SizedBox(width: 12),
               Expanded(

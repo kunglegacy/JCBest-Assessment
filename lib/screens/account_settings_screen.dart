@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:local_auth/local_auth.dart';
 import '../models/phase2_models.dart';
 import '../services/device_notification_bridge.dart';
@@ -8,6 +9,7 @@ import '../state/appraisal_store.dart';
 import '../theme/glass_theme.dart';
 import '../widgets/auth_security_widgets.dart';
 import '../widgets/glass_widgets.dart';
+import '../widgets/user_avatar.dart';
 import 'device_security_setup_screen.dart';
 
 /// Prompts the user to configure per-device biometrics & lock policy
@@ -481,9 +483,9 @@ Future<bool?> _legacyShowBiometricSetupDialog(
 }
 
 /// User Account screen.
-/// Keeps account identity, Admin Panel quick entry, a Settings navigation
-/// button (opening [AccountSettingsSubpage]), and centered Sign Out.
-class AccountSettingsScreen extends StatelessWidget {
+/// Keeps account identity (with synced Compliance profile picture), Admin Panel
+/// quick entry, a Settings navigation button, and centered Sign Out.
+class AccountSettingsScreen extends StatefulWidget {
   const AccountSettingsScreen({
     super.key,
     required this.store,
@@ -498,7 +500,52 @@ class AccountSettingsScreen extends StatelessWidget {
   final VoidCallback? onOpenAdminAssess;
 
   @override
+  State<AccountSettingsScreen> createState() => _AccountSettingsScreenState();
+}
+
+class _AccountSettingsScreenState extends State<AccountSettingsScreen> {
+  bool _uploadingAvatar = false;
+
+  Future<void> _pickAndUploadAvatar() async {
+    try {
+      final picker = ImagePicker();
+      final picked = await picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 640,
+        maxHeight: 640,
+        imageQuality: 85,
+      );
+      if (picked == null || !mounted) return;
+      final bytes = await picked.readAsBytes();
+      if (!mounted) return;
+      setState(() => _uploadingAvatar = true);
+      await widget.store.uploadOwnAvatar(bytes);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Profile photo synced across Appraisal & Compliance.'),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Could not update photo: ${e.toString().replaceFirst('Exception: ', '')}',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _uploadingAvatar = false);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final store = widget.store;
+    final onOpenAdminPanel = widget.onOpenAdminPanel;
+    final onExitAdminPanel = widget.onExitAdminPanel;
+    final onOpenAdminAssess = widget.onOpenAdminAssess;
     return AnimatedBuilder(
       animation: store,
       builder: (context, _) {
@@ -511,33 +558,19 @@ class AccountSettingsScreen extends StatelessWidget {
         return ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
           children: [
-            // Identity Header
+            // Identity Header with synced Compliance profile picture
             GlassCard(
               tintColor: GlassPalette.cyan,
               tintAlpha: 0.11,
               child: Row(
                 children: [
-                  Container(
-                    width: 54,
-                    height: 54,
-                    decoration: const BoxDecoration(
-                      shape: BoxShape.circle,
-                      gradient: LinearGradient(
-                        colors: [GlassPalette.cyan, GlassPalette.violet],
-                      ),
-                    ),
-                    child: Center(
-                      child: Text(
-                        (user?.fullName.isNotEmpty ?? false)
-                            ? user!.fullName[0]
-                            : 'U',
-                        style: const TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w800,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
+                  UserAvatar(
+                    user: user,
+                    imageUrl: store.resolvedAvatarUrlFor(user),
+                    size: 56,
+                    showCameraBadge: true,
+                    isUploading: _uploadingAvatar,
+                    onTap: _pickAndUploadAvatar,
                   ),
                   const SizedBox(width: 14),
                   Expanded(
@@ -1440,10 +1473,10 @@ class _AccountSettingsSubpageState extends State<AccountSettingsSubpage> {
       );
       return;
     }
-    final ans = _secretAnswerCtrl.text.trim().toLowerCase();
-    if (ans.isEmpty || ans != user.secretAnswer.trim().toLowerCase()) {
+    final ans = _secretAnswerCtrl.text.trim();
+    if (ans.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Failed: Incorrect secret answer.')),
+        const SnackBar(content: Text('Failed: Enter your secret answer.')),
       );
       return;
     }
@@ -1465,7 +1498,17 @@ class _AccountSettingsSubpageState extends State<AccountSettingsSubpage> {
     }
     setState(() => _savingPass = true);
     try {
-      await widget.store.changePassword(p1);
+      if (widget.store.offlineTestMode) {
+        if (ans.toLowerCase() != user.secretAnswer.trim().toLowerCase()) {
+          throw Exception('Incorrect secret answer.');
+        }
+        await widget.store.changePassword(p1);
+      } else {
+        await widget.store.changePasswordWithSecret(
+          secretAnswer: ans,
+          newPassword: p1,
+        );
+      }
       _secretAnswerCtrl.clear();
       _newPassCtrl.clear();
       _confirmPassCtrl.clear();
@@ -1477,7 +1520,9 @@ class _AccountSettingsSubpageState extends State<AccountSettingsSubpage> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed: $e')),
+          SnackBar(
+            content: Text('Failed: ${e.toString().replaceFirst('Exception: ', '')}'),
+          ),
         );
       }
     } finally {

@@ -268,7 +268,7 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
     );
   }
 
-  Future<void> _submit() async {
+  Future<void> _submit({bool sendNow = false}) async {
     final store = widget.store;
     final user = store.currentUser;
     if (user == null) return;
@@ -290,15 +290,17 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
 
     final confirmed = await showGlassConfirmDialog(
       context,
-      title: 'Stage Exception on Device?',
+      title: sendNow
+          ? 'Send Exception to Compliance?'
+          : 'Stage Exception on Device?',
       message:
           'Teacher: $teacherName (${widget.staffCode.isNotEmpty ? widget.staffCode : '—'})\n'
           'Category: ${chosen.name}\n'
           'Evidence: ${_evidence.length} compressed file(s)\n\n'
-          'This will stay saved on your device and automatically send to Compliance Division when you submit this assessment.',
-      confirmLabel: 'Save on Device',
+          '${sendNow ? 'This will send immediately to Compliance Division and appear in your Compliance history.' : 'This will stay saved on your device and automatically send to Compliance Division when you submit this assessment.'}',
+      confirmLabel: sendNow ? 'Send Now' : 'Save on Device',
       confirmColor: GlassPalette.rose,
-      icon: Icons.save_alt_rounded,
+      icon: sendNow ? Icons.send_rounded : Icons.save_alt_rounded,
     );
     if (!confirmed || !mounted) return;
 
@@ -332,10 +334,11 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
         reporterRole: user.role.label,
         incidentDate: widget.incidentDate,
         weekNumber: widget.weekNumber,
-        term: store.config.termTitle,
+        term: store.complianceTerm,
         exception: exceptionText.isNotEmpty ? exceptionText : chosen.name,
         effect: effectText,
-        category: 'ACADEMIC',
+        severity: 'MEDIUM',
+        category: chosen.name,
         division: 'Academic',
         targetType: 'staff',
         violationLevel: 1,
@@ -347,7 +350,7 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
         staffCode: widget.staffCode.isNotEmpty
             ? widget.staffCode
             : staff.staffCode,
-        staffCategory: widget.category?.label ?? '',
+        staffCategory: 'Academic Staff',
         checkId: chosen.id,
         classId: _cls?.id,
         className: _cls?.name ?? '',
@@ -357,17 +360,34 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
         exceptionTags: [chosen.name],
         effectText: effectText,
         effectTags: const [],
-        complianceCheck:
-            chosen.checkCode.isNotEmpty ? chosen.checkCode : chosen.id,
-        staffGroup: staff.staffGroup,
+        complianceCheck: chosen.name,
+        staffGroup: staff.staffGroup.isNotEmpty
+            ? staff.staffGroup
+            : staff.effectiveDepartment(),
         role: staff.role.isNotEmpty ? staff.role : 'Staff',
-        department: staff.effectiveDepartment(),
+        department: 'Academic',
         assignedLocation: staff.assignedLocation,
-        session: _extractSession(store.config.termTitle),
+        session: store.complianceSession,
         pendingMedia: List<MediaEvidenceItem>.from(_evidence),
         synced: false,
         createdAt: now.toUtc(),
       );
+
+      if (sendNow) {
+        final queuedOnline = await store.submitComplianceReport(report);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              queuedOnline
+                  ? 'Sending exception ${report.reportNumber} to Compliance Division...'
+                  : 'Saved offline: ${report.reportNumber}. Will send automatically when online.',
+            ),
+          ),
+        );
+        Navigator.of(context).pop(null);
+        return;
+      }
 
       if (!mounted) return;
       Navigator.of(context).pop(report);
@@ -775,36 +795,65 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
             ),
             const SizedBox(height: 16),
 
-            // Submit Exception Button
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: GlassPalette.rose,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
+            // Submit Exception Actions: Send Now to Compliance or Stage with Assessment
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: GlassPalette.inkPrimary(context),
+                      side: BorderSide(
+                        color: GlassPalette.rose.withValues(alpha: 0.55),
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                    ),
+                    onPressed: _submitting || _selectedCheck == null
+                        ? null
+                        : () => _submit(sendNow: false),
+                    icon: const Icon(Icons.save_alt_rounded, size: 18),
+                    label: const Text(
+                      'Stage',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
                   ),
                 ),
-                onPressed: _submitting || _selectedCheck == null
-                    ? null
-                    : _submit,
-                icon: Icon(
-                  _submitting
-                      ? Icons.cloud_upload_rounded
-                      : Icons.send_rounded,
-                ),
-                label: Text(
-                  _submitting
-                      ? 'Saving on Device...'
-                      : 'Save Exception (Sends on Submit)',
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
+                const SizedBox(width: 10),
+                Expanded(
+                  flex: 2,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: GlassPalette.rose,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                    ),
+                    onPressed: _submitting || _selectedCheck == null
+                        ? null
+                        : () => _submit(sendNow: true),
+                    icon: Icon(
+                      _submitting
+                          ? Icons.cloud_upload_rounded
+                          : Icons.send_rounded,
+                      size: 18,
+                    ),
+                    label: Text(
+                      _submitting ? 'Sending...' : 'Send Now',
+                      style: const TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
                   ),
                 ),
-              ),
+              ],
             ),
           ],
         ),

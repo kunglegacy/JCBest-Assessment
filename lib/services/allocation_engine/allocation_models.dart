@@ -84,6 +84,7 @@ class TeacherCode {
     required this.locationCategory,
     this.nightCode = '',
     this.nightDayOfWeek = '',
+    this.isSaturdayTeacher = false,
     this.genderWing = NightGenderWing.mixed,
     this.programCategory = AssessmentCategory.nurseryPrimary,
     this.schoolLevel = TeacherSchoolLevel.seniorSecondary,
@@ -96,6 +97,7 @@ class TeacherCode {
   final LocationCategory locationCategory;
   final String nightCode;
   final String nightDayOfWeek;
+  final bool isSaturdayTeacher;
   final NightGenderWing genderWing;
   final AssessmentCategory programCategory;
   final TeacherSchoolLevel schoolLevel;
@@ -248,6 +250,9 @@ class TeacherCode {
       locationCategory: locCat,
       nightCode: nCode,
       nightDayOfWeek: nDay,
+      isSaturdayTeacher:
+          (staff?.isSaturdayTeacher ?? false) ||
+              t.category == AssessmentCategory.saturdaySchool,
       genderWing: inferWing(
         nCode.isNotEmpty ? nCode : code,
         department: dept,
