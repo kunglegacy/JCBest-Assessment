@@ -70,8 +70,17 @@ insert into public.app_config (
 )
 values (
   'appraisal_android',
-  '2.0.0',
-  4,
+  '2.0.1',
+  5,
+  false,
+  false,
+  '',
+  '- Initial auto-updater configuration ready.'
+),
+(
+  'compliance_android',
+  '1.1',
+  2,
   false,
   false,
   '',
