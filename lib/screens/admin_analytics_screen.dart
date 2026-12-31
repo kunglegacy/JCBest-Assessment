@@ -231,7 +231,7 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
             _CompactStatCard(
               label: 'Directorate Active',
               value:
-                  '${store.allProfiles.where((p) => !p.isAdmin && p.isActive).length}',
+                  '${store.allProfiles.where((p) => p.isDirectorateOfficer && p.isActive).length}',
               sub: 'Assessing officers',
               icon: Icons.groups_rounded,
               color: GlassPalette.violet,

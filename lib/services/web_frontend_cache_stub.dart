@@ -12,6 +12,8 @@ class WebFrontendCache {
 
   static Future<bool> downloadAll({
     void Function(int completed, int total)? onProgress,
+    Future<void> Function()? onCacheUserData,
+    List<String> extraUrls = const [],
   }) async =>
       true;
 }

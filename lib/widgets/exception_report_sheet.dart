@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:uuid/uuid.dart';
 import '../models/assessment_models.dart';
 import '../models/compliance_models.dart';
 import '../models/phase2_models.dart';
+import '../services/compliance_auto_fill.dart';
+import '../services/media_compression_service.dart';
 import '../state/appraisal_store.dart';
 import '../theme/glass_theme.dart';
 import 'glass_widgets.dart';
@@ -24,6 +27,7 @@ class ExceptionReportSheet extends StatefulWidget {
     this.selectedClass,
     this.selectedSubject,
     this.category,
+    this.alreadyStagedCount = 0,
   });
 
   final AppraisalStore store;
@@ -34,8 +38,9 @@ class ExceptionReportSheet extends StatefulWidget {
   final SchoolClass? selectedClass;
   final SchoolSubject? selectedSubject;
   final AssessmentCategory? category;
+  final int alreadyStagedCount;
 
-  static Future<ComplianceReport?> open(
+  static Future<List<ComplianceReport>> open(
     BuildContext context, {
     required AppraisalStore store,
     required int weekNumber,
@@ -45,8 +50,9 @@ class ExceptionReportSheet extends StatefulWidget {
     SchoolClass? selectedClass,
     SchoolSubject? selectedSubject,
     AssessmentCategory? category,
-  }) {
-    return showModalBottomSheet<ComplianceReport>(
+    int alreadyStagedCount = 0,
+  }) async {
+    final res = await showModalBottomSheet<List<ComplianceReport>>(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
@@ -59,8 +65,10 @@ class ExceptionReportSheet extends StatefulWidget {
         selectedClass: selectedClass,
         selectedSubject: selectedSubject,
         category: category,
+        alreadyStagedCount: alreadyStagedCount,
       ),
     );
+    return res ?? const [];
   }
 
   @override
@@ -73,6 +81,7 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
   final TextEditingController _exceptionCtrl = TextEditingController();
   final TextEditingController _effectCtrl = TextEditingController();
   final List<MediaEvidenceItem> _evidence = [];
+  final List<ComplianceReport> _queuedInSession = [];
 
   List<ComplianceCheckItem> _checks = const [];
   ComplianceCheckItem? _selectedCheck;
@@ -82,6 +91,126 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
   SchoolClass? get _cls => widget.selectedClass;
   SchoolSubject? get _subj => widget.selectedSubject;
   bool _submitting = false;
+
+  void _runAutoFill() {
+    final chosen = _selectedCheck;
+    if (chosen == null) return;
+    final teacherName = widget.staff?.name ??
+        (widget.staffCode.isNotEmpty ? 'Code ${widget.staffCode}' : '');
+    final draft = ComplianceAutoFill.generateAcademic(
+      checkId: chosen.checkCode.isNotEmpty ? chosen.checkCode : chosen.id,
+      checkName: chosen.name,
+      teacherName: teacherName,
+      className: _cls?.name ?? '',
+      subjectName: _subj?.name ?? '',
+    );
+    setState(() {
+      _exceptionCtrl.text = draft.exceptionText;
+      _effectCtrl.text = draft.effectText;
+    });
+  }
+
+  ComplianceReport? _buildCurrentReportOrWarn() {
+    final store = widget.store;
+    final user = store.currentUser;
+    if (user == null) return null;
+
+    final chosen = _selectedCheck;
+    if (chosen == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Select an Academic exception category first.'),
+        ),
+      );
+      return null;
+    }
+
+    final staff = widget.staff;
+    if (staff == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Failed: Select a registered teacher from the Staff list first before logging an Academic exception.',
+          ),
+        ),
+      );
+      return null;
+    }
+
+    final exceptionText = _exceptionCtrl.text.trim();
+    final effectText = _effectCtrl.text.trim();
+    final teacherName = staff.name;
+    final now = DateTime.now();
+    final shortRand =
+        ((now.microsecondsSinceEpoch + _queuedInSession.length * 137) % 100000)
+            .toString()
+            .padLeft(5, '0');
+    final reportNumber =
+        'CMP-${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}-$shortRand';
+
+    return ComplianceReport(
+      id: _uuid.v4(),
+      reportNumber: reportNumber,
+      reporterName: user.fullName,
+      reporterRole: user.role.label,
+      incidentDate: widget.incidentDate,
+      weekNumber: widget.weekNumber,
+      term: store.complianceTerm,
+      exception: exceptionText.isNotEmpty ? exceptionText : chosen.name,
+      effect: effectText,
+      severity: 'MEDIUM',
+      category: chosen.name,
+      division: 'Academic',
+      targetType: 'staff',
+      violationLevel: 1,
+      reportedBy: user.id,
+      reporterId: user.id,
+      reportingOfficer: user.fullName,
+      staffId: staff.id,
+      staffName: teacherName,
+      staffCode:
+          widget.staffCode.isNotEmpty ? widget.staffCode : staff.staffCode,
+      staffCategory: 'Academic Staff',
+      checkId: chosen.id,
+      classId: _cls?.id,
+      className: _cls?.name ?? '',
+      subjectId: _subj?.id,
+      subject: _subj?.name ?? '',
+      exceptionText: exceptionText.isNotEmpty ? exceptionText : chosen.name,
+      exceptionTags: [chosen.name],
+      effectText: effectText,
+      effectTags: const [],
+      complianceCheck: chosen.name,
+      staffGroup: staff.staffGroup.isNotEmpty
+          ? staff.staffGroup
+          : staff.effectiveDepartment(),
+      role: staff.role.isNotEmpty ? staff.role : 'Staff',
+      department: 'Academic',
+      assignedLocation: staff.assignedLocation,
+      session: store.complianceSession,
+      pendingMedia: List<MediaEvidenceItem>.from(_evidence),
+      synced: false,
+      createdAt: now.toUtc(),
+    );
+  }
+
+  void _stageAndAddAnother() {
+    final report = _buildCurrentReportOrWarn();
+    if (report == null) return;
+    setState(() {
+      _queuedInSession.add(report);
+      _exceptionCtrl.clear();
+      _effectCtrl.clear();
+      _evidence.clear();
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Added exception #${widget.alreadyStagedCount + _queuedInSession.length} (${report.category}). Ready for the next one.',
+        ),
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -268,37 +397,104 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
     );
   }
 
-  Future<void> _submit({bool sendNow = false}) async {
-    final store = widget.store;
-    final user = store.currentUser;
-    if (user == null) return;
-
-    final chosen = _selectedCheck;
-    if (chosen == null) {
+  Future<void> _pickVideoFromGallery() async {
+    try {
+      final picker = ImagePicker();
+      final picked = await picker.pickVideo(
+        source: ImageSource.gallery,
+        maxDuration: const Duration(seconds: 90),
+      );
+      if (picked == null || !mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Select an Academic exception category first.'),
+        const SnackBar(content: Text('Compressing selected video...')),
+      );
+      final compressed = await MediaCompressionService.compressVideoXFile(picked);
+      if (!mounted) return;
+      setState(() => _evidence.add(compressed));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Successful: Video attached (${compressed.formattedSizeSummary}).',
+          ),
         ),
       );
-      return;
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not pick video from gallery: $e')),
+      );
     }
+  }
 
-    final exceptionText = _exceptionCtrl.text.trim();
-    final effectText = _effectCtrl.text.trim();
+  Future<void> _pickPhotoFromGallery() async {
+    try {
+      final picker = ImagePicker();
+      final picked = await picker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 85,
+        maxWidth: 1600,
+      );
+      if (picked == null || !mounted) return;
+      final bytes = await picked.readAsBytes();
+      final compressed = await MediaCompressionService.compressImageBytes(
+        bytes,
+        fileName: picked.name,
+      );
+      if (!mounted) return;
+      setState(() => _evidence.add(compressed));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Successful: Photo attached (${compressed.formattedSizeSummary}).',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not pick photo from gallery: $e')),
+      );
+    }
+  }
+
+  Future<void> _submit({bool sendNow = false}) async {
+    final store = widget.store;
+    final hasCurrentDraft = _exceptionCtrl.text.trim().isNotEmpty ||
+        _effectCtrl.text.trim().isNotEmpty ||
+        _evidence.isNotEmpty ||
+        _queuedInSession.isEmpty;
+
+    final allReports = List<ComplianceReport>.from(_queuedInSession);
+    if (hasCurrentDraft) {
+      final current = _buildCurrentReportOrWarn();
+      if (current == null) return;
+      allReports.add(current);
+    }
+    if (allReports.isEmpty) return;
+
     final teacherName = widget.staff?.name ??
         (widget.staffCode.isNotEmpty ? 'Code ${widget.staffCode}' : 'Teacher');
+    final totalMedia = allReports.fold<int>(
+      0,
+      (acc, r) => acc + r.pendingMedia.length,
+    );
+    final categorySummary = allReports.length == 1
+        ? allReports.first.category
+        : '${allReports.length} exceptions (${allReports.map((r) => r.category).take(2).join(', ')}${allReports.length > 2 ? '…' : ''})';
 
     final confirmed = await showGlassConfirmDialog(
       context,
       title: sendNow
-          ? 'Send Exception to Compliance?'
-          : 'Stage Exception on Device?',
+          ? 'Send ${allReports.length == 1 ? 'Exception' : '${allReports.length} Exceptions'} to Compliance?'
+          : 'Stage ${allReports.length == 1 ? 'Exception' : '${allReports.length} Exceptions'} on Device?',
       message:
           'Teacher: $teacherName (${widget.staffCode.isNotEmpty ? widget.staffCode : '—'})\n'
-          'Category: ${chosen.name}\n'
-          'Evidence: ${_evidence.length} compressed file(s)\n\n'
-          '${sendNow ? 'This will send immediately to Compliance Division and appear in your Compliance history.' : 'This will stay saved on your device and automatically send to Compliance Division when you submit this assessment.'}',
-      confirmLabel: sendNow ? 'Send Now' : 'Save on Device',
+          'Category: $categorySummary\n'
+          'Evidence: $totalMedia compressed file(s)\n\n'
+          '${sendNow ? 'This will send immediately to Compliance Division and appear in your Compliance history.' : 'These will stay saved on your device and automatically send to Compliance Division when you submit this assessment.'}',
+      confirmLabel: sendNow
+          ? (allReports.length > 1 ? 'Send All (${allReports.length})' : 'Send Now')
+          : (allReports.length > 1 ? 'Stage All (${allReports.length})' : 'Save on Device'),
       confirmColor: GlassPalette.rose,
       icon: sendNow ? Icons.send_rounded : Icons.save_alt_rounded,
     );
@@ -306,91 +502,28 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
 
     setState(() => _submitting = true);
     try {
-      final now = DateTime.now();
-      final shortRand =
-          (now.microsecondsSinceEpoch % 100000).toString().padLeft(5, '0');
-      final reportNumber =
-          'CMP-${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}-$shortRand';
-
-      final staff = widget.staff;
-      if (staff == null) {
-        if (mounted) {
-          setState(() => _submitting = false);
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Failed: Select a registered teacher from the Staff list first before sending an Academic exception.',
-              ),
-            ),
-          );
-        }
-        return;
-      }
-
-      final report = ComplianceReport(
-        id: _uuid.v4(),
-        reportNumber: reportNumber,
-        reporterName: user.fullName,
-        reporterRole: user.role.label,
-        incidentDate: widget.incidentDate,
-        weekNumber: widget.weekNumber,
-        term: store.complianceTerm,
-        exception: exceptionText.isNotEmpty ? exceptionText : chosen.name,
-        effect: effectText,
-        severity: 'MEDIUM',
-        category: chosen.name,
-        division: 'Academic',
-        targetType: 'staff',
-        violationLevel: 1,
-        reportedBy: user.id,
-        reporterId: user.id,
-        reportingOfficer: user.fullName,
-        staffId: staff.id,
-        staffName: teacherName,
-        staffCode: widget.staffCode.isNotEmpty
-            ? widget.staffCode
-            : staff.staffCode,
-        staffCategory: 'Academic Staff',
-        checkId: chosen.id,
-        classId: _cls?.id,
-        className: _cls?.name ?? '',
-        subjectId: _subj?.id,
-        subject: _subj?.name ?? '',
-        exceptionText: exceptionText.isNotEmpty ? exceptionText : chosen.name,
-        exceptionTags: [chosen.name],
-        effectText: effectText,
-        effectTags: const [],
-        complianceCheck: chosen.name,
-        staffGroup: staff.staffGroup.isNotEmpty
-            ? staff.staffGroup
-            : staff.effectiveDepartment(),
-        role: staff.role.isNotEmpty ? staff.role : 'Staff',
-        department: 'Academic',
-        assignedLocation: staff.assignedLocation,
-        session: store.complianceSession,
-        pendingMedia: List<MediaEvidenceItem>.from(_evidence),
-        synced: false,
-        createdAt: now.toUtc(),
-      );
-
       if (sendNow) {
-        final queuedOnline = await store.submitComplianceReport(report);
+        var allOnline = true;
+        for (final report in allReports) {
+          final queuedOnline = await store.submitComplianceReport(report);
+          if (!queuedOnline) allOnline = false;
+        }
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              queuedOnline
-                  ? 'Sending exception ${report.reportNumber} to Compliance Division...'
-                  : 'Saved offline: ${report.reportNumber}. Will send automatically when online.',
+              allOnline
+                  ? 'Sending ${allReports.length} exception${allReports.length == 1 ? '' : 's'} to Compliance Division...'
+                  : 'Saved ${allReports.length} exception${allReports.length == 1 ? '' : 's'} offline. Will send automatically when online.',
             ),
           ),
         );
-        Navigator.of(context).pop(null);
+        Navigator.of(context).pop(<ComplianceReport>[]);
         return;
       }
 
       if (!mounted) return;
-      Navigator.of(context).pop(report);
+      Navigator.of(context).pop(allReports);
     } catch (e) {
       if (!mounted) return;
       setState(() => _submitting = false);
@@ -460,7 +593,12 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
                   ),
                 ),
                 IconButton(
-                  onPressed: _submitting ? null : () => Navigator.pop(context),
+                  onPressed: _submitting
+                      ? null
+                      : () => Navigator.pop(
+                            context,
+                            List<ComplianceReport>.from(_queuedInSession),
+                          ),
                   icon: Icon(
                     Icons.close_rounded,
                     color: GlassPalette.inkSecondary(context),
@@ -468,6 +606,73 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
                 ),
               ],
             ),
+            if (_queuedInSession.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  color: GlassPalette.emerald.withValues(alpha: 0.12),
+                  border: Border.all(
+                    color: GlassPalette.emerald.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${_queuedInSession.length} Exception${_queuedInSession.length == 1 ? '' : 's'} Ready in This Batch',
+                      style: TextStyle(
+                        fontSize: 11.8,
+                        fontWeight: FontWeight.w800,
+                        color: GlassPalette.accentInk(
+                          context,
+                          GlassPalette.emerald,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    ...List.generate(_queuedInSession.length, (i) {
+                      final ex = _queuedInSession[i];
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${i + 1}. ${ex.category}${ex.pendingMedia.isNotEmpty ? ' (${ex.pendingMedia.length} media)' : ''}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: GlassPalette.inkPrimary(context),
+                                ),
+                              ),
+                            ),
+                            InkWell(
+                              onTap: _submitting
+                                  ? null
+                                  : () => setState(
+                                        () => _queuedInSession.removeAt(i),
+                                      ),
+                              child: const Padding(
+                                padding: EdgeInsets.all(3),
+                                child: Icon(
+                                  Icons.close_rounded,
+                                  size: 15,
+                                  color: GlassPalette.rose,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
 
             // Pre-filled Target Teacher Info
@@ -613,24 +818,43 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
             ],
             const SizedBox(height: 14),
 
-            // Exception Input (manual text only — no hardcoded tags)
-            Text(
-              'Exception',
-              style: TextStyle(
-                color: GlassPalette.inkPrimary(context),
-                fontSize: 13,
-                fontWeight: FontWeight.w800,
-              ),
+            // Exception Input + Dynamic AI-Style Auto-Fill Button
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Exception',
+                    style: TextStyle(
+                      color: GlassPalette.inkPrimary(context),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+                if (_selectedCheck != null)
+                  GlassPill(
+                    label: 'Auto-Fill Text',
+                    icon: Icons.auto_awesome_rounded,
+                    color: GlassPalette.violet,
+                    selected: true,
+                    fontSize: 11,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    onTap: _submitting ? null : _runAutoFill,
+                  ),
+              ],
             ),
             const SizedBox(height: 8),
             GlassTextField(
               controller: _exceptionCtrl,
               hint: 'Describe the exception observed...',
-              maxLines: 2,
+              maxLines: 3,
             ),
             const SizedBox(height: 14),
 
-            // Effect Input (manual text only — no hardcoded tags)
+            // Effect Input
             Text(
               'Effect',
               style: TextStyle(
@@ -660,26 +884,71 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: GlassPalette.cyan,
-                        foregroundColor: GlassPalette.bgDeep,
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                      ),
-                      onPressed: _submitting
-                          ? null
-                          : () => _launchCamera(video: false),
-                      icon: const Icon(Icons.camera_alt_rounded, size: 19),
-                      label: const Text(
-                        'Camera',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w800,
-                          fontSize: 14,
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: GlassPalette.cyan,
+                            foregroundColor: GlassPalette.bgDeep,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                          ),
+                          onPressed: _submitting
+                              ? null
+                              : () => _launchCamera(video: false),
+                          icon: const Icon(Icons.camera_alt_rounded, size: 18),
+                          label: const Text(
+                            'Camera',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13,
+                            ),
+                          ),
                         ),
                       ),
-                    ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: GlassPalette.inkPrimary(context),
+                            side: BorderSide(
+                              color: GlassPalette.cyan.withValues(alpha: 0.45),
+                            ),
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                          ),
+                          onPressed: _submitting ? null : _pickPhotoFromGallery,
+                          icon: const Icon(Icons.photo_library_rounded, size: 17),
+                          label: const Text(
+                            'Photo',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: GlassPalette.rose,
+                            side: BorderSide(
+                              color: GlassPalette.rose.withValues(alpha: 0.45),
+                            ),
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                          ),
+                          onPressed: _submitting ? null : _pickVideoFromGallery,
+                          icon: const Icon(Icons.video_library_rounded, size: 17),
+                          label: const Text(
+                            'Video',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                   if (_evidence.isNotEmpty) ...[
                     const SizedBox(height: 12),
@@ -795,6 +1064,36 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
             ),
             const SizedBox(height: 16),
 
+            // Add Another Exception (multi-exception support during assessment)
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor:
+                      GlassPalette.accentInk(context, GlassPalette.cyan),
+                  side: BorderSide(
+                    color: GlassPalette.cyan.withValues(alpha: 0.50),
+                  ),
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+                onPressed: _submitting || _selectedCheck == null
+                    ? null
+                    : _stageAndAddAnother,
+                icon: const Icon(Icons.add_circle_outline_rounded, size: 18),
+                label: const Text(
+                  'Add Another Exception for This Teacher',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+
             // Submit Exception Actions: Send Now to Compliance or Stage with Assessment
             Row(
               children: [
@@ -810,13 +1109,16 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
                         borderRadius: BorderRadius.circular(16),
                       ),
                     ),
-                    onPressed: _submitting || _selectedCheck == null
+                    onPressed: _submitting ||
+                            (_selectedCheck == null && _queuedInSession.isEmpty)
                         ? null
                         : () => _submit(sendNow: false),
                     icon: const Icon(Icons.save_alt_rounded, size: 18),
-                    label: const Text(
-                      'Stage',
-                      style: TextStyle(
+                    label: Text(
+                      _queuedInSession.isNotEmpty
+                          ? 'Stage (${_queuedInSession.length + (_exceptionCtrl.text.trim().isNotEmpty ? 1 : 0)})'
+                          : 'Stage',
+                      style: const TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w800,
                       ),
@@ -835,7 +1137,8 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
                         borderRadius: BorderRadius.circular(16),
                       ),
                     ),
-                    onPressed: _submitting || _selectedCheck == null
+                    onPressed: _submitting ||
+                            (_selectedCheck == null && _queuedInSession.isEmpty)
                         ? null
                         : () => _submit(sendNow: true),
                     icon: Icon(
@@ -845,7 +1148,11 @@ class _ExceptionReportSheetState extends State<ExceptionReportSheet> {
                       size: 18,
                     ),
                     label: Text(
-                      _submitting ? 'Sending...' : 'Send Now',
+                      _submitting
+                          ? 'Sending...'
+                          : (_queuedInSession.isNotEmpty
+                              ? 'Send All Now'
+                              : 'Send Now'),
                       style: const TextStyle(
                         fontSize: 14.5,
                         fontWeight: FontWeight.w800,

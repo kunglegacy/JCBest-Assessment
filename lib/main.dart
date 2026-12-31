@@ -19,13 +19,16 @@ import 'screens/directorate_home_screen.dart';
 import 'screens/history_screen.dart';
 import 'screens/officer_sheets_screen.dart';
 import 'screens/sign_in_screen.dart';
+import 'services/android_auto_update_service.dart';
 import 'services/app_update_service.dart';
 import 'services/date_guardrail.dart';
 import 'services/device_notification_bridge.dart';
 import 'services/web_biometrics.dart';
 import 'services/web_theme_color.dart';
+import 'services/web_url_router.dart';
 import 'state/appraisal_store.dart';
 import 'theme/glass_theme.dart';
+import 'widgets/android_update_dialog.dart';
 import 'widgets/glass_widgets.dart';
 import 'widgets/user_avatar.dart';
 import 'widgets/web_frontend_download_banner.dart';
@@ -87,9 +90,300 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
   bool _biometricUnlocked = false;
   bool _biometricPrompted = false;
   bool _isAuthenticatingBiometrics = false;
+  int _biometricFailedAttempts = 0;
+  bool _showBiometricPasswordFallback = false;
+  bool _isVerifyingFallbackPassword = false;
+  String? _biometricGateError;
+  final TextEditingController _fallbackPasswordCtrl = TextEditingController();
   bool _wentToBackground = false;
+  bool _webPathRestored = false;
+  bool _activeSessionCheckedOnBoot = false;
+  bool _showingOngoingPrompt = false;
+  bool _showingAndroidUpdateDialog = false;
+  Timer? _awayFromAssessTimer;
   String? _onboardPromptedUserId;
   String? _secretQuestionPromptedUserId;
+
+  bool get _isCurrentlyOnAssessScreen =>
+      (_store.isAdmin && _adminAssessOfficer != null) ||
+      (!_store.isAdmin && !_inAdminPanel && _tabIndex == 1);
+
+  void _syncCurrentWebPath() {
+    if (!kIsWeb || !_store.isAuthenticated) return;
+    if (_store.isAdmin) {
+      if (_inAdminPanel) return; // AdminPanelScreen syncs its own /admin/* tab path
+      if (_adminAssessOfficer != null) {
+        syncWebPath('/admin/assess/${_adminAssessOfficer!.id}');
+        return;
+      }
+      const adminPaths = [
+        '/admin/analysis',
+        '/admin/appraisal',
+        '/admin/exports',
+        '/account',
+      ];
+      final idx = _tabIndex.clamp(0, adminPaths.length - 1);
+      syncWebPath(adminPaths[idx]);
+    } else {
+      const officerPaths = [
+        '/home',
+        '/assess',
+        '/sheets',
+        '/history',
+        '/account',
+      ];
+      final idx = _tabIndex.clamp(0, officerPaths.length - 1);
+      syncWebPath(officerPaths[idx]);
+    }
+  }
+
+  void _tryRestoreInitialWebPath() {
+    if (!kIsWeb || _webPathRestored || !_store.isAuthenticated) return;
+    _webPathRestored = true;
+    final path = getCurrentWebPath().toLowerCase().replaceAll(RegExp(r'/$'), '');
+    if (path.isEmpty || path == '/') {
+      _syncCurrentWebPath();
+      return;
+    }
+    if (_store.isAdmin) {
+      if (path.startsWith('/admin/assess/')) {
+        final officerId = path.substring('/admin/assess/'.length).trim();
+        final found = _store.allProfiles.cast<UserProfile?>().firstWhere(
+              (p) => p?.id == officerId,
+              orElse: () => null,
+            );
+        if (found != null) {
+          _adminAssessOfficer = found;
+          return;
+        }
+      }
+      const panelMap = <String, int>{
+        '/admin/dashboard': 0,
+        '/admin': 0,
+        '/admin/teachers': 1,
+        '/admin/officers': 2,
+        '/admin/allocations': 3,
+        '/admin/unlocks': 4,
+        '/admin/review': 5,
+        '/admin/config': 6,
+        '/admin/android-app': 7,
+      };
+      if (panelMap.containsKey(path)) {
+        _inAdminPanel = true;
+        _adminPanelInitialTab = panelMap[path]!;
+        return;
+      }
+      if (path == '/admin/analysis') _tabIndex = 0;
+      else if (path == '/admin/appraisal') _tabIndex = 1;
+      else if (path == '/admin/exports') _tabIndex = 2;
+      else if (path == '/account') _tabIndex = 3;
+    } else {
+      if (path == '/home') _tabIndex = 0;
+      else if (path == '/assess') _tabIndex = 1;
+      else if (path == '/sheets') _tabIndex = 2;
+      else if (path == '/history') _tabIndex = 3;
+      else if (path == '/account') _tabIndex = 4;
+    }
+  }
+
+  Future<void> _resumeOngoingAssessment(Map<String, dynamic> snap) async {
+    final actingId = ((snap['actingOfficerId'] as String?) ?? '').trim();
+    final actingName = ((snap['actingOfficerName'] as String?) ?? '').trim().toLowerCase();
+    final allocId = ((snap['allocationId'] as String?) ?? '').trim();
+    final staffCode = ((snap['staffCode'] as String?) ?? '').trim().toUpperCase();
+    final draftId = ((snap['draftId'] as String?) ?? '').trim();
+
+    final matchedSlot = allocId.isNotEmpty
+        ? _store.allocations.cast<AllocationSlot?>().firstWhere(
+              (s) => s?.id == allocId,
+              orElse: () => null,
+            )
+        : null;
+
+    final matchedDraft = _store.manualDrafts.cast<AssessmentSubmission?>().firstWhere(
+          (d) =>
+              d != null &&
+              ((draftId.isNotEmpty && d.id == draftId) ||
+                  (allocId.isNotEmpty &&
+                      d.allocationId == allocId &&
+                      staffCode.isNotEmpty &&
+                      d.teacherCode.trim().toUpperCase() == staffCode)),
+          orElse: () => null,
+        );
+
+    if (_store.isAdmin) {
+      UserProfile? officer;
+      if (actingId.isNotEmpty) {
+        officer = _store.allProfiles.cast<UserProfile?>().firstWhere(
+              (p) => p?.id == actingId,
+              orElse: () => null,
+            );
+      }
+      if (officer == null && actingName.isNotEmpty) {
+        officer = _store.allProfiles.cast<UserProfile?>().firstWhere(
+              (p) => (p?.fullName ?? '').trim().toLowerCase() == actingName,
+              orElse: () => null,
+            );
+      }
+      if (officer == null && matchedSlot != null) {
+        officer = _store.allProfiles.cast<UserProfile?>().firstWhere(
+              (p) =>
+                  ((matchedSlot.officerId ?? '').isNotEmpty &&
+                      p?.id == matchedSlot.officerId) ||
+                  (p?.fullName ?? '').trim().toLowerCase() ==
+                      matchedSlot.officerName.trim().toLowerCase(),
+              orElse: () => null,
+            );
+      }
+      if (officer != null && mounted) {
+        setState(() {
+          _inAdminPanel = false;
+          _adminAssessOfficer = officer;
+          _boundSlot = matchedSlot;
+          _boundTeacherCode = staffCode.isNotEmpty ? staffCode : null;
+          _draftToResume = matchedDraft;
+          _assessRouteNonce++;
+        });
+        return;
+      }
+    }
+    if (mounted) {
+      setState(() {
+        _inAdminPanel = false;
+        _boundSlot = matchedSlot;
+        _boundTeacherCode = staffCode.isNotEmpty ? staffCode : null;
+        _draftToResume = matchedDraft;
+        _tabIndex = 1;
+        _assessRouteNonce++;
+      });
+    }
+  }
+
+  Future<void> _showContinueAssessmentPrompt(Map<String, dynamic> snap) async {
+    if (!mounted || _showingOngoingPrompt || _isCurrentlyOnAssessScreen) return;
+    final ctx = _navKey.currentContext;
+    if (ctx == null) return;
+    _showingOngoingPrompt = true;
+    final teacherName = ((snap['teacherName'] as String?) ?? '').trim();
+    final code = ((snap['staffCode'] as String?) ?? '').trim().toUpperCase();
+    final label = teacherName.isNotEmpty
+        ? (code.isNotEmpty && !teacherName.contains(code) ? '$teacherName ($code)' : teacherName)
+        : (code.isNotEmpty ? 'Code $code' : 'your current teacher');
+    final isCtrl = (snap['isControlRoom'] as bool?) == true;
+    try {
+      final go = await showDialog<bool>(
+        context: ctx,
+        builder: (dCtx) => AlertDialog(
+          backgroundColor: GlassPalette.surfaceDialog(dCtx),
+          title: Row(
+            children: [
+              Icon(
+                isCtrl ? Icons.videocam_rounded : Icons.timer_rounded,
+                color: isCtrl ? GlassPalette.amber : GlassPalette.cyan,
+                size: 20,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Ongoing Assessment',
+                  style: TextStyle(
+                    color: GlassPalette.inkPrimary(dCtx),
+                    fontWeight: FontWeight.w800,
+                    fontSize: 16,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          content: Text(
+            'You have an ongoing ${isCtrl ? "Control Room " : ""}assessment for $label. Would you like to continue assessing now?',
+            style: TextStyle(
+              fontSize: 13.5,
+              color: GlassPalette.inkSecondary(dCtx),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dCtx).pop(false),
+              child: const Text('Later'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: GlassPalette.cyan,
+                foregroundColor: GlassPalette.bgDeep,
+              ),
+              onPressed: () => Navigator.of(dCtx).pop(true),
+              child: const Text(
+                'Continue Assessment',
+                style: TextStyle(fontWeight: FontWeight.w800),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (go == true) {
+        await _resumeOngoingAssessment(snap);
+      }
+    } finally {
+      _showingOngoingPrompt = false;
+    }
+  }
+
+  Future<void> _checkOngoingAssessmentOnResume({required bool fromAppResume}) async {
+    if (!_store.isAuthenticated) return;
+    final snap = await _store.loadActiveAssessmentSession();
+    if (snap == null || !mounted) return;
+    final snapDate = DateTime.tryParse((snap['date'] as String?) ?? '');
+    if (snapDate == null ||
+        DateGuardrail.isFutureDate(snapDate) ||
+        DateGuardrail.isPastSixAmNextDayCutoff(snapDate)) {
+      await _store.saveActiveAssessmentSession(null);
+      await DeviceNotificationBridge.cancelScheduledNotification(9105);
+      await DeviceNotificationBridge.cancelScheduledNotification(9130);
+      await DeviceNotificationBridge.cancelScheduledNotification(9160);
+      return;
+    }
+    if (_isCurrentlyOnAssessScreen) {
+      _awayFromAssessTimer?.cancel();
+      return;
+    }
+    final wasInAssess = (snap['inAssessScreen'] as bool?) == true;
+    if (!fromAppResume && wasInAssess) {
+      // On boot / cold restart while actively assessing: stay right in the assessment session room
+      await _resumeOngoingAssessment(snap);
+      return;
+    }
+    if (fromAppResume) {
+      // Returned to app from background/lock while not on Assess screen: prompt immediately
+      await _showContinueAssessmentPrompt(snap);
+      return;
+    }
+  }
+
+  void _syncAwayFromAssessTimer() {
+    if (_isCurrentlyOnAssessScreen) {
+      _awayFromAssessTimer?.cancel();
+      _awayFromAssessTimer = null;
+      return;
+    }
+    if (_awayFromAssessTimer?.isActive == true) return;
+    _awayFromAssessTimer = Timer(const Duration(minutes: 2), () async {
+      if (!mounted || _isCurrentlyOnAssessScreen || !_store.isAuthenticated) return;
+      final snap = await _store.loadActiveAssessmentSession();
+      if (snap == null) return;
+      final snapDate = DateTime.tryParse((snap['date'] as String?) ?? '');
+      if (snapDate == null ||
+          DateGuardrail.isFutureDate(snapDate) ||
+          DateGuardrail.isPastSixAmNextDayCutoff(snapDate)) {
+        await _store.saveActiveAssessmentSession(null);
+        await DeviceNotificationBridge.cancelScheduledNotification(9105);
+        await DeviceNotificationBridge.cancelScheduledNotification(9130);
+        await DeviceNotificationBridge.cancelScheduledNotification(9160);
+        return;
+      }
+      await _showContinueAssessmentPrompt(snap);
+    });
+  }
 
   @override
   void initState() {
@@ -102,6 +396,9 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
       _store.initialize();
       AppUpdateService.instance.startMonitoring();
       _initDeviceNotifications();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_checkAndroidRemoteUpdate());
+      });
     }
     _notifTapSub = DeviceNotificationBridge.onNotificationTap.listen((route) {
       handleNotificationRoute(route);
@@ -129,6 +426,26 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
     final launchRoute = await DeviceNotificationBridge.initialize();
     if (launchRoute != null && launchRoute.isNotEmpty) {
       handleNotificationRoute(launchRoute);
+    }
+  }
+
+  Future<void> _checkAndroidRemoteUpdate() async {
+    if (!AndroidAutoUpdateService.instance.isSupportedAndroid) return;
+    if (AndroidAutoUpdateService.instance.hasPendingPermissionInstall) {
+      final resumed = await AndroidAutoUpdateService.instance
+          .resumePendingInstallIfPermitted();
+      if (resumed) return;
+    }
+    if (_showingAndroidUpdateDialog) return;
+    final cfg = await AndroidAutoUpdateService.instance.checkForUpdate();
+    if (cfg == null || !mounted) return;
+    final dialogCtx = _navKey.currentContext ?? context;
+    if (!dialogCtx.mounted) return;
+    _showingAndroidUpdateDialog = true;
+    try {
+      await showAndroidUpdateDialog(dialogCtx, cfg);
+    } finally {
+      _showingAndroidUpdateDialog = false;
     }
   }
 
@@ -172,6 +489,10 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
         } else if (uri.path == '/appraisal') {
           _inAdminPanel = false;
           _tabIndex = 1; // Appraisal tab
+        } else if (uri.path == '/assess') {
+          unawaited(_store.loadActiveAssessmentSession().then((snap) {
+            if (snap != null) _resumeOngoingAssessment(snap);
+          }));
         }
       } else if (uri.host == 'officer' && !_store.isAdmin) {
         _inAdminPanel = false;
@@ -217,6 +538,7 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
 
   @override
   void dispose() {
+    _awayFromAssessTimer?.cancel();
     _noticeSub?.cancel();
     _notifTapSub?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -238,8 +560,10 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
       }
     } else if (state == AppLifecycleState.resumed) {
       AppUpdateService.instance.checkForUpdate();
+      unawaited(_checkAndroidRemoteUpdate());
       if (_store.isAuthenticated) {
         unawaited(_store.evaluateNotificationsNow());
+        unawaited(_checkOngoingAssessmentOnResume(fromAppResume: true));
       }
       final wasBackgrounded = _wentToBackground;
       _wentToBackground = false;
@@ -291,12 +615,76 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
       }
       if (ok) {
         await _store.markBiometricUnlockedNow();
-        if (mounted) setState(() => _biometricUnlocked = true);
+        if (mounted) {
+          setState(() {
+            _biometricUnlocked = true;
+            _biometricFailedAttempts = 0;
+            _showBiometricPasswordFallback = false;
+            _biometricGateError = null;
+            _fallbackPasswordCtrl.clear();
+          });
+        }
+      } else if (mounted) {
+        final nextFails = _biometricFailedAttempts + 1;
+        setState(() {
+          _biometricFailedAttempts = nextFails;
+          if (nextFails >= 2) {
+            _showBiometricPasswordFallback = true;
+            _biometricGateError =
+                'Biometrics failed twice. We recommend unlocking with your password below.';
+          } else {
+            _biometricGateError = 'Verification cancelled or failed. Try again.';
+          }
+        });
       }
     } catch (_) {
-      // Allow retry via button
+      if (mounted) {
+        final nextFails = _biometricFailedAttempts + 1;
+        setState(() {
+          _biometricFailedAttempts = nextFails;
+          if (nextFails >= 2) {
+            _showBiometricPasswordFallback = true;
+            _biometricGateError =
+                'Biometrics failed twice. We recommend unlocking with your password below.';
+          } else {
+            _biometricGateError = 'Verification failed. Try again.';
+          }
+        });
+      }
     } finally {
       _isAuthenticatingBiometrics = false;
+    }
+  }
+
+  Future<void> _unlockWithFallbackPassword() async {
+    final pwd = _fallbackPasswordCtrl.text;
+    if (pwd.isEmpty || _isVerifyingFallbackPassword) return;
+    setState(() {
+      _isVerifyingFallbackPassword = true;
+      _biometricGateError = null;
+    });
+    try {
+      await _store.verifyCurrentPassword(pwd);
+      await _store.markBiometricUnlockedNow();
+      if (mounted) {
+        setState(() {
+          _biometricUnlocked = true;
+          _biometricFailedAttempts = 0;
+          _showBiometricPasswordFallback = false;
+          _biometricGateError = null;
+          _fallbackPasswordCtrl.clear();
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _biometricGateError = 'Incorrect password. Please try again.';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isVerifyingFallbackPassword = false);
+      }
     }
   }
 
@@ -321,7 +709,7 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
 
   Future<void> _promptSelectOfficerForAssess(BuildContext context) async {
     final officers = _store.allProfiles
-        .where((p) => !p.isAdmin && p.isActive)
+        .where((p) => p.isDirectorateOfficer && p.isActive)
         .toList()
       ..sort((a, b) => a.fullName.compareTo(b.fullName));
     if (officers.isEmpty) {
@@ -556,12 +944,77 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
                                 color: GlassPalette.inkMuted(context),
                               ),
                             ),
-                            const SizedBox(height: 20),
-                            FilledButton.icon(
-                              onPressed: _triggerBiometricUnlock,
-                              icon: const Icon(Icons.lock_open_rounded),
-                              label: const Text('Unlock with Biometrics'),
-                            ),
+                            if (_biometricGateError != null) ...[
+                              const SizedBox(height: 14),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 9,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.redAccent.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: Colors.redAccent.withValues(alpha: 0.35),
+                                  ),
+                                ),
+                                child: Text(
+                                  _biometricGateError!,
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.redAccent,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 18),
+                            if (_showBiometricPasswordFallback) ...[
+                              TextField(
+                                controller: _fallbackPasswordCtrl,
+                                obscureText: true,
+                                onSubmitted: (_) => _unlockWithFallbackPassword(),
+                                decoration: const InputDecoration(
+                                  labelText: 'Account Password',
+                                  prefixIcon: Icon(Icons.key_rounded),
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              SizedBox(
+                                width: double.infinity,
+                                child: FilledButton.icon(
+                                  onPressed: _isVerifyingFallbackPassword
+                                      ? null
+                                      : _unlockWithFallbackPassword,
+                                  icon: _isVerifyingFallbackPassword
+                                      ? const SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : const Icon(Icons.lock_open_rounded),
+                                  label: Text(
+                                    _isVerifyingFallbackPassword
+                                        ? 'Verifying...'
+                                        : 'Unlock with Password',
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              TextButton.icon(
+                                onPressed: _triggerBiometricUnlock,
+                                icon: const Icon(Icons.fingerprint_rounded, size: 18),
+                                label: const Text('Try Biometrics Again'),
+                              ),
+                            ] else
+                              FilledButton.icon(
+                                onPressed: _triggerBiometricUnlock,
+                                icon: const Icon(Icons.lock_open_rounded),
+                                label: const Text('Unlock with Biometrics'),
+                              ),
                             const SizedBox(height: 10),
                             TextButton(
                               onPressed: () => _store.signOut(),
@@ -604,6 +1057,15 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
               }
 
           final isAdmin = _store.isAdmin;
+          _tryRestoreInitialWebPath();
+          if (!_activeSessionCheckedOnBoot) {
+            _activeSessionCheckedOnBoot = true;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              unawaited(_checkOngoingAssessmentOnResume(fromAppResume: false));
+            });
+          }
+          _syncAwayFromAssessTimer();
+          _syncCurrentWebPath();
           if (isAdmin && _inAdminPanel) {
             return GlassBackdrop(
               key: const ValueKey('root_glass_backdrop'),
@@ -697,15 +1159,26 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
                       ),
                       Expanded(
                         child: AssessScreen(
-                          key: ValueKey('admin_assess_${officer.id}'),
+                          key: ValueKey('admin_assess_${officer.id}_$_assessRouteNonce'),
                           store: _store,
                           initialCategory: _activeCategory,
+                          boundSlot: _boundSlot,
+                          boundTeacherCode: _boundTeacherCode,
+                          draftToResume: _draftToResume,
                           targetOfficer: officer,
                           assessedByAdminName: _store.currentUser?.fullName,
-                          onSubmitted: () =>
-                              setState(() => _adminAssessOfficer = null),
-                          onSavedDraft: () =>
-                              setState(() => _adminAssessOfficer = null),
+                          onSubmitted: () => setState(() {
+                            _boundSlot = null;
+                            _boundTeacherCode = null;
+                            _draftToResume = null;
+                            _adminAssessOfficer = null;
+                          }),
+                          onSavedDraft: () => setState(() {
+                            _boundSlot = null;
+                            _boundTeacherCode = null;
+                            _draftToResume = null;
+                            _adminAssessOfficer = null;
+                          }),
                         ),
                       ),
                     ],
@@ -791,7 +1264,8 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
                         AdminExportCenterScreen(store: _store),
                         AccountSettingsScreen(
                           store: _store,
-                          onOpenAdminPanel: !isDesktop
+                          onOpenAdminPanel: !isDesktop &&
+                                  (_store.currentUser?.isSuperAdmin ?? false)
                               ? () => setState(() => _inAdminPanel = true)
                               : null,
                           onOpenAdminAssess: !isDesktop
@@ -867,9 +1341,11 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
                                 user: _store.currentUser,
                                 termTitle: _store.config.termTitle,
                                 onTap: (idx) => setState(() => _tabIndex = idx),
-                                onOpenAdminPanel: isAdmin
-                                    ? () => setState(() => _inAdminPanel = true)
-                                    : null,
+                                onOpenAdminPanel:
+                                    (_store.currentUser?.isSuperAdmin ?? false)
+                                        ? () =>
+                                            setState(() => _inAdminPanel = true)
+                                        : null,
                                 onOpenAdminAssess: isAdmin
                                     ? () =>
                                         _promptSelectOfficerForAssess(context)
@@ -884,10 +1360,13 @@ class _JcAppraisalAppState extends State<JcAppraisalApp>
                                       onOpenAccount: () => setState(
                                         () => _tabIndex = navItems.length - 1,
                                       ),
-                                      onOpenAdminPanel: isAdmin
-                                          ? () =>
-                                              setState(() => _inAdminPanel = true)
-                                          : null,
+                                      onOpenAdminPanel:
+                                          (_store.currentUser?.isSuperAdmin ??
+                                                  false)
+                                              ? () => setState(
+                                                    () => _inAdminPanel = true,
+                                                  )
+                                              : null,
                                       onOpenAdminAssess: isAdmin
                                           ? () => _promptSelectOfficerForAssess(
                                                 context,

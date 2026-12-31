@@ -22,7 +22,7 @@ class SupabaseService {
       'is_resident, is_leadership, created_at';
   static const String _staffCols =
       'id, staff_code, name, department, staff_group, role, school_section, '
-      'assigned_location, subjects, active, leadership_role, is_hod, '
+      'allocation_level, assigned_location, subjects, active, leadership_role, is_hod, '
       'is_head_staff, night_code, night_class_day, is_saturday_teacher, is_assessable_teacher';
   static const String _classCols = 'id, name, section, order_index';
   static const String _subjectCols = 'id, name, code, department, discipline_group';
@@ -377,6 +377,51 @@ class SupabaseService {
     return _unwrapFunctionData(res);
   }
 
+  /// Reads the Appraisal Android APK release metadata from the shared
+  /// `public.app_releases` table (`id = 'appraisal_android_apk'`).
+  Future<Map<String, String>> fetchAndroidAppRelease({
+    String releaseId = 'appraisal_android_apk',
+  }) async {
+    try {
+      final row = await _client
+          .from('app_releases')
+          .select('download_url, version, release_notes')
+          .eq('id', releaseId)
+          .maybeSingle();
+      if (row == null) return const {};
+      return {
+        'download_url': (row['download_url'] ?? '').toString().trim(),
+        'version': (row['version'] ?? '').toString().trim(),
+        'release_notes': (row['release_notes'] ?? '').toString().trim(),
+      };
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// Upserts the Appraisal Android APK release row in `public.app_releases`.
+  Future<void> saveAndroidAppRelease({
+    required String downloadUrl,
+    String version = '',
+    String releaseNotes = '',
+    String releaseId = 'appraisal_android_apk',
+  }) async {
+    final cleanUrl = downloadUrl.trim();
+    final uid = _client.auth.currentUser?.id;
+    await _client.from('app_releases').upsert({
+      'id': releaseId,
+      'app_name': 'JC-BEST Appraisal',
+      'download_url': cleanUrl,
+      'file_name': 'JCBest_Appraisal.apk',
+      'version': version.trim().isEmpty ? 'v1.0' : version.trim(),
+      'package_name': 'com.jcbest.appraisal',
+      'release_notes': releaseNotes.trim(),
+      'is_active': cleanUrl.isNotEmpty,
+      if (uid != null) 'updated_by': uid,
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
+    });
+  }
+
   /// Reads Compliance's canonical `public.system_settings` (`current_term`, `current_session`, `current_week`).
   Future<Map<String, String>> fetchComplianceSystemSettings() async {
     try {
@@ -611,6 +656,8 @@ class SupabaseService {
     };
     final fullPayload = {
       ...basePayload,
+      if (staff.allocationLevel.trim().isNotEmpty)
+        'allocation_level': staff.allocationLevel.trim(),
       'leadership_role': staff.leadershipRole.dbValue,
       'is_hod': staff.isHod,
       'is_head_staff': staff.isHeadStaff,
@@ -635,7 +682,8 @@ class SupabaseService {
           e.message.contains('is_head_staff') ||
           e.message.contains('night_code') ||
           e.message.contains('night_class_day') ||
-          e.message.contains('is_saturday_teacher')) {
+          e.message.contains('is_saturday_teacher') ||
+          e.message.contains('allocation_level')) {
         final row = isNew
             ? await _client.from('staff').insert(basePayload).select().single()
             : await _client
@@ -1552,7 +1600,11 @@ class SupabaseService {
         .order('order_index', ascending: true);
     return (rows as List<dynamic>)
         .map((r) => ComplianceCheckItem.fromJson(r as Map<String, dynamic>))
-        .where((c) => c.id.isNotEmpty && c.name.isNotEmpty)
+        .where((c) =>
+            c.id.isNotEmpty &&
+            c.name.isNotEmpty &&
+            !c.id.toUpperCase().startsWith('DIS') &&
+            c.areaId.toLowerCase() != 'discipline')
         .toList();
   }
 

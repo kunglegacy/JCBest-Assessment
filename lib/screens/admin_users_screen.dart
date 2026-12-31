@@ -108,10 +108,12 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
         else
           ...filtered.map((user) {
             final isProtected = user.id == store.currentUser?.id || user.isOwner;
+            final showAsAdmin =
+                user.isAdmin && !(user.isOwner && store.currentUser?.isOwner != true);
             final statusColor =
                 user.isSuspended ? GlassPalette.rose : GlassPalette.emerald;
             final roleColor =
-                user.isAdmin ? GlassPalette.amber : GlassPalette.cyan;
+                showAsAdmin ? GlassPalette.amber : GlassPalette.cyan;
 
             return GlassCard(
               margin: const EdgeInsets.only(bottom: 10),
@@ -167,8 +169,8 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                     runSpacing: 8,
                     children: [
                       GlassPill(
-                        label: user.role.label,
-                        icon: user.isAdmin
+                        label: user.displayRoleLabelFor(store.currentUser),
+                        icon: showAsAdmin
                             ? Icons.verified_user_rounded
                             : Icons.badge_rounded,
                         color: roleColor,

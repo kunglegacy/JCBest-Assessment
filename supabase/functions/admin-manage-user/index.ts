@@ -675,40 +675,84 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    // Verify caller identity & active Appraisal Admin role for Appraisal-only actions
-    const { data: callerRole, error: roleErr } = await adminClient
-      .from('appraisal_user_roles')
-      .select('user_id, full_name, app_role, status, is_owner')
-      .eq('user_id', callerId)
-      .maybeSingle();
+    // -------------------------------------------------------------------------
+    // UNIFIED ADMIN ACTION: RESET PASSWORD (works from Appraisal & Compliance)
+    // -------------------------------------------------------------------------
+    if (action === 'reset_password') {
+      const perm = await isUnifiedAdmin(adminClient, callerId, callerEmail);
+      if (!perm.isAdmin) {
+        return jsonResponse(
+          { error: 'Forbidden: active Admin role required to reset passwords.' },
+          403,
+        );
+      }
 
-    if (roleErr || !callerRole) {
-      return jsonResponse({ error: 'Caller appraisal role not found.' }, 403);
-    }
-    const isAdmin =
-      callerRole.status === 'active' &&
-      (callerRole.app_role === 'appraisal_super_admin' ||
-        callerRole.app_role === 'appraisal_admin' ||
-        callerRole.is_owner === true);
+      const rawUserId = String(payload.user_id ?? '').trim();
+      const rawEmail = String(payload.email ?? '').trim().toLowerCase();
+      const newPassword = String(payload.new_password ?? '12345678');
+      if (!rawUserId && !rawEmail) {
+        return jsonResponse({ error: 'user_id or email is required.' }, 400);
+      }
+      if (newPassword.length < 6) {
+        return jsonResponse(
+          { error: 'Password must be at least 6 characters.' },
+          400,
+        );
+      }
 
-    if (!isAdmin) {
-      return jsonResponse(
-        { error: 'Forbidden: active Appraisal Admin role required.' },
-        403,
+      const target = await resolveUserSecret(adminClient, {
+        userId: rawUserId || undefined,
+        email: rawEmail || undefined,
+      });
+      if (!target.found) {
+        return jsonResponse({ error: 'Target user not found.' }, 404);
+      }
+      if (target.isOwner && !perm.isOwner && target.userId !== callerId) {
+        return jsonResponse(
+          { error: 'The Owner account password is protected and cannot be reset by another user.' },
+          403,
+        );
+      }
+
+      const { error: resetErr } = await adminClient.auth.admin.updateUserById(
+        target.userId,
+        { password: newPassword, email_confirm: true },
       );
+      if (resetErr) {
+        return jsonResponse({ error: resetErr.message }, 400);
+      }
+
+      return jsonResponse({ reset: true, user_id: target.userId, email: target.email });
     }
 
+    // -------------------------------------------------------------------------
+    // UNIFIED ADMIN ACTION: CREATE USER (auto-syncs Appraisal <-> Compliance)
+    // -------------------------------------------------------------------------
     if (action === 'create') {
+      const perm = await isUnifiedAdmin(adminClient, callerId, callerEmail);
+      if (!perm.isAdmin) {
+        return jsonResponse(
+          { error: 'Forbidden: active Admin role required to create users.' },
+          403,
+        );
+      }
+
       const email = String(payload.email ?? '').trim().toLowerCase();
       const password = String(payload.password ?? '');
-      const fullName = String(payload.full_name ?? '').trim().toUpperCase();
-      const rawRole = String(payload.app_role ?? payload.role ?? 'appraisal_officer');
+      const fullName = String(payload.full_name ?? payload.display_name ?? '').trim().toUpperCase();
+      const rawRole = String(payload.app_role ?? payload.role ?? 'appraisal_officer').toLowerCase();
       const appRole =
-        rawRole === 'appraisal_super_admin' && callerRole.is_owner
+        (rawRole === 'appraisal_super_admin' || rawRole === 'super_admin') && perm.isOwner
           ? 'appraisal_super_admin'
-          : rawRole === 'appraisal_admin' || rawRole === 'admin'
+          : (rawRole === 'appraisal_admin' || rawRole === 'admin')
             ? 'appraisal_admin'
             : 'appraisal_officer';
+      const complianceRole =
+        (rawRole === 'appraisal_super_admin' || rawRole === 'super_admin') && perm.isOwner
+          ? 'super_admin'
+          : (rawRole === 'appraisal_admin' || rawRole === 'admin')
+            ? 'admin'
+            : 'standard';
       const dutyMode =
         payload.duty_mode === 'control_room'
           ? 'control_room'
@@ -734,35 +778,41 @@ Deno.serve(async (req: Request) => {
             email_confirm: true,
             user_metadata: {
               full_name: fullName,
+              display_name: fullName,
               appraisal_role: appRole,
+              role: complianceRole,
               duty_mode: dutyMode,
             },
           });
 
-        if (!createErr && created.user) {
+        if (!createErr && created?.user?.id) {
           targetUserId = created.user.id;
           createdNewAuth = true;
+        } else if (createErr) {
+          const msg = (createErr.message ?? '').toLowerCase();
+          const isAlreadyRegistered =
+            msg.includes('already') ||
+            msg.includes('exists') ||
+            msg.includes('registered') ||
+            msg.includes('duplicate');
+          if (!isAlreadyRegistered) {
+            return jsonResponse(
+              { error: createErr.message || 'Could not create login account.' },
+              400,
+            );
+          }
         }
       }
 
-      // If user already exists in the shared school Auth pool (e.g., Compliance app),
-      // find and link them into `appraisal_user_roles` cleanly without failing!
       if (!targetUserId) {
-        const { data: listRes, error: listErr } =
-          await adminClient.auth.admin.listUsers({ page: 1, perPage: 1000 });
-        if (listErr) {
-          return jsonResponse({ error: listErr.message }, 400);
-        }
-        const existingAuth = listRes.users.find(
-          (u) => (u.email ?? '').trim().toLowerCase() === email,
-        );
-        if (!existingAuth) {
+        const existingAuth = await findAuthUserByEmail(adminClient, email);
+        if (!existingAuth?.id) {
           return jsonResponse(
             {
               error:
                 password.length < 6
                   ? 'Password must be at least 6 characters for a new user.'
-                  : 'Could not create or locate auth user.',
+                  : 'Could not create or verify login account. Please try again.',
             },
             400,
           );
@@ -770,31 +820,311 @@ Deno.serve(async (req: Request) => {
         targetUserId = existingAuth.id;
       }
 
-      const row = {
-        user_id: targetUserId,
-        email,
-        full_name: fullName,
-        app_role: appRole,
-        duty_mode: dutyMode,
-        is_resident: isResident,
-        is_leadership: isLeadership,
-        status: 'active',
-      };
-
-      const { data: savedProfile, error: upsertErr } = await adminClient
-        .from('appraisal_user_roles')
-        .upsert(row, { onConflict: 'user_id' })
-        .select()
-        .single();
-
-      if (upsertErr) {
+      // Hard verification: NEVER write to SQL tables unless auth.users actually holds targetUserId
+      const { data: verifiedAuth, error: verifyAuthErr } =
+        await adminClient.auth.admin.getUserById(targetUserId);
+      if (verifyAuthErr || !verifiedAuth?.user?.id) {
         if (createdNewAuth) {
-          await adminClient.auth.admin.deleteUser(targetUserId);
+          await adminClient.auth.admin.deleteUser(targetUserId).catch(() => {});
         }
-        return jsonResponse({ error: upsertErr.message }, 400);
+        return jsonResponse(
+          { error: 'Login account verification failed. Account was not created; please retry.' },
+          400,
+        );
       }
 
-      return jsonResponse({ profile: savedProfile }, 201);
+      const rollbackNewUser = async () => {
+        if (!createdNewAuth || !targetUserId) return;
+        await adminClient.from('appraisal_user_roles').delete().eq('user_id', targetUserId);
+        await adminClient.from('user_roles').delete().eq('user_id', targetUserId);
+        await adminClient.auth.admin.deleteUser(targetUserId).catch(() => {});
+      };
+
+      // 1. Ensure Appraisal row exists (preserve existing Appraisal role if already present)
+      let savedProfile: Record<string, unknown> | null = null;
+      const { data: existingAppr } = await adminClient
+        .from('appraisal_user_roles')
+        .select('*')
+        .eq('user_id', targetUserId)
+        .maybeSingle();
+
+      if (existingAppr) {
+        savedProfile = existingAppr as Record<string, unknown>;
+      } else {
+        const { data: insertedAppr, error: apprErr } = await adminClient
+          .from('appraisal_user_roles')
+          .upsert(
+            {
+              user_id: targetUserId,
+              email,
+              full_name: fullName,
+              app_role: appRole,
+              duty_mode: dutyMode,
+              is_resident: isResident,
+              is_leadership: isLeadership,
+              status: 'active',
+            },
+            { onConflict: 'user_id' },
+          )
+          .select()
+          .single();
+        if (apprErr) {
+          await rollbackNewUser();
+          return jsonResponse({ error: apprErr.message }, 400);
+        }
+        savedProfile = insertedAppr as Record<string, unknown>;
+      }
+
+      // 2. Ensure Compliance row exists (preserve existing Compliance role if already present)
+      const { data: existingComp } = await adminClient
+        .from('user_roles')
+        .select('user_id')
+        .eq('user_id', targetUserId)
+        .maybeSingle();
+
+      if (!existingComp) {
+        const { error: compErr } = await adminClient
+          .from('user_roles')
+          .insert({
+            user_id: targetUserId,
+            email,
+            display_name: fullName,
+            role: complianceRole,
+            status: 'Active',
+            is_verified: true,
+            ...(payload.department ? { department: String(payload.department).trim() } : {}),
+          });
+        if (compErr) {
+          await rollbackNewUser();
+          return jsonResponse(
+            { error: `Directorate registry sync failed: ${compErr.message}` },
+            400,
+          );
+        }
+      }
+
+      return jsonResponse({
+        profile: savedProfile,
+        user_id: targetUserId,
+        email,
+        compliance_synced: true,
+        appraisal_synced: Boolean(savedProfile),
+      }, 201);
+    }
+
+    // -------------------------------------------------------------------------
+    // UNIFIED ADMIN ACTION: SET STATUS (SUSPEND / REACTIVATE)
+    // Works from Appraisal, Compliance Web, and Compliance Android — including
+    // legacy orphan rows that exist in SQL tables without an auth.users record.
+    // -------------------------------------------------------------------------
+    if (action === 'set_status') {
+      const perm = await isUnifiedAdmin(adminClient, callerId, callerEmail);
+      if (!perm.isAdmin) {
+        return jsonResponse(
+          { error: 'Forbidden: active Admin role required to update account status.' },
+          403,
+        );
+      }
+
+      const targetUserId = String(payload.user_id ?? '').trim();
+      const rawEmail = String(payload.email ?? '').trim().toLowerCase();
+      const rawStatus = String(payload.status ?? 'active').trim().toLowerCase();
+      const isSuspended = rawStatus === 'suspended' || rawStatus === 'inactive';
+      const apprStatus = isSuspended ? 'suspended' : 'active';
+      const compStatus = isSuspended ? 'Suspended' : 'Active';
+
+      if (!targetUserId) {
+        return jsonResponse({ error: 'user_id is required.' }, 400);
+      }
+      if (targetUserId === callerId && isSuspended) {
+        return jsonResponse({ error: 'You cannot suspend your own account.' }, 400);
+      }
+
+      const [apprRes, compRes] = await Promise.all([
+        adminClient
+          .from('appraisal_user_roles')
+          .select('user_id, is_owner, email, full_name')
+          .eq('user_id', targetUserId)
+          .maybeSingle(),
+        adminClient
+          .from('user_roles')
+          .select('user_id, is_owner, is_founder, email, display_name')
+          .eq('user_id', targetUserId)
+          .maybeSingle(),
+      ]);
+
+      const targetEmail = String(
+        apprRes.data?.email ?? compRes.data?.email ?? rawEmail,
+      ).trim().toLowerCase();
+
+      if (
+        apprRes.data?.is_owner === true ||
+        compRes.data?.is_owner === true ||
+        compRes.data?.is_founder === true ||
+        (targetEmail && isOwnerEmail(targetEmail))
+      ) {
+        return jsonResponse({ error: 'Owner account cannot be suspended.' }, 403);
+      }
+
+      let updatedAppraisalRow: Record<string, unknown> | null = null;
+      if (apprRes.data) {
+        const { data: updated, error: updErr } = await adminClient
+          .from('appraisal_user_roles')
+          .update({ status: apprStatus })
+          .eq('user_id', targetUserId)
+          .select()
+          .maybeSingle();
+        if (updErr) {
+          return jsonResponse({ error: updErr.message }, 400);
+        }
+        updatedAppraisalRow = (updated as Record<string, unknown> | null) ?? null;
+      }
+
+      if (compRes.data) {
+        const { error: compUpdErr } = await adminClient
+          .from('user_roles')
+          .update({
+            status: compStatus,
+            is_verified: !isSuspended,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('user_id', targetUserId);
+        if (compUpdErr) {
+          return jsonResponse({ error: compUpdErr.message }, 400);
+        }
+      }
+
+      // Ban/unban in Auth if the login account exists; never fail on legacy orphan SQL rows
+      let authSynced = false;
+      try {
+        const { error: banErr } = await adminClient.auth.admin.updateUserById(
+          targetUserId,
+          { ban_duration: isSuspended ? '876600h' : 'none' },
+        );
+        if (!banErr) authSynced = true;
+      } catch (_) {}
+
+      return jsonResponse({
+        updated: true,
+        user_id: targetUserId,
+        status: apprStatus,
+        auth_synced: authSynced,
+        profile: updatedAppraisalRow,
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // UNIFIED ADMIN ACTION: DELETE USER (PERMANENT REMOVAL)
+    // Removes from Appraisal, Compliance Registry, and Login Auth. Cleanly
+    // deletes legacy orphan SQL rows even if the Auth record is already absent.
+    // -------------------------------------------------------------------------
+    if (action === 'delete') {
+      const perm = await isUnifiedAdmin(adminClient, callerId, callerEmail);
+      if (!perm.isAdmin) {
+        return jsonResponse(
+          { error: 'Forbidden: active Admin role required to delete users.' },
+          403,
+        );
+      }
+
+      const targetUserId = String(payload.user_id ?? '').trim();
+      const rawEmail = String(payload.email ?? '').trim().toLowerCase();
+      if (!targetUserId) {
+        return jsonResponse({ error: 'user_id is required.' }, 400);
+      }
+      if (targetUserId === callerId) {
+        return jsonResponse({ error: 'You cannot delete your own account.' }, 400);
+      }
+
+      const [apprRes, compRes] = await Promise.all([
+        adminClient
+          .from('appraisal_user_roles')
+          .select('user_id, full_name, email, is_owner')
+          .eq('user_id', targetUserId)
+          .maybeSingle(),
+        adminClient
+          .from('user_roles')
+          .select('user_id, display_name, email, is_owner, is_founder')
+          .eq('user_id', targetUserId)
+          .maybeSingle(),
+      ]);
+
+      const targetEmail = String(
+        apprRes.data?.email ?? compRes.data?.email ?? rawEmail,
+      ).trim().toLowerCase();
+
+      if (
+        apprRes.data?.is_owner === true ||
+        compRes.data?.is_owner === true ||
+        compRes.data?.is_founder === true ||
+        (targetEmail && isOwnerEmail(targetEmail))
+      ) {
+        return jsonResponse({ error: 'Owner account cannot be deleted.' }, 403);
+      }
+
+      // 1. Delete from Appraisal registry
+      const { error: delApprErr } = await adminClient
+        .from('appraisal_user_roles')
+        .delete()
+        .eq('user_id', targetUserId);
+      if (delApprErr) {
+        return jsonResponse({ error: delApprErr.message }, 400);
+      }
+
+      // 2. Delete from Compliance registry
+      const { error: delCompErr } = await adminClient
+        .from('user_roles')
+        .delete()
+        .eq('user_id', targetUserId);
+      if (delCompErr) {
+        return jsonResponse({ error: delCompErr.message }, 400);
+      }
+
+      // 3. Delete from Auth (ignore "user not found" so orphan SQL rows are cleanly removable)
+      let authDeleted = false;
+      const { error: delAuthErr } =
+        await adminClient.auth.admin.deleteUser(targetUserId);
+      if (delAuthErr) {
+        const msg = (delAuthErr.message ?? '').toLowerCase();
+        const notFound =
+          msg.includes('not found') ||
+          msg.includes('does not exist') ||
+          delAuthErr.status === 404;
+        if (!notFound) {
+          return jsonResponse({ error: delAuthErr.message }, 400);
+        }
+      } else {
+        authDeleted = true;
+      }
+
+      return jsonResponse({
+        deleted: true,
+        user_id: targetUserId,
+        auth_deleted: authDeleted,
+      });
+    }
+
+    // Verify caller identity & active Appraisal Admin role for Appraisal-only actions
+    const { data: callerRole, error: roleErr } = await adminClient
+      .from('appraisal_user_roles')
+      .select('user_id, full_name, app_role, status, is_owner')
+      .eq('user_id', callerId)
+      .maybeSingle();
+
+    if (roleErr || !callerRole) {
+      return jsonResponse({ error: 'Caller appraisal role not found.' }, 403);
+    }
+    const isAdmin =
+      callerRole.status === 'active' &&
+      (callerRole.app_role === 'appraisal_super_admin' ||
+        callerRole.app_role === 'appraisal_admin' ||
+        callerRole.is_owner === true);
+
+    if (!isAdmin) {
+      return jsonResponse(
+        { error: 'Forbidden: active Appraisal Admin role required.' },
+        403,
+      );
     }
 
     if (action === 'update') {
@@ -865,120 +1195,6 @@ Deno.serve(async (req: Request) => {
         .catch(() => {});
 
       return jsonResponse({ profile: updated });
-    }
-
-    if (action === 'set_status') {
-      const targetUserId = String(payload.user_id ?? '').trim();
-      const status = payload.status === 'suspended' ? 'suspended' : 'active';
-
-      if (!targetUserId) {
-        return jsonResponse({ error: 'user_id is required.' }, 400);
-      }
-      if (targetUserId === callerId && status === 'suspended') {
-        return jsonResponse({ error: 'You cannot suspend your own account.' }, 400);
-      }
-
-      const { data: existing } = await adminClient
-        .from('appraisal_user_roles')
-        .select('is_owner, email, full_name')
-        .eq('user_id', targetUserId)
-        .maybeSingle();
-
-      if (
-        existing?.is_owner ||
-        (existing?.email ?? '').toLowerCase() === 'ifeanyiof360@gmail.com'
-      ) {
-        return jsonResponse({ error: 'Owner account cannot be suspended.' }, 403);
-      }
-
-      const { data: updated, error: updErr } = await adminClient
-        .from('appraisal_user_roles')
-        .update({ status })
-        .eq('user_id', targetUserId)
-        .select()
-        .single();
-
-      if (updErr) {
-        return jsonResponse({ error: updErr.message }, 400);
-      }
-
-      return jsonResponse({ profile: updated });
-    }
-
-    if (action === 'delete') {
-      const targetUserId = String(payload.user_id ?? '').trim();
-      if (!targetUserId) {
-        return jsonResponse({ error: 'user_id is required.' }, 400);
-      }
-      if (targetUserId === callerId) {
-        return jsonResponse({ error: 'You cannot delete your own account.' }, 400);
-      }
-
-      const { data: existing } = await adminClient
-        .from('appraisal_user_roles')
-        .select('full_name, email, is_owner')
-        .eq('user_id', targetUserId)
-        .maybeSingle();
-
-      if (
-        existing?.is_owner ||
-        (existing?.email ?? '').toLowerCase() === 'ifeanyiof360@gmail.com'
-      ) {
-        return jsonResponse({ error: 'Owner account cannot be deleted.' }, 403);
-      }
-
-      const { error: delRoleErr } = await adminClient
-        .from('appraisal_user_roles')
-        .delete()
-        .eq('user_id', targetUserId);
-
-      if (delRoleErr) {
-        return jsonResponse({ error: delRoleErr.message }, 400);
-      }
-
-      // Remove from Compliance user_roles if present, and permanently remove from auth.users
-      await adminClient
-        .from('user_roles')
-        .delete()
-        .eq('user_id', targetUserId);
-
-      const { error: delAuthErr } =
-        await adminClient.auth.admin.deleteUser(targetUserId);
-      if (delAuthErr) {
-        return jsonResponse({ error: delAuthErr.message }, 400);
-      }
-
-      return jsonResponse({ deleted: true, user_id: targetUserId });
-    }
-
-    if (action === 'reset_password') {
-      const targetUserId = String(payload.user_id ?? '').trim();
-      const newPassword = String(payload.new_password ?? '12345678');
-      if (!targetUserId) {
-        return jsonResponse({ error: 'user_id is required.' }, 400);
-      }
-      if (newPassword.length < 6) {
-        return jsonResponse(
-          { error: 'Password must be at least 6 characters.' },
-          400,
-        );
-      }
-
-      const { data: existing } = await adminClient
-        .from('appraisal_user_roles')
-        .select('full_name, email')
-        .eq('user_id', targetUserId)
-        .maybeSingle();
-
-      const { error: resetErr } = await adminClient.auth.admin.updateUserById(
-        targetUserId,
-        { password: newPassword },
-      );
-      if (resetErr) {
-        return jsonResponse({ error: resetErr.message }, 400);
-      }
-
-      return jsonResponse({ reset: true, user_id: targetUserId });
     }
 
     return jsonResponse({ error: `Unknown action: ${action}` }, 400);

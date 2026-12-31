@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import '../models/phase2_models.dart';
 import '../services/allocation_engine.dart';
 import '../state/appraisal_store.dart';
 import '../theme/glass_theme.dart';
@@ -90,7 +89,6 @@ class _AdminConfigScreenState extends State<AdminConfigScreen> {
   late int _deleteRecordsWeekThreshold;
   late Map<LocationCategory, int> _capacities;
   bool _saving = false;
-  String? _updatingOfficerId;
 
   @override
   void initState() {
@@ -332,9 +330,6 @@ class _AdminConfigScreenState extends State<AdminConfigScreen> {
         .where((p) => p.isActive)
         .toList()
       ..sort((a, b) => a.fullName.compareTo(b.fullName));
-    final eligibleCount =
-        allActiveUsers.where((p) => p.isEligibleForAllocation).length;
-    final leadershipCount = allActiveUsers.where((p) => p.isLeadership).length;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 110),
@@ -917,222 +912,6 @@ class _AdminConfigScreenState extends State<AdminConfigScreen> {
           ),
         ),
         const SizedBox(height: 14),
-
-        // 3. Officer Eligibility Quick Controls (Residency & Leadership, including Admin)
-        GlassCard(
-          tintColor: GlassPalette.violet,
-          tintAlpha: 0.09,
-          borderColor: GlassPalette.violet.withValues(alpha: 0.30),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    Icons.verified_user_outlined,
-                    color: GlassPalette.accentInk(context, GlassPalette.violet),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Officer Eligibility (Residency & Leadership)',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                        color: GlassPalette.inkPrimary(context),
-                      ),
-                    ),
-                  ),
-                  GlassPill(
-                    label: '$eligibleCount Assessing',
-                    color: GlassPalette.emerald,
-                    selected: true,
-                    fontSize: 10.5,
-                  ),
-                  const SizedBox(width: 6),
-                  GlassPill(
-                    label: '$leadershipCount Leadership',
-                    color: GlassPalette.amber,
-                    selected: true,
-                    fontSize: 10.5,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              if (allActiveUsers.isEmpty)
-                Text(
-                  'No active users found.',
-                  style: TextStyle(
-                    color: GlassPalette.inkMuted(context),
-                    fontSize: 13,
-                  ),
-                )
-              else
-                ...allActiveUsers.map((officer) {
-                  final busyThis = _updatingOfficerId == officer.id;
-                  return Container(
-                    margin: const EdgeInsets.only(bottom: 8),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(14),
-                      color: GlassPalette.subtleTileBg(context),
-                      border: Border.all(
-                        color: officer.isLeadership
-                            ? GlassPalette.amber.withValues(alpha: 0.38)
-                            : GlassPalette.subtleTileBorder(context),
-                      ),
-                    ),
-                    child: Wrap(
-                      spacing: 10,
-                      runSpacing: 8,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        SizedBox(
-                          width: 210,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                officer.fullName,
-                                style: TextStyle(
-                                  color: GlassPalette.inkPrimary(context),
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 13,
-                                ),
-                              ),
-                              Text(
-                                officer.role.label,
-                                style: TextStyle(
-                                  color: officer.isAdmin
-                                      ? GlassPalette.accentInk(
-                                          context,
-                                          GlassPalette.amber,
-                                        )
-                                      : GlassPalette.inkMuted(context),
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        SizedBox(
-                          width: 140,
-                          child: DropdownButtonFormField<bool>(
-                            initialValue: officer.isResident,
-                            dropdownColor: GlassPalette.surfaceDialog(context),
-                            isDense: true,
-                            style: TextStyle(
-                              color: GlassPalette.inkPrimary(context),
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                            ),
-                            decoration: const InputDecoration(
-                              labelText: 'Residency',
-                              isDense: true,
-                              contentPadding: EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 8,
-                              ),
-                            ),
-                            items: const [
-                              DropdownMenuItem(
-                                value: false,
-                                child: Text('Off School'),
-                              ),
-                              DropdownMenuItem(
-                                value: true,
-                                child: Text('On School'),
-                              ),
-                            ],
-                            onChanged: busyThis
-                                ? null
-                                : (v) async {
-                                    if (v == null || v == officer.isResident) {
-                                      return;
-                                    }
-                                    setState(
-                                      () => _updatingOfficerId = officer.id,
-                                    );
-                                    try {
-                                      await store.quickUpdateOfficerFlags(
-                                        officer,
-                                        isResident: v,
-                                      );
-                                    } finally {
-                                      if (mounted) {
-                                        setState(
-                                          () => _updatingOfficerId = null,
-                                        );
-                                      }
-                                    }
-                                  },
-                          ),
-                        ),
-                        SizedBox(
-                          width: 130,
-                          child: DropdownButtonFormField<bool>(
-                            initialValue: officer.isLeadership,
-                            dropdownColor: GlassPalette.surfaceDialog(context),
-                            isDense: true,
-                            style: TextStyle(
-                              color: GlassPalette.inkPrimary(context),
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                            ),
-                            decoration: const InputDecoration(
-                              labelText: 'Leadership',
-                              isDense: true,
-                              contentPadding: EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 8,
-                              ),
-                            ),
-                            items: const [
-                              DropdownMenuItem(
-                                value: false,
-                                child: Text('No'),
-                              ),
-                              DropdownMenuItem(
-                                value: true,
-                                child: Text('Yes'),
-                              ),
-                            ],
-                            onChanged: busyThis
-                                ? null
-                                : (v) async {
-                                    if (v == null ||
-                                        v == officer.isLeadership) {
-                                      return;
-                                    }
-                                    setState(
-                                      () => _updatingOfficerId = officer.id,
-                                    );
-                                    try {
-                                      await store.quickUpdateOfficerFlags(
-                                        officer,
-                                        isLeadership: v,
-                                      );
-                                    } finally {
-                                      if (mounted) {
-                                        setState(
-                                          () => _updatingOfficerId = null,
-                                        );
-                                      }
-                                    }
-                                  },
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                }),
-            ],
-          ),
-        ),
       ],
     );
   }

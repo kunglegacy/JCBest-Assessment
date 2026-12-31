@@ -13,9 +13,13 @@ class WebFrontendDownloadBanner extends StatefulWidget {
   const WebFrontendDownloadBanner({
     super.key,
     this.margin = const EdgeInsets.only(bottom: 12),
+    this.onCacheUserData,
+    this.extraUrls = const [],
   });
 
   final EdgeInsetsGeometry margin;
+  final Future<void> Function()? onCacheUserData;
+  final List<String> extraUrls;
 
   @override
   State<WebFrontendDownloadBanner> createState() =>
@@ -36,6 +40,8 @@ class _WebFrontendDownloadBannerState extends State<WebFrontendDownloadBanner> {
     });
 
     final ok = await WebFrontendCache.downloadAll(
+      onCacheUserData: widget.onCacheUserData,
+      extraUrls: widget.extraUrls,
       onProgress: (done, total) {
         if (mounted) {
           setState(() {

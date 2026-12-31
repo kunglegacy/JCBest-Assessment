@@ -1997,7 +1997,7 @@ class AppraisalExcelService {
     final out = <String>[];
 
     final sortedOfficers = officers
-        .where((o) => !o.isAdmin && o.isActive)
+        .where((o) => o.isDirectorateOfficer && o.isActive)
         .toList()
       ..sort((a, b) => a.fullName.compareTo(b.fullName));
 

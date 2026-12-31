@@ -6,7 +6,8 @@ import 'package:image/image.dart' as img;
 import 'package:uuid/uuid.dart';
 import '../models/compliance_models.dart';
 import 'media_compressor_stub.dart'
-    if (dart.library.io) 'media_compressor_io.dart';
+    if (dart.library.io) 'media_compressor_io.dart'
+    if (dart.library.js_interop) 'media_compressor_web.dart';
 
 /// High-efficiency ~80%+ image & video compression service designed to
 /// dramatically cut upload/storage size while preserving sharp visual details
@@ -73,30 +74,38 @@ class MediaCompressionService {
     );
   }
 
-  /// Compresses captured video using H.264 MediumQuality on mobile (~80%+ smaller)
-  /// or compressed WebM/MP4 stream on Web.
+  /// Compresses captured or picked video on BOTH native mobile (H.264 hardware
+  /// via video_compress) and Web browsers (Canvas + MediaRecorder transcoder).
   static Future<MediaEvidenceItem> compressVideoXFile(XFile file) async {
     final rawBytes = await file.readAsBytes();
     final originalSize = rawBytes.lengthInBytes;
 
-    Uint8List outBytes = rawBytes;
-    var contentType = 'video/mp4';
-    var ext = 'mp4';
+    final lower = file.name.toLowerCase();
+    var contentType = file.mimeType?.isNotEmpty == true
+        ? file.mimeType!
+        : (lower.endsWith('.webm')
+            ? 'video/webm'
+            : lower.endsWith('.mov')
+                ? 'video/quicktime'
+                : 'video/mp4');
+    var ext = contentType.contains('webm')
+        ? 'webm'
+        : contentType.contains('quicktime')
+            ? 'mov'
+            : 'mp4';
 
-    if (!kIsWeb && file.path.isNotEmpty) {
-      final nativeRes = await compressVideoNativeFile(file.path);
-      if (nativeRes != null && nativeRes.bytes.isNotEmpty) {
-        outBytes = nativeRes.bytes;
-        contentType = nativeRes.contentType;
-        ext = nativeRes.extension;
-      }
-    } else if (kIsWeb) {
-      // camera_web records compressed WebM/MP4 via browser MediaRecorder
-      final lower = file.name.toLowerCase();
-      if (lower.endsWith('.webm')) {
-        contentType = 'video/webm';
-        ext = 'webm';
-      }
+    Uint8List outBytes = rawBytes;
+    final compressed = await compressVideoPlatform(
+      path: kIsWeb ? null : file.path,
+      rawBytes: rawBytes,
+      mimeType: contentType,
+    );
+    if (compressed != null &&
+        compressed.bytes.isNotEmpty &&
+        compressed.bytes.lengthInBytes < originalSize) {
+      outBytes = compressed.bytes;
+      contentType = compressed.contentType;
+      ext = compressed.extension;
     }
 
     final name = 'evidence_vid_${DateTime.now().millisecondsSinceEpoch}.$ext';

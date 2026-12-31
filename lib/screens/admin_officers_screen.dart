@@ -324,8 +324,10 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                     runSpacing: 6,
                     children: [
                       GlassPill(
-                        label: user.role.label,
-                        color: user.isAdmin
+                        label: user.displayRoleLabelFor(store.currentUser),
+                        color: (user.isAdmin &&
+                                !(user.isOwner &&
+                                    store.currentUser?.isOwner != true))
                             ? GlassPalette.amber
                             : GlassPalette.cyan,
                         fontSize: 10.5,
@@ -359,7 +361,7 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                             : GlassPalette.amber,
                         fontSize: 10.5,
                       ),
-                      if (!user.isAdmin) ...[
+                      if (user.isDirectorateOfficer) ...[
                         GlassPill(
                           label: '${_timeFilter.label}: $ratioStr',
                           icon: Icons.fact_check_rounded,
@@ -1098,10 +1100,12 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
     var role = UserRole.directorate;
     var isResident = false;
     var isLeadership = false;
+    var dialogBusy = false;
     String? errorMsg;
 
     await showDialog<void>(
       context: context,
+      barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) => AlertDialog(
           backgroundColor: GlassPalette.surfaceDialog(ctx),
@@ -1217,7 +1221,7 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
+              onPressed: dialogBusy ? null : () => Navigator.of(ctx).pop(),
               child: const Text('Cancel'),
             ),
             ElevatedButton(
@@ -1225,7 +1229,7 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                 backgroundColor: GlassPalette.cyan,
                 foregroundColor: GlassPalette.bgDeep,
               ),
-              onPressed: _busy
+              onPressed: (_busy || dialogBusy)
                   ? null
                   : () async {
                       final name = nameCtrl.text.trim();
@@ -1250,6 +1254,10 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                         icon: Icons.person_add_alt_1_rounded,
                       );
                       if (!confirmed || !ctx.mounted) return;
+                      setDlgState(() {
+                        dialogBusy = true;
+                        errorMsg = null;
+                      });
                       setState(() => _busy = true);
                       try {
                         await widget.store.createUser(
@@ -1270,12 +1278,17 @@ class _AdminOfficersScreenState extends State<AdminOfficersScreen> {
                           );
                         }
                       } catch (e) {
-                        setDlgState(() => errorMsg = 'Failed: $e');
+                        if (ctx.mounted) {
+                          setDlgState(() {
+                            dialogBusy = false;
+                            errorMsg = 'Failed: $e';
+                          });
+                        }
                       } finally {
                         if (mounted) setState(() => _busy = false);
                       }
                     },
-              child: Text(_busy ? 'Creating...' : 'Create User'),
+              child: Text((_busy || dialogBusy) ? 'Creating...' : 'Create User'),
             ),
           ],
         ),

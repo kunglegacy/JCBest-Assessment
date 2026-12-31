@@ -48,23 +48,53 @@ class WebBiometrics {
     return buf;
   }
 
+  static String? _validRpId() {
+    try {
+      final loc = _window['location'] as JSObject?;
+      final host = (loc?['hostname'] as JSString?)?.toDart ?? '';
+      if (host.isEmpty) return null;
+      final isIp = RegExp(r'^(\d{1,3}\.){3}\d{1,3}$').hasMatch(host) ||
+          host.contains(':');
+      return isIp ? null : host;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static bool _isIpOrigin() {
+    try {
+      final loc = _window['location'] as JSObject?;
+      final host = (loc?['hostname'] as JSString?)?.toDart ?? '';
+      return RegExp(r'^(\d{1,3}\.){3}\d{1,3}$').hasMatch(host) ||
+          host == '[::1]';
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<bool> registerAndVerify({
     required String userId,
     required String userName,
   }) async {
     try {
-      if (!await isAvailable()) return false;
+      if (_isIpOrigin()) return false;
       final nav = _window['navigator'] as JSObject?;
       final creds = nav?['credentials'] as JSObject?;
       if (creds == null) return false;
 
       final challenge = _randomBytes(32);
-      final userIdBytes = Uint8List.fromList(utf8.encode(userId));
+      final encodedId = utf8.encode(userId);
+      final userIdBytes = Uint8List.fromList(
+        encodedId.length > 64 ? encodedId.sublist(0, 64) : encodedId,
+      );
       final cleanName = userName.trim().isEmpty ? 'officer' : userName.trim();
+      final rpId = _validRpId();
+      final rp = <String, Object?>{'name': 'JC-BEST Appraisal'};
+      if (rpId != null) rp['id'] = rpId;
 
       final publicKey = <String, Object?>{
         'challenge': challenge,
-        'rp': <String, Object?>{'name': 'JC-BEST Appraisal'},
+        'rp': rp,
         'user': <String, Object?>{
           'id': userIdBytes,
           'name': cleanName,
@@ -77,7 +107,8 @@ class WebBiometrics {
         'authenticatorSelection': <String, Object?>{
           'authenticatorAttachment': 'platform',
           'userVerification': 'required',
-          'residentKey': 'preferred',
+          'residentKey': 'discouraged',
+          'requireResidentKey': false,
         },
         'timeout': 60000,
       }.jsify();
@@ -108,7 +139,7 @@ class WebBiometrics {
 
   static Future<bool> authenticate({required String userId}) async {
     try {
-      if (!await isAvailable()) return false;
+      if (_isIpOrigin()) return false;
       final storage = _window['localStorage'] as JSObject?;
       final storedJs = storage?.callMethod<JSString?>(
         'getItem'.toJS,
@@ -125,21 +156,22 @@ class WebBiometrics {
 
       final credId = base64Url.decode(base64Url.normalize(storedB64));
       final challenge = _randomBytes(32);
+      final rpId = _validRpId();
 
-      final publicKey = <String, Object?>{
+      final publicKeyMap = <String, Object?>{
         'challenge': challenge,
         'allowCredentials': <Map<String, Object?>>[
           {
             'type': 'public-key',
             'id': credId,
-            'transports': <String>['internal'],
           },
         ],
         'userVerification': 'required',
         'timeout': 60000,
-      }.jsify();
+      };
+      if (rpId != null) publicKeyMap['rpId'] = rpId;
 
-      final options = <String, Object?>{'publicKey': publicKey}.jsify();
+      final options = <String, Object?>{'publicKey': publicKeyMap}.jsify();
       final promise = creds.callMethod<JSPromise<JSAny?>>('get'.toJS, options);
       final assertion = await promise.toDart;
       return assertion != null && !assertion.isUndefinedOrNull;

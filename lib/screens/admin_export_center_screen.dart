@@ -114,7 +114,7 @@ class _AdminExportCenterScreenState extends State<AdminExportCenterScreen> {
 
     final officerNames = <String>{
       for (final p in store.allProfiles)
-        if (p.role == UserRole.directorate && p.fullName.trim().isNotEmpty)
+        if (p.isDirectorateOfficer && p.fullName.trim().isNotEmpty)
           p.fullName.trim(),
       for (final a in store.allocations)
         if (a.officerName.trim().isNotEmpty) a.officerName.trim(),

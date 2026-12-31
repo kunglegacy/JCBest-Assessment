@@ -243,13 +243,11 @@ class _InAppCameraDialogState extends State<InAppCameraDialog> {
       final picker = ImagePicker();
       if (_videoMode) {
         final vid = await picker.pickVideo(
-          source: ImageSource.camera,
-          maxDuration: const Duration(seconds: 45),
+          source: ImageSource.gallery,
+          maxDuration: const Duration(seconds: 60),
         );
         if (vid != null) {
-          final compressed = await MediaCompressionService.compressVideoXFile(
-            XFile(vid.path, name: vid.name),
-          );
+          final compressed = await MediaCompressionService.compressVideoXFile(vid);
           if (mounted) Navigator.of(context).pop(compressed);
           return;
         }

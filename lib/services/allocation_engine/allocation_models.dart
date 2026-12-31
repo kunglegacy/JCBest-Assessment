@@ -88,6 +88,7 @@ class TeacherCode {
     this.genderWing = NightGenderWing.mixed,
     this.programCategory = AssessmentCategory.nurseryPrimary,
     this.schoolLevel = TeacherSchoolLevel.seniorSecondary,
+    this.allocationLevel = TeacherAllocationLevel.seniorSecondary,
   });
 
   final String code;
@@ -101,6 +102,7 @@ class TeacherCode {
   final NightGenderWing genderWing;
   final AssessmentCategory programCategory;
   final TeacherSchoolLevel schoolLevel;
+  final TeacherAllocationLevel allocationLevel;
 
   /// Chronological dropdown label: e.g. `"PRI-01 - ORYA EMMANUEL"`.
   String get formattedDropdownLabel {
@@ -199,20 +201,29 @@ class TeacherCode {
           staffCode: code,
         );
 
+    final allocLevel = staff != null
+        ? staff.allocationLevelEnum
+        : TeacherAllocationLevelX.fromRaw(
+            level.dbValue,
+            staffCode: code,
+          );
+
     final TeacherSection section;
-    if (code.startsWith('NUR') ||
-        dept.contains('NURSERY') ||
-        level == TeacherSchoolLevel.nurseryKg) {
+    if (allocLevel == TeacherAllocationLevel.nurseryKg ||
+        code.startsWith('NUR') ||
+        dept.contains('NURSERY')) {
       section = TeacherSection.nursery;
-    } else if (t.category == AssessmentCategory.nurseryPrimary ||
+    } else if (allocLevel == TeacherAllocationLevel.juniorPrimary ||
+        allocLevel == TeacherAllocationLevel.seniorPrimary ||
+        allocLevel == TeacherAllocationLevel.snrJnrPrimary ||
+        t.category == AssessmentCategory.nurseryPrimary ||
         code.startsWith('PRI') ||
-        code.startsWith('SAT-P') ||
-        level == TeacherSchoolLevel.juniorPrimary ||
-        level == TeacherSchoolLevel.seniorPrimary) {
+        code.startsWith('SAT-P')) {
       section = TeacherSection.primary;
-    } else if (level == TeacherSchoolLevel.juniorSecondary ||
-        dept.contains('JNR') ||
-        dept.contains('JUNIOR')) {
+    } else if (allocLevel == TeacherAllocationLevel.juniorSecondary ||
+        (allocLevel != TeacherAllocationLevel.snrJnrSecondary &&
+            allocLevel != TeacherAllocationLevel.seniorSecondary &&
+            (dept.contains('JNR') || dept.contains('JUNIOR')))) {
       section = TeacherSection.juniorSec;
     } else {
       section = TeacherSection.seniorSec;
@@ -227,10 +238,12 @@ class TeacherCode {
       locCat = isControlHint || dept.contains('PRIMARY CONT')
           ? LocationCategory.primaryControlRoom
           : LocationCategory.classroomPri;
-    } else if (section == TeacherSection.juniorSec) {
+    } else if (allocLevel == TeacherAllocationLevel.juniorSecondary) {
       locCat = isControlHint
           ? LocationCategory.jnrSecControlRoom
           : LocationCategory.classroomSec;
+    } else if (allocLevel == TeacherAllocationLevel.snrJnrSecondary) {
+      locCat = LocationCategory.classroomSec;
     } else {
       locCat = isControlHint
           ? LocationCategory.snrSecControlRoom
@@ -259,6 +272,7 @@ class TeacherCode {
       ),
       programCategory: t.category,
       schoolLevel: level,
+      allocationLevel: allocLevel,
     );
   }
 }
@@ -393,8 +407,8 @@ class AllocationEngineConfig {
       positionLabel: 'JNR SEC CONT.ROOM',
       dutyMode: DutyMode.controlRoom,
       programCategory: AssessmentCategory.secondary,
-      baseCapacity: 5,
-      effortPerCode: 0.200,
+      baseCapacity: 7,
+      effortPerCode: 1.0 / 7.0, // ~0.143 (aligned with SNR SEC. CONT.ROOM)
     ),
     LocationCategory.classroomPriSec: LocationProfile(
       category: LocationCategory.classroomPriSec,

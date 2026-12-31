@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import '../services/pwa_display_helper.dart';
+import 'android_app_download_screen.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:local_auth/local_auth.dart';
 import '../models/phase2_models.dart';
@@ -645,8 +647,8 @@ class _AccountSettingsScreenState extends State<AccountSettingsScreen> {
               const SizedBox(height: 12),
             ],
 
-            // Admin Panel Entry Card (Mobile & Tablet access via Account)
-            if (store.isAdmin &&
+            // Admin Panel Entry Card (Super Admin / Owner only)
+            if ((store.currentUser?.isSuperAdmin ?? false) &&
                 (onOpenAdminPanel != null || onExitAdminPanel != null)) ...[
               GlassCard(
                 tintColor: GlassPalette.violet,
@@ -747,8 +749,68 @@ class _AccountSettingsScreenState extends State<AccountSettingsScreen> {
             ),
             const SizedBox(height: 16),
 
+            if (kIsWeb && !isStandalonePwa() && !isIosBrowser()) ...[
+              GlassCard(
+                key: const ValueKey('android_app_download_card'),
+                tintColor: GlassPalette.emerald,
+                tintAlpha: 0.08,
+                borderColor: GlassPalette.emerald.withValues(alpha: 0.30),
+                onTap: () => AndroidAppDownloadScreen.open(context, store),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        color: GlassPalette.emerald.withValues(alpha: 0.16),
+                      ),
+                      child: Icon(
+                        Icons.android_rounded,
+                        size: 22,
+                        color: GlassPalette.accentInk(
+                          context,
+                          GlassPalette.emerald,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Android App',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              color: GlassPalette.inkPrimary(context),
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Download APK & install instructions',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: GlassPalette.inkMuted(context),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      color: GlassPalette.inkSecondary(context),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
+
             // Sign Out (centered)
             GlassCard(
+              key: const ValueKey('account_sign_out_card'),
               tintColor: GlassPalette.rose,
               tintAlpha: 0.08,
               borderColor: GlassPalette.rose.withValues(alpha: 0.30),

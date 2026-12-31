@@ -838,6 +838,9 @@ class AppraisalConfig {
     this.locationCapacities = const {},
     this.defaultDeleteRecordsWeekThreshold = 7,
     this.visibleWeeks,
+    this.androidAppUrl = '',
+    this.androidAppVersion = '',
+    this.androidAppNotes = '',
   }) : _termStartDate = termStartDate;
 
   final String termTitle;
@@ -881,14 +884,41 @@ class AppraisalConfig {
   /// (including empty `{}`), ONLY the weeks inside this set are visible to users.
   final Set<int>? visibleWeeks;
 
-  bool isWeekVisibleToOfficers(int weekNumber) {
+  /// Owner-managed Android APK download metadata stored inside `allocation_config`.
+  final String androidAppUrl;
+  final String androidAppVersion;
+  final String androidAppNotes;
+
+  /// Returns `true` when [weekNumber] is the current calendar week, a past
+  /// week, or the upcoming week starting within the next 3 days (Fri–Sun,
+  /// West Africa Time UTC+1), so officers never see an empty allocation if an
+  /// admin forgets to manually open the next week.
+  bool isWeekAutoOpened(int weekNumber, {DateTime? now}) {
+    if (weekNumber < 1 || weekNumber > totalWeeks) return false;
+    final ref = now ?? DateTime.now().toUtc().add(const Duration(hours: 1));
+    final activeWeek = weekForDate(ref);
+    if (weekNumber <= activeWeek) return true;
+    return ref.weekday >= DateTime.friday && weekNumber == activeWeek + 1;
+  }
+
+  bool isWeekVisibleToOfficers(int weekNumber, {DateTime? now}) {
+    if (isWeekAutoOpened(weekNumber, now: now)) return true;
     final allowed = visibleWeeks;
     if (allowed == null) return true;
     return allowed.contains(weekNumber);
   }
 
-  Set<int> get effectiveVisibleWeeks =>
-      visibleWeeks ?? Set<int>.from(List.generate(totalWeeks, (i) => i + 1));
+  Set<int> get effectiveVisibleWeeks {
+    final base =
+        visibleWeeks ?? Set<int>.from(List.generate(totalWeeks, (i) => i + 1));
+    final result = Set<int>.from(base);
+    for (var wk = 1; wk <= totalWeeks; wk++) {
+      if (isWeekAutoOpened(wk)) {
+        result.add(wk);
+      }
+    }
+    return result;
+  }
 
   String get cbtDaysSummary {
     if (cbtDays.isEmpty) return 'None';
@@ -920,6 +950,14 @@ class AppraisalConfig {
         'delete_records_week_threshold': defaultDeleteRecordsWeekThreshold,
         if (visibleWeeks != null)
           'visible_weeks': (visibleWeeks!.toList()..sort()),
+        if (androidAppUrl.trim().isNotEmpty ||
+            androidAppVersion.trim().isNotEmpty ||
+            androidAppNotes.trim().isNotEmpty)
+          'android_app': {
+            'download_url': androidAppUrl.trim(),
+            'version': androidAppVersion.trim(),
+            'notes': androidAppNotes.trim(),
+          },
       };
 
   static AppraisalConfig fromConfigMaps({
@@ -997,6 +1035,15 @@ class AppraisalConfig {
           ((ac['delete_records_week_threshold'] as num?)?.toInt() ?? 7)
               .clamp(1, 14),
       visibleWeeks: parsedVisibleWeeks,
+      androidAppUrl: (ac['android_app'] is Map)
+          ? (ac['android_app']['download_url'] ?? '').toString().trim()
+          : '',
+      androidAppVersion: (ac['android_app'] is Map)
+          ? (ac['android_app']['version'] ?? '').toString().trim()
+          : '',
+      androidAppNotes: (ac['android_app'] is Map)
+          ? (ac['android_app']['notes'] ?? '').toString().trim()
+          : '',
     );
   }
 
@@ -1049,6 +1096,9 @@ class AppraisalConfig {
     int? defaultDeleteRecordsWeekThreshold,
     Set<int>? visibleWeeks,
     bool clearVisibleWeeks = false,
+    String? androidAppUrl,
+    String? androidAppVersion,
+    String? androidAppNotes,
   }) {
     final nextTotalWeeks = (totalWeeks ?? this.totalWeeks).clamp(1, 11);
     return AppraisalConfig(
@@ -1079,6 +1129,9 @@ class AppraisalConfig {
       visibleWeeks: clearVisibleWeeks
           ? null
           : (visibleWeeks ?? this.visibleWeeks),
+      androidAppUrl: androidAppUrl ?? this.androidAppUrl,
+      androidAppVersion: androidAppVersion ?? this.androidAppVersion,
+      androidAppNotes: androidAppNotes ?? this.androidAppNotes,
     );
   }
 }

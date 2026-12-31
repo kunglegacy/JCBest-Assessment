@@ -1,9 +1,12 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import '../services/pwa_display_helper.dart';
 import '../state/appraisal_store.dart';
 import '../theme/glass_theme.dart';
 import '../widgets/auth_security_widgets.dart';
 import '../widgets/glass_widgets.dart';
 import '../widgets/web_frontend_download_banner.dart';
+import 'android_app_download_screen.dart';
 
 /// Sign-In Only screen (zero public sign-up or registration routes).
 /// Only the Head of Assessment (Admin) can provision new accounts.
@@ -64,8 +67,60 @@ class _SignInScreenState extends State<SignInScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: GlassPill(
+                    label: store.themeMode == ThemeMode.light ? 'Dark' : 'Light',
+                    icon: store.themeMode == ThemeMode.light
+                        ? Icons.dark_mode_rounded
+                        : Icons.light_mode_rounded,
+                    color: GlassPalette.cyan,
+                    selected: false,
+                    fontSize: 11.5,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 11,
+                      vertical: 6,
+                    ),
+                    onTap: () {
+                      final isDark =
+                          Theme.of(context).brightness == Brightness.dark;
+                      store.setThemeMode(
+                        isDark ? ThemeMode.light : ThemeMode.dark,
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 6),
                 const AppUpdateBanner(),
                 const WebFrontendDownloadBanner(),
+                if (kIsWeb && !isStandalonePwa() && !isIosBrowser()) ...[
+                  Align(
+                    alignment: Alignment.center,
+                    child: TextButton.icon(
+                      onPressed: () =>
+                          AndroidAppDownloadScreen.open(context, store),
+                      icon: Icon(
+                        Icons.android_rounded,
+                        size: 18,
+                        color: GlassPalette.accentInk(
+                          context,
+                          GlassPalette.emerald,
+                        ),
+                      ),
+                      label: Text(
+                        'Download Android App',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: GlassPalette.accentInk(
+                            context,
+                            GlassPalette.emerald,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
                 Center(
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(20),

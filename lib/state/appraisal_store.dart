@@ -3248,7 +3248,7 @@ class AppraisalStore extends ChangeNotifier {
     DateTime? endDate,
   }) {
     final dirOfficers = _allProfiles
-        .where((p) => p.role == UserRole.directorate)
+        .where((p) => p.isDirectorateOfficer)
         .toList()
       ..sort((a, b) => a.fullName.compareTo(b.fullName));
 

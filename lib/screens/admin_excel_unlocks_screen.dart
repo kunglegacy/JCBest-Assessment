@@ -61,7 +61,7 @@ class _AdminExcelUnlocksScreenState extends State<AdminExcelUnlocksScreen> {
   Widget build(BuildContext context) {
     final store = widget.store;
     final officers = store.allProfiles
-        .where((p) => !p.isAdmin && !p.isSuspended)
+        .where((p) => p.isDirectorateOfficer && !p.isSuspended)
         .toList()
       ..sort((a, b) => a.fullName.toLowerCase().compareTo(b.fullName.toLowerCase()));
 

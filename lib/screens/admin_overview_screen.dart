@@ -22,7 +22,7 @@ class AdminOverviewScreen extends StatelessWidget {
 
     final activeTeachers = store.staffRegistry.where((s) => s.active).length;
     final activeOfficers = store.allProfiles
-        .where((p) => p.role == UserRole.directorate && p.isActive)
+        .where((p) => p.isDirectorateOfficer && p.isActive)
         .length;
     final activeAdmins = store.allProfiles
         .where((p) => p.isAdmin && p.isActive)

@@ -679,9 +679,13 @@ class CircularAllocationScheduler {
     }
 
     // Helper: true proportional scaling `k = totalItems / sumW` so SNR SEC (cap 7)
-    // carries ~1.4x CLASSROOM (SEC) (cap 5), while JNR SEC (cap 5) carries the
-    // same code count as CLASSROOM (SEC) (`±1` across evenly spaced ties).
-    List<int> apportionByCapacity(int totalItems, List<int> weights) {
+    // carries ~1.4x CLASSROOM (SEC) (cap 5), Control Rooms always absorb +1
+    // overflow BEFORE Classrooms (never vice versa), and earlier rows win ties.
+    List<int> apportionByCapacity(
+      int totalItems,
+      List<int> weights, {
+      List<bool>? isControlRoom,
+    }) {
       final k = weights.length;
       if (k == 0) return const [];
       if (totalItems <= k) {
@@ -698,7 +702,12 @@ class CircularAllocationScheduler {
         var bestScore = -1e9;
         for (var i = 0; i < k; i++) {
           final deficit = exacts[i] - sizes[i];
-          final tie = (weights[i] * 0.0005) + (i * 0.00001);
+          final ctrlBonus =
+              (isControlRoom != null && i < isControlRoom.length && isControlRoom[i])
+                  ? 0.001
+                  : 0.0;
+          // Higher capacity and Control Rooms absorb overflow first; earlier index wins ties.
+          final tie = ctrlBonus + (weights[i] * 0.0005) - (i * 0.00001);
           if (deficit + tie > bestScore) {
             bestScore = deficit + tie;
             bestIdx = i;
@@ -713,8 +722,14 @@ class CircularAllocationScheduler {
         for (var i = 0; i < k; i++) {
           if (sizes[i] <= 1) continue;
           final surplus = sizes[i] - exacts[i];
-          if (surplus > bestSurplus) {
-            bestSurplus = surplus;
+          final ctrlPenalty =
+              (isControlRoom != null && i < isControlRoom.length && isControlRoom[i])
+                  ? 0.001
+                  : 0.0;
+          // Classrooms shed surplus BEFORE Control Rooms; later index sheds first on ties.
+          final score = surplus - ctrlPenalty + (i * 0.00001);
+          if (score > bestSurplus) {
+            bestSurplus = score;
             bestIdx = i;
           }
         }
@@ -723,6 +738,179 @@ class CircularAllocationScheduler {
         diff++;
       }
       return sizes;
+    }
+
+    // Helper: pick [count] teachers from [pool] preferring [preferredDepts]
+    // first (keeping departments clustered across bridges and control rooms),
+    // and preferring departments whose count leaves cleaner remainders mod [targetMod].
+    List<TeacherCode> pickMatchingFromPool(
+      List<TeacherCode> pool,
+      int count, {
+      List<String> preferredDepts = const [],
+      int targetMod = 5,
+    }) {
+      final picked = <TeacherCode>[];
+      final safeMod = max(1, targetMod);
+      for (var step = 0; step < count && pool.isNotEmpty; step++) {
+        final byDept = <String, List<TeacherCode>>{};
+        for (final t in pool) {
+          byDept.putIfAbsent(t.departmentId, () => []).add(t);
+        }
+        final prefAvail = preferredDepts
+            .where((d) => byDept.containsKey(d))
+            .toSet()
+            .toList();
+        final List<String> candidates;
+        if (prefAvail.isNotEmpty) {
+          candidates = prefAvail
+            ..sort((a, b) {
+              final remA = (byDept[a]!.length - 1) % safeMod;
+              final remB = (byDept[b]!.length - 1) % safeMod;
+              final rCmp = remA.compareTo(remB);
+              if (rCmp != 0) return rCmp;
+              final lCmp = byDept[b]!.length.compareTo(byDept[a]!.length);
+              if (lCmp != 0) return lCmp;
+              return a.compareTo(b);
+            });
+        } else {
+          candidates = byDept.keys.toList()
+            ..sort((a, b) {
+              final lenA = byDept[a]!.length;
+              final lenB = byDept[b]!.length;
+              final exactA = lenA % safeMod == 0 ? 1 : 0;
+              final exactB = lenB % safeMod == 0 ? 1 : 0;
+              if (exactA != exactB) return exactA.compareTo(exactB);
+              final remCmp = (lenA % safeMod).compareTo(lenB % safeMod);
+              if (remCmp != 0) return remCmp;
+              final lenCmp = lenA.compareTo(lenB);
+              if (lenCmp != 0) return lenCmp;
+              return a.compareTo(b);
+            });
+        }
+        final chosenDept = candidates.first;
+        final deptList = byDept[chosenDept]!
+          ..sort((a, b) => compareStaffCodesNaturally(a.code, b.code));
+        final chosen = deptList.first;
+        pool.remove(chosen);
+        picked.add(chosen);
+      }
+      return picked;
+    }
+
+    // Helper: department-first bin packing across [rowSizes]:
+    // 1) Fill 100% pure single-department rows first (exact multiples prioritized).
+    // 2) Pack remaining department fragments into rows that already share that
+    //    department (or fewest distinct departments), keeping cross-dept mixing minimal.
+    List<List<TeacherCode>> packByDepartment(
+      List<TeacherCode> input,
+      List<int> rowSizes,
+    ) {
+      if (input.isEmpty || rowSizes.isEmpty) return const [];
+      final byDept = <String, List<TeacherCode>>{};
+      for (final t in input) {
+        byDept.putIfAbsent(t.departmentId, () => []).add(t);
+      }
+      for (final g in byDept.values) {
+        g.sort((a, b) => compareStaffCodesNaturally(a.code, b.code));
+      }
+
+      final buckets = [for (var i = 0; i < rowSizes.length; i++) <TeacherCode>[]];
+      final slotOrder = List<int>.generate(rowSizes.length, (i) => i)
+        ..sort((a, b) {
+          final sCmp = rowSizes[b].compareTo(rowSizes[a]);
+          return sCmp != 0 ? sCmp : a.compareTo(b);
+        });
+
+      // Pass 1: Pure single-department rows
+      for (final si in slotOrder) {
+        final cap = rowSizes[si];
+        if (cap <= 0) continue;
+        final eligible = byDept.keys
+            .where((d) => byDept[d]!.length >= cap)
+            .toList()
+          ..sort((a, b) {
+            final remA = byDept[a]!.length % cap;
+            final remB = byDept[b]!.length % cap;
+            if (remA != remB) return remA.compareTo(remB);
+            final lenCmp = byDept[b]!.length.compareTo(byDept[a]!.length);
+            return lenCmp != 0 ? lenCmp : a.compareTo(b);
+          });
+        if (eligible.isEmpty) continue;
+        final chosenDept = eligible.first;
+        final list = byDept[chosenDept]!;
+        buckets[si].addAll(list.sublist(0, cap));
+        if (list.length == cap) {
+          byDept.remove(chosenDept);
+        } else {
+          byDept[chosenDept] = list.sublist(cap);
+        }
+      }
+
+      // Pass 2: Pack leftover department fragments (largest first)
+      final fragments = byDept.entries.toList()
+        ..sort((a, b) {
+          final lenCmp = b.value.length.compareTo(a.value.length);
+          return lenCmp != 0 ? lenCmp : a.key.compareTo(b.key);
+        });
+
+      for (final entry in fragments) {
+        final dept = entry.key;
+        for (final item in entry.value) {
+          final openIdx = [
+            for (var i = 0; i < buckets.length; i++)
+              if (buckets[i].length < rowSizes[i]) i,
+          ];
+          if (openIdx.isEmpty) break;
+          final sameDeptOpen = openIdx
+              .where((i) => buckets[i].any((t) => t.departmentId == dept))
+              .toList();
+          final int targetIdx;
+          if (sameDeptOpen.isNotEmpty) {
+            sameDeptOpen.sort((a, b) {
+              final remA = rowSizes[a] - buckets[a].length;
+              final remB = rowSizes[b] - buckets[b].length;
+              return remA != remB ? remA.compareTo(remB) : a.compareTo(b);
+            });
+            targetIdx = sameDeptOpen.first;
+          } else {
+            openIdx.sort((a, b) {
+              final distA = buckets[a].map((t) => t.departmentId).toSet().length;
+              final distB = buckets[b].map((t) => t.departmentId).toSet().length;
+              if (distA != distB) return distA.compareTo(distB);
+              final remA = rowSizes[a] - buckets[a].length;
+              final remB = rowSizes[b] - buckets[b].length;
+              return remA != remB ? remA.compareTo(remB) : a.compareTo(b);
+            });
+            targetIdx = openIdx.first;
+          }
+          buckets[targetIdx].add(item);
+        }
+      }
+
+      for (final b in buckets) {
+        b.sort((a, b) => compareStaffCodesNaturally(a.code, b.code));
+      }
+      final nonEmpty = buckets.where((b) => b.isNotEmpty).toList();
+      nonEmpty.sort((a, b) {
+        final dA = _dominantDepartmentId(a, '');
+        final dB = _dominantDepartmentId(b, '');
+        final dCmp = dA.compareTo(dB);
+        if (dCmp != 0) return dCmp;
+        return compareStaffCodesNaturally(a.first.code, b.first.code);
+      });
+      return nonEmpty;
+    }
+
+    List<String> rankedDepts(List<TeacherCode> list) {
+      final counts = <String, int>{};
+      for (final t in list) {
+        counts[t.departmentId] = (counts[t.departmentId] ?? 0) + 1;
+      }
+      return counts.keys.toList()
+        ..sort((a, b) {
+          final cCmp = counts[b]!.compareTo(counts[a]!);
+          return cCmp != 0 ? cCmp : a.compareTo(b);
+        });
     }
 
     // 2. Pre-order pools with Control Room hints first
@@ -744,12 +932,7 @@ class CircularAllocationScheduler {
     );
     final jnrHint = clusterByDepartment(
       secPool
-          .where(
-            (t) =>
-                (t.section == TeacherSection.juniorSec ||
-                    t.locationCategory == LocationCategory.jnrSecControlRoom) &&
-                t.locationCategory != LocationCategory.snrSecControlRoom,
-          )
+          .where((t) => t.locationCategory == LocationCategory.jnrSecControlRoom)
           .toList(),
     );
     final secClsPool = clusterByDepartment(
@@ -757,8 +940,7 @@ class CircularAllocationScheduler {
           .where(
             (t) =>
                 t.locationCategory != LocationCategory.snrSecControlRoom &&
-                t.locationCategory != LocationCategory.jnrSecControlRoom &&
-                t.section != TeacherSection.juniorSec,
+                t.locationCategory != LocationCategory.jnrSecControlRoom,
           )
           .toList(),
     );
@@ -781,10 +963,15 @@ class CircularAllocationScheduler {
       final idealNur = nurRows * nurCap;
       final nurDeficit = idealNur - nurWork.length;
       if (nurDeficit > 0 && priClsWork.length >= nurDeficit + 2) {
-        // Borrow from the tail of Primary classroom pool to fill Nursery rows cleanly
+        // Borrow from Primary classroom preferring Nursery's dominant department(s)
+        // so rows stay clean and department-grouped.
         final borrowCount = min(nurDeficit, priClsWork.length - 2);
-        final borrowed = priClsWork.sublist(priClsWork.length - borrowCount);
-        priClsWork.removeRange(priClsWork.length - borrowCount, priClsWork.length);
+        final borrowed = pickMatchingFromPool(
+          priClsWork,
+          borrowCount,
+          preferredDepts: rankedDepts(nurWork),
+          targetMod: priClsCap,
+        );
         nurWork.addAll(borrowed);
       }
     }
@@ -820,18 +1007,29 @@ class CircularAllocationScheduler {
         final takeSecForBridge =
             min(priSecCap - takePriForBridge, secClsWork.length);
         if (takeSecForBridge > 0) {
-          for (var i = 0; i < takePriForBridge; i++) {
-            if (priClsWork.isNotEmpty) {
-              priSecBridge.add(priClsWork.removeAt(0));
-            } else if (priCtrlWork.isNotEmpty) {
-              priSecBridge.add(priCtrlWork.removeLast());
-            }
+          // Pick Secondary bridge code(s) first (preferring remainder depts),
+          // then pair matching-department Primary code(s) for cohesion!
+          final pickedSec = pickMatchingFromPool(
+            secClsWork,
+            takeSecForBridge,
+            targetMod: secClsCap,
+          );
+          final secDepts = rankedDepts(pickedSec);
+          final pickedPri = pickMatchingFromPool(
+            priClsWork,
+            min(takePriForBridge, priClsWork.length),
+            preferredDepts: secDepts,
+            targetMod: priClsCap,
+          );
+          var stillNeedPri = takePriForBridge - pickedPri.length;
+          while (stillNeedPri > 0 && priCtrlWork.isNotEmpty) {
+            pickedPri.add(priCtrlWork.removeLast());
+            stillNeedPri--;
           }
-          for (var i = 0; i < takeSecForBridge; i++) {
-            if (secClsWork.isNotEmpty) {
-              priSecBridge.add(secClsWork.removeLast());
-            }
-          }
+          priSecBridge
+            ..addAll(pickedPri)
+            ..addAll(pickedSec);
+          priSecBridge.sort((a, b) => compareStaffCodesNaturally(a.code, b.code));
           if (priSecBridge.isNotEmpty) {
             hasPriSecRow = true;
           }
@@ -943,15 +1141,40 @@ class CircularAllocationScheduler {
       }
     }
 
+    void addBucketsFromSlices(
+      List<List<TeacherCode>> slices,
+      LocationCategory cat,
+    ) {
+      final profile = config.profileFor(cat);
+      for (final slice in slices) {
+        if (slice.isEmpty) continue;
+        final domDept = _dominantDepartmentId(slice, cat.name.toUpperCase());
+        rawBuckets.add(
+          AllocationBucket(
+            rowIndex: rawBuckets.length,
+            locationCategory: cat,
+            positionLabel: profile.positionLabel,
+            dutyMode: profile.dutyMode,
+            programCategory: profile.programCategory,
+            departmentId: domDept,
+            teachers: slice,
+            weightedEffort: profile.effortFor(slice.length),
+          ),
+        );
+      }
+    }
+
     // 4a. NURSERY (Canonical Rank 1: NURSERY CONT.ROOM/PHYSICAL)
     final finalNurRows = rowBudget['NUR'] ?? 0;
     if (finalNurRows > 0 && nurWork.isNotEmpty) {
-      addBucketsForCategories(
-        nurWork,
-        List<LocationCategory>.filled(
-          finalNurRows,
-          LocationCategory.nurseryControlRoom,
-        ),
+      final nurSizes = apportionByCapacity(
+        nurWork.length,
+        List<int>.filled(finalNurRows, nurCap),
+        isControlRoom: List<bool>.filled(finalNurRows, true),
+      );
+      addBucketsFromSlices(
+        packByDepartment(nurWork, nurSizes),
+        LocationCategory.nurseryControlRoom,
       );
     }
 
@@ -976,55 +1199,54 @@ class CircularAllocationScheduler {
         final weights = [
           for (final cat in priCats) config.profileFor(cat).baseCapacity,
         ];
-        final sizes = apportionByCapacity(purePriList.length, weights);
+        final isCtrlFlags = [
+          for (final cat in priCats)
+            config.profileFor(cat).dutyMode == DutyMode.controlRoom,
+        ];
+        final sizes = apportionByCapacity(
+          purePriList.length,
+          weights,
+          isControlRoom: isCtrlFlags,
+        );
 
-        var offset = 0;
-        // Emit PRIMARY CONT.ROOM rows first (Rank 2)
-        for (var i = 0; i < ctrlCount; i++) {
-          final sz = sizes[i];
-          if (sz <= 0) continue;
-          final slice = purePriList.sublist(offset, offset + sz);
-          offset += sz;
-          final profile = config.profileFor(LocationCategory.primaryControlRoom);
-          rawBuckets.add(
-            AllocationBucket(
-              rowIndex: rawBuckets.length,
-              locationCategory: LocationCategory.primaryControlRoom,
-              positionLabel: profile.positionLabel,
-              dutyMode: profile.dutyMode,
-              programCategory: profile.programCategory,
-              departmentId: _dominantDepartmentId(slice, 'PRIMARY'),
-              teachers: slice,
-              weightedEffort: profile.effortFor(slice.length),
+        final priCtrlSizes = sizes.sublist(0, ctrlCount);
+        final priClsSizes = sizes.sublist(ctrlCount);
+        final priCtrlTarget = priCtrlSizes.fold<int>(0, (a, b) => a + b);
+
+        final priCtrlAssigned = List<TeacherCode>.from(priCtrlWork);
+        final priClsRem = List<TeacherCode>.from(priClsWork);
+        if (priCtrlAssigned.length < priCtrlTarget) {
+          priCtrlAssigned.addAll(
+            pickMatchingFromPool(
+              priClsRem,
+              priCtrlTarget - priCtrlAssigned.length,
+              preferredDepts: rankedDepts(priCtrlAssigned),
+              targetMod: priClsCap,
             ),
           );
+        } else if (priCtrlAssigned.length > priCtrlTarget) {
+          priCtrlAssigned.sort((a, b) => compareStaffCodesNaturally(a.code, b.code));
+          final overflow = priCtrlAssigned.sublist(priCtrlTarget);
+          priCtrlAssigned.removeRange(priCtrlTarget, priCtrlAssigned.length);
+          priClsRem.addAll(overflow);
         }
+
+        // Emit PRIMARY CONT.ROOM rows first (Rank 2) — Control Room absorbs +1 before Classroom!
+        addBucketsFromSlices(
+          packByDepartment(priCtrlAssigned, priCtrlSizes),
+          LocationCategory.primaryControlRoom,
+        );
 
         // Emit CLASSROOM (PRI/SEC) right after PRIMARY CONT.ROOM (Rank 3)
         if (hasPriSecRow) {
           addBucketsForCategories(priSecBridge, [LocationCategory.classroomPriSec]);
         }
 
-        // Emit CLASSROOM (PRI) rows (Rank 4)
-        for (var i = ctrlCount; i < priCats.length; i++) {
-          final sz = sizes[i];
-          if (sz <= 0) continue;
-          final slice = purePriList.sublist(offset, offset + sz);
-          offset += sz;
-          final profile = config.profileFor(LocationCategory.classroomPri);
-          rawBuckets.add(
-            AllocationBucket(
-              rowIndex: rawBuckets.length,
-              locationCategory: LocationCategory.classroomPri,
-              positionLabel: profile.positionLabel,
-              dutyMode: profile.dutyMode,
-              programCategory: profile.programCategory,
-              departmentId: _dominantDepartmentId(slice, 'PRIMARY'),
-              teachers: slice,
-              weightedEffort: profile.effortFor(slice.length),
-            ),
-          );
-        }
+        // Emit CLASSROOM (PRI) rows (Rank 4) packed cleanly by department
+        addBucketsFromSlices(
+          packByDepartment(priClsRem, priClsSizes),
+          LocationCategory.classroomPri,
+        );
       }
     } else if (hasPriSecRow) {
       addBucketsForCategories(priSecBridge, [LocationCategory.classroomPriSec]);
@@ -1058,45 +1280,165 @@ class CircularAllocationScheduler {
       final weights = [
         for (final cat in secCats) config.profileFor(cat).baseCapacity,
       ];
-      final sizes = apportionByCapacity(pureSecList.length, weights);
+      final isCtrlFlags = [
+        for (final cat in secCats)
+          // Prioritize SNR SEC Control Room (+ JNR only when configured above classroom)
+          // so Control Room always absorbs overflow ahead of Classroom without inflating
+          // JNR above CLASSROOM (SEC) when both share baseCapacity 5.
+          cat == LocationCategory.snrSecControlRoom ||
+              (cat == LocationCategory.jnrSecControlRoom &&
+                  jnrCtrlCap > secClsCap),
+      ];
+      final sizes = apportionByCapacity(
+        pureSecList.length,
+        weights,
+        isControlRoom: isCtrlFlags,
+      );
 
-      final snrCtrlTarget = [
-        for (var i = 0; i < secCats.length; i++)
-          if (secCats[i] == LocationCategory.snrSecControlRoom) sizes[i],
-      ].fold<int>(0, (a, b) => a + b);
+      final snrSizes = <int>[];
+      final jnrSizes = <int>[];
+      final clsSecSizes = <int>[];
+      for (var i = 0; i < secCats.length; i++) {
+        if (secCats[i] == LocationCategory.snrSecControlRoom) {
+          snrSizes.add(sizes[i]);
+        } else if (secCats[i] == LocationCategory.jnrSecControlRoom) {
+          jnrSizes.add(sizes[i]);
+        } else {
+          clsSecSizes.add(sizes[i]);
+        }
+      }
 
-      final jnrCtrlTarget = [
-        for (var i = 0; i < secCats.length; i++)
-          if (secCats[i] == LocationCategory.jnrSecControlRoom) sizes[i],
-      ].fold<int>(0, (a, b) => a + b);
+      final snrCtrlTarget = snrSizes.fold<int>(0, (a, b) => a + b);
+      final jnrCtrlTarget = jnrSizes.fold<int>(0, (a, b) => a + b);
 
-      final snrQueue = <TeacherCode>[...snrHint, ...secClsWork];
-      final jnrQueue = <TeacherCode>[...jnrHint];
+      final secClsRem = List<TeacherCode>.from(secClsWork);
+      final snrRem = List<TeacherCode>.from(snrHint);
+      final jnrRem = List<TeacherCode>.from(jnrHint);
 
+      // Split remaining classroom pool by allocation_level so:
+      // - SNR SEC. CONT.ROOM strictly prefers SNR_SEC alone (never JNR_SEC alone)
+      // - JNR SEC CONT.ROOM strictly prefers JNR_SEC alone (never SNR_SEC alone)
+      // - SNR/JNR_SEC acts as shared secondary fallback/classroom pool
+      final snrOnlyRem = secClsRem
+          .where((t) => t.allocationLevel == TeacherAllocationLevel.seniorSecondary)
+          .toList();
+      final jnrOnlyRem = secClsRem
+          .where((t) => t.allocationLevel == TeacherAllocationLevel.juniorSecondary)
+          .toList();
+      final bothSecRem = secClsRem
+          .where(
+            (t) =>
+                t.allocationLevel != TeacherAllocationLevel.seniorSecondary &&
+                t.allocationLevel != TeacherAllocationLevel.juniorSecondary,
+          )
+          .toList();
+
+      List<TeacherCode> pullFromOrderedPools(
+        int need,
+        List<List<TeacherCode>> pools,
+        List<String> prefDepts,
+      ) {
+        final out = <TeacherCode>[];
+        var remaining = need;
+        for (final pool in pools) {
+          if (remaining <= 0) break;
+          if (pool.isEmpty) continue;
+          final got = pickMatchingFromPool(
+            pool,
+            remaining,
+            preferredDepts: prefDepts,
+            targetMod: secClsCap,
+          );
+          out.addAll(got);
+          remaining -= got.length;
+        }
+        return out;
+      }
+
+      // Anchor hinted SNR teachers first, then strictly prefer pure SNR SEC teachers!
       final snrCtrlAssigned = <TeacherCode>[];
-      while (snrCtrlAssigned.length < snrCtrlTarget && snrQueue.isNotEmpty) {
-        snrCtrlAssigned.add(snrQueue.removeAt(0));
+      while (snrCtrlAssigned.length < snrCtrlTarget && snrRem.isNotEmpty) {
+        snrCtrlAssigned.add(snrRem.removeAt(0));
       }
-      while (snrCtrlAssigned.length < snrCtrlTarget && jnrQueue.isNotEmpty) {
-        snrCtrlAssigned.add(jnrQueue.removeAt(0));
+      if (snrCtrlAssigned.length < snrCtrlTarget) {
+        final need = snrCtrlTarget - snrCtrlAssigned.length;
+        final snrByDept = <String, int>{};
+        for (final t in snrCtrlAssigned) {
+          snrByDept[t.departmentId] = (snrByDept[t.departmentId] ?? 0) + 1;
+        }
+        final topUp = <TeacherCode>[];
+        var left = need;
+        if (snrSizes.length >= 2 && snrByDept.isNotEmpty) {
+          final sortedDepts = snrByDept.keys.toList()
+            ..sort((a, b) => snrByDept[b]!.compareTo(snrByDept[a]!));
+          for (var i = 0; i < sortedDepts.length && left > 0; i++) {
+            final d = sortedDepts[i];
+            final targetForDept = i < snrSizes.length ? snrSizes[i] : snrSizes.last;
+            final gap = max(0, targetForDept - (snrByDept[d] ?? 0));
+            if (gap <= 0) continue;
+            final take = min(gap, left);
+            final got = pullFromOrderedPools(
+              take,
+              [snrOnlyRem, bothSecRem],
+              [d],
+            );
+            topUp.addAll(got);
+            left -= got.length;
+          }
+        }
+        if (left > 0) {
+          topUp.addAll(
+            pullFromOrderedPools(
+              left,
+              [snrOnlyRem, bothSecRem, jnrOnlyRem],
+              rankedDepts(snrCtrlAssigned),
+            ),
+          );
+        }
+        snrCtrlAssigned.addAll(topUp);
+      }
+      while (snrCtrlAssigned.length < snrCtrlTarget && jnrRem.isNotEmpty) {
+        snrCtrlAssigned.add(jnrRem.removeAt(0));
       }
 
+      // Anchor hinted JNR teachers first, then strictly prefer pure JNR SEC teachers!
       final jnrCtrlAssigned = <TeacherCode>[];
-      while (jnrCtrlAssigned.length < jnrCtrlTarget && jnrQueue.isNotEmpty) {
-        jnrCtrlAssigned.add(jnrQueue.removeAt(0));
+      while (jnrCtrlAssigned.length < jnrCtrlTarget && jnrRem.isNotEmpty) {
+        jnrCtrlAssigned.add(jnrRem.removeAt(0));
       }
-      while (jnrCtrlAssigned.length < jnrCtrlTarget && snrQueue.isNotEmpty) {
-        jnrCtrlAssigned.add(snrQueue.removeAt(0));
+      if (jnrCtrlAssigned.length < jnrCtrlTarget) {
+        jnrCtrlAssigned.addAll(
+          pullFromOrderedPools(
+            jnrCtrlTarget - jnrCtrlAssigned.length,
+            [jnrOnlyRem, bothSecRem, snrOnlyRem],
+            rankedDepts(jnrCtrlAssigned),
+          ),
+        );
+      }
+      while (jnrCtrlAssigned.length < jnrCtrlTarget && snrRem.isNotEmpty) {
+        jnrCtrlAssigned.add(snrRem.removeAt(0));
       }
 
-      final clsSecAssigned = clusterByDepartment([...snrQueue, ...jnrQueue]);
-      final orderedSec = <TeacherCode>[
-        ...snrCtrlAssigned,
-        ...jnrCtrlAssigned,
-        ...clsSecAssigned,
+      final clsSecPoolFinal = <TeacherCode>[
+        ...snrOnlyRem,
+        ...jnrOnlyRem,
+        ...bothSecRem,
+        ...snrRem,
+        ...jnrRem,
       ];
 
-      addBucketsForCategories(orderedSec, secCats);
+      addBucketsFromSlices(
+        packByDepartment(snrCtrlAssigned, snrSizes),
+        LocationCategory.snrSecControlRoom,
+      );
+      addBucketsFromSlices(
+        packByDepartment(jnrCtrlAssigned, jnrSizes),
+        LocationCategory.jnrSecControlRoom,
+      );
+      addBucketsFromSlices(
+        packByDepartment(clsSecPoolFinal, clsSecSizes),
+        LocationCategory.classroomSec,
+      );
     }
 
     // Re-index cleanly 0..N-1 in canonical top-to-bottom order

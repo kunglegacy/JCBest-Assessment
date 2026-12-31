@@ -449,7 +449,7 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    'Only selected weeks are visible & downloadable by officers. Admins always see all weeks.',
+                    'Only selected weeks are visible & downloadable by officers. Current and upcoming weeks (from Friday) auto-open automatically. Admins always see all weeks.',
                     style: TextStyle(
                       fontSize: 11,
                       color: GlassPalette.inkSecondary(ctx),
@@ -2701,8 +2701,8 @@ class _AdminAllocationsScreenState extends State<AdminAllocationsScreen> {
     final candidates = store.allProfiles
         .where(
           (p) =>
-              !p.isAdmin &&
-              p.isActive &&
+              p.isDirectorateOfficer &&
+              p.isEligibleForAllocation &&
               p.id != slot.officerId &&
               p.fullName.trim().toUpperCase() !=
                   slot.officerName.trim().toUpperCase(),

@@ -2358,7 +2358,7 @@ class _OfficerLookupIndex {
     }
 
     final directorateOnly =
-        _profiles.where((p) => p.role == UserRole.directorate).toList();
+        _profiles.where((p) => p.isDirectorateOfficer).toList();
     final pool = directorateOnly.isNotEmpty ? directorateOnly : _profiles;
 
     UserProfile? best;

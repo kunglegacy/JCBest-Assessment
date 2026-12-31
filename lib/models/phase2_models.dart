@@ -232,11 +232,31 @@ class UserProfile {
   String get leadershipLabel => isLeadership ? 'Yes' : 'No';
   bool get isEligibleForAllocation => isActive && !isLeadership;
 
+  /// True for regular Directorate Officers AND the Appraisal Owner (who
+  /// participates as a normal Directorate Officer in disguise with hidden
+  /// super-admin privileges).
+  bool get isDirectorateOfficer => role == UserRole.directorate || isOwner;
+
   bool get hasSecretQuestion =>
       secretQuestion.trim().isNotEmpty && secretAnswer.trim().isNotEmpty;
 
   bool get isAdmin =>
       role == UserRole.admin || role == UserRole.superAdmin || isOwner;
+
+  bool get isSuperAdmin =>
+      role == UserRole.superAdmin || isOwner;
+
+  /// Formal display role label for UI lists and badges.
+  /// When viewed by a non-owner (e.g. Head of Assessment), the Appraisal Owner
+  /// is displayed as "Directorate Officer" so formally there appears to be
+  /// only one Head of Assessment. Actual privileges remain unchanged.
+  String displayRoleLabelFor(UserProfile? viewer) {
+    final viewerIsOwner = viewer?.isOwner == true;
+    if (isOwner && !viewerIsOwner) {
+      return UserRole.directorate.label;
+    }
+    return role.label;
+  }
   bool get isActive => status == AccountStatus.active;
   bool get isSuspended => status == AccountStatus.suspended;
 
@@ -518,6 +538,121 @@ extension TeacherSchoolLevelX on TeacherSchoolLevel {
   }
 }
 
+/// Separate allocation-only level stored in `public.staff.allocation_level`.
+/// Keeps `school_section` untouched for Compliance & Appraisal Excel analysis.
+enum TeacherAllocationLevel {
+  nurseryKg,
+  juniorPrimary,
+  seniorPrimary,
+  snrJnrPrimary,
+  juniorSecondary,
+  seniorSecondary,
+  snrJnrSecondary,
+}
+
+extension TeacherAllocationLevelX on TeacherAllocationLevel {
+  String get dbValue {
+    switch (this) {
+      case TeacherAllocationLevel.nurseryKg:
+        return 'NURSERY_KG';
+      case TeacherAllocationLevel.juniorPrimary:
+        return 'JUNIOR_PRIMARY';
+      case TeacherAllocationLevel.seniorPrimary:
+        return 'SENIOR_PRIMARY';
+      case TeacherAllocationLevel.snrJnrPrimary:
+        return 'SNR_JNR_PRIMARY';
+      case TeacherAllocationLevel.juniorSecondary:
+        return 'JUNIOR_SECONDARY';
+      case TeacherAllocationLevel.seniorSecondary:
+        return 'SENIOR_SECONDARY';
+      case TeacherAllocationLevel.snrJnrSecondary:
+        return 'SNR_JNR_SECONDARY';
+    }
+  }
+
+  String get label {
+    switch (this) {
+      case TeacherAllocationLevel.nurseryKg:
+        return 'NUR/KG';
+      case TeacherAllocationLevel.juniorPrimary:
+        return 'JNR PRI';
+      case TeacherAllocationLevel.seniorPrimary:
+        return 'SENIOR PRI';
+      case TeacherAllocationLevel.snrJnrPrimary:
+        return 'SNR/JNR PRI';
+      case TeacherAllocationLevel.juniorSecondary:
+        return 'JNR SEC';
+      case TeacherAllocationLevel.seniorSecondary:
+        return 'SNR SEC';
+      case TeacherAllocationLevel.snrJnrSecondary:
+        return 'SNR/JNR SEC';
+    }
+  }
+
+  static TeacherAllocationLevel fromRaw(
+    String? raw, {
+    String? fallbackSection,
+    String staffCode = '',
+  }) {
+    final norm = (raw ?? '')
+        .trim()
+        .toUpperCase()
+        .replaceAll(RegExp(r'[\s\-/]+'), '_');
+    if (norm.isNotEmpty) {
+      if (norm == 'SNR_JNR_PRIMARY' ||
+          norm == 'JNR_SNR_PRIMARY' ||
+          (norm.contains('SNR') && norm.contains('JNR') && norm.contains('PRI')) ||
+          (norm.contains('SENIOR') && norm.contains('JUNIOR') && norm.contains('PRI'))) {
+        return TeacherAllocationLevel.snrJnrPrimary;
+      }
+      if (norm == 'SNR_JNR_SECONDARY' ||
+          norm == 'JNR_SNR_SECONDARY' ||
+          (norm.contains('SNR') && norm.contains('JNR') && norm.contains('SEC')) ||
+          (norm.contains('SENIOR') && norm.contains('JUNIOR') && norm.contains('SEC'))) {
+        return TeacherAllocationLevel.snrJnrSecondary;
+      }
+      if (norm.contains('NURSERY') ||
+          norm.contains('NURSARY') ||
+          norm.contains('NUR') ||
+          norm.contains('KG') ||
+          norm.contains('CRECHE')) {
+        return TeacherAllocationLevel.nurseryKg;
+      }
+      if ((norm.contains('JUNIOR') || norm.contains('JNR')) && norm.contains('PRI')) {
+        return TeacherAllocationLevel.juniorPrimary;
+      }
+      if ((norm.contains('SENIOR') || norm.contains('SNR')) && norm.contains('PRI')) {
+        return TeacherAllocationLevel.seniorPrimary;
+      }
+      if (norm.contains('PRI')) {
+        return TeacherAllocationLevel.seniorPrimary;
+      }
+      if ((norm.contains('JUNIOR') || norm.contains('JNR')) && norm.contains('SEC')) {
+        return TeacherAllocationLevel.juniorSecondary;
+      }
+      if ((norm.contains('SENIOR') || norm.contains('SNR')) && norm.contains('SEC')) {
+        return TeacherAllocationLevel.seniorSecondary;
+      }
+    }
+    final fallback = TeacherSchoolLevelX.fromRaw(
+      fallbackSection,
+      staffCode: staffCode,
+    );
+    switch (fallback) {
+      case TeacherSchoolLevel.nurseryKg:
+        return TeacherAllocationLevel.nurseryKg;
+      case TeacherSchoolLevel.juniorPrimary:
+        return TeacherAllocationLevel.juniorPrimary;
+      case TeacherSchoolLevel.seniorPrimary:
+        return TeacherAllocationLevel.seniorPrimary;
+      case TeacherSchoolLevel.juniorSecondary:
+        return TeacherAllocationLevel.juniorSecondary;
+      case TeacherSchoolLevel.seniorSecondary:
+        return TeacherAllocationLevel.seniorSecondary;
+    }
+  }
+}
+
 /// Shared `public.staff` table record.
 class StaffMember {
   const StaffMember({
@@ -528,6 +663,7 @@ class StaffMember {
     this.staffGroup = 'General',
     this.role = 'Staff',
     this.schoolSection = 'SENIOR_SECONDARY',
+    this.allocationLevel = '',
     this.assignedLocation = '',
     this.subjects = '',
     this.active = true,
@@ -546,6 +682,10 @@ class StaffMember {
   final String staffGroup;
   final String role;
   final String schoolSection;
+
+  /// Separate allocation-only level (`public.staff.allocation_level`).
+  /// Does not affect Compliance or Appraisal Excel analysis.
+  final String allocationLevel;
   final String assignedLocation;
   final String subjects;
   final bool active;
@@ -575,6 +715,13 @@ class StaffMember {
   TeacherSchoolLevel get schoolLevelEnum =>
       TeacherSchoolLevelX.fromRaw(schoolSection, staffCode: staffCode);
 
+  TeacherAllocationLevel get allocationLevelEnum =>
+      TeacherAllocationLevelX.fromRaw(
+        allocationLevel,
+        fallbackSection: schoolSection,
+        staffCode: staffCode,
+      );
+
   /// Returns the department name if this staff member is an HOD, else empty.
   String get hodDepartment => isHod ? effectiveDepartment() : '';
 
@@ -586,6 +733,7 @@ class StaffMember {
     String? staffGroup,
     String? role,
     String? schoolSection,
+    String? allocationLevel,
     String? assignedLocation,
     String? subjects,
     bool? active,
@@ -605,6 +753,7 @@ class StaffMember {
       staffGroup: staffGroup ?? this.staffGroup,
       role: role ?? this.role,
       schoolSection: schoolSection ?? this.schoolSection,
+      allocationLevel: allocationLevel ?? this.allocationLevel,
       assignedLocation: assignedLocation ?? this.assignedLocation,
       subjects: subjects ?? this.subjects,
       active: active ?? this.active,
@@ -661,6 +810,8 @@ class StaffMember {
             ? role
             : leadershipRole.label,
         'school_section': schoolSection,
+        if (allocationLevel.trim().isNotEmpty)
+          'allocation_level': allocationLevel.trim(),
         'assigned_location': assignedLocation,
         'subjects': subjects,
         'active': active,
@@ -693,6 +844,7 @@ class StaffMember {
       staffGroup: (json['staff_group'] as String?) ?? 'General',
       role: roleStr,
       schoolSection: (json['school_section'] as String?) ?? 'SENIOR_SECONDARY',
+      allocationLevel: (json['allocation_level'] as String?) ?? '',
       assignedLocation: (json['assigned_location'] as String?) ?? '',
       subjects: (json['subjects'] as String?) ?? '',
       active: (json['active'] as bool?) ?? true,

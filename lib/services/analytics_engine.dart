@@ -217,7 +217,7 @@ class AnalyticsEngine {
     DateTime? endDate,
   }) {
     final dirOfficers = profiles
-        .where((p) => !p.isAdmin)
+        .where((p) => p.isDirectorateOfficer)
         .toList()
       ..sort((a, b) => a.fullName.compareTo(b.fullName));
 

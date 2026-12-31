@@ -34,6 +34,25 @@ class DateGuardrail {
     return target.isBefore(today);
   }
 
+  /// Returns true once the hard **6:00 AM next-day** lock deadline for
+  /// [assessmentDate] has passed (in `Africa/Lagos`, UTC+1).
+  /// Before 6:00 AM the next day, unfinished assessments may still be resumed.
+  static bool isPastSixAmNextDayCutoff(DateTime assessmentDate, {DateTime? now}) {
+    final d = dateOnly(assessmentDate);
+    final deadline = DateTime(d.year, d.month, d.day + 1, 6, 0, 0);
+    final rawNow = now ?? DateTime.now();
+    final lagosNow = rawNow.isUtc ? rawNow.add(const Duration(hours: 1)) : rawNow;
+    final localWall = DateTime(
+      lagosNow.year,
+      lagosNow.month,
+      lagosNow.day,
+      lagosNow.hour,
+      lagosNow.minute,
+      lagosNow.second,
+    );
+    return !localWall.isBefore(deadline);
+  }
+
   /// Returns true if an assessment for [scheduledDate] is permitted (today or past).
   static bool canAssessDate(DateTime scheduledDate, {DateTime? now}) {
     return !isFutureDate(scheduledDate, now: now);

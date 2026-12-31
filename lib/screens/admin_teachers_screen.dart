@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../models/assessment_models.dart';
 import '../models/phase2_models.dart';
@@ -201,26 +202,53 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                             : () => setState(() => _selectedIds.clear()),
                       ),
                     const Spacer(),
-                    ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: GlassPalette.rose,
-                        foregroundColor: Colors.white,
-                      ),
-                      onPressed: _bulkBusy || _selectedIds.isEmpty
-                          ? null
-                          : () {
-                              final chosen = staffList
-                                  .where((s) => _selectedIds.contains(s.id))
-                                  .toList();
-                              _confirmBulkDelete(context, chosen);
-                            },
-                      icon: const Icon(Icons.delete_sweep_rounded, size: 18),
-                      label: Text(
-                        _bulkBusy
-                            ? 'Deleting...'
-                            : 'Delete Selected (${_selectedIds.length})',
-                        style: const TextStyle(fontWeight: FontWeight.w800),
-                      ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: GlassPalette.amber,
+                            foregroundColor: Colors.black,
+                          ),
+                          onPressed: _bulkBusy || _selectedIds.isEmpty
+                              ? null
+                              : () {
+                                  final chosen = staffList
+                                      .where((s) => _selectedIds.contains(s.id))
+                                      .toList();
+                                  _confirmBulkSaturdayClass(context, chosen);
+                                },
+                          icon: const Icon(Icons.wb_sunny_rounded, size: 17),
+                          label: Text(
+                            _bulkBusy
+                                ? 'Updating...'
+                                : 'Saturday Class (${_selectedIds.length})',
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                        ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: GlassPalette.rose,
+                            foregroundColor: Colors.white,
+                          ),
+                          onPressed: _bulkBusy || _selectedIds.isEmpty
+                              ? null
+                              : () {
+                                  final chosen = staffList
+                                      .where((s) => _selectedIds.contains(s.id))
+                                      .toList();
+                                  _confirmBulkDelete(context, chosen);
+                                },
+                          icon: const Icon(Icons.delete_sweep_rounded, size: 18),
+                          label: Text(
+                            _bulkBusy
+                                ? 'Deleting...'
+                                : 'Delete Selected (${_selectedIds.length})',
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -390,6 +418,10 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
                           [
                             staff.effectiveDepartment(),
                             staff.schoolLevelEnum.label,
+                            if (staff.allocationLevel.trim().isNotEmpty &&
+                                staff.allocationLevelEnum.dbValue !=
+                                    staff.schoolLevelEnum.dbValue)
+                              'Alloc: ${staff.allocationLevelEnum.label}',
                             if (staff.isSaturdayTeacher) 'Saturday Class',
                             if (staff.hasNightDuty)
                               'Night ${staff.nightCode}${staff.nightClassDay.isNotEmpty ? ' (${staff.nightClassDay})' : ''}',
@@ -1089,6 +1121,167 @@ class _AdminTeachersScreenState extends State<AdminTeachersScreen> {
     });
   }
 
+  Future<void> _confirmBulkSaturdayClass(
+    BuildContext context,
+    List<StaffMember> chosen,
+  ) async {
+    var enableSaturday = true;
+    var secondsLeft = 5;
+    Timer? countdown;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          countdown ??= Timer.periodic(const Duration(seconds: 1), (t) {
+            if (!ctx.mounted) {
+              t.cancel();
+              return;
+            }
+            if (secondsLeft <= 1) {
+              t.cancel();
+              setDlgState(() => secondsLeft = 0);
+            } else {
+              setDlgState(() => secondsLeft -= 1);
+            }
+          });
+          final locked = secondsLeft > 0;
+          return AlertDialog(
+            backgroundColor: GlassPalette.surfaceDialog(ctx),
+            title: Text(
+              'Update Saturday Class',
+              style: TextStyle(
+                color: GlassPalette.inkPrimary(ctx),
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            content: SizedBox(
+              width: 380,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Apply Saturday Class setting to ${chosen.length} selected teacher(s).',
+                    style: TextStyle(
+                      color: GlassPalette.inkSecondary(ctx),
+                      fontSize: 13,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: enableSaturday,
+                    title: Text(
+                      enableSaturday
+                          ? 'Include in Saturday Class'
+                          : 'Remove from Saturday Class',
+                      style: TextStyle(
+                        color: GlassPalette.inkPrimary(ctx),
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13.5,
+                      ),
+                    ),
+                    subtitle: Text(
+                      enableSaturday
+                          ? 'Selected teachers will be eligible for Saturday Class allocations.'
+                          : 'Selected teachers will be excluded from Saturday Class allocations.',
+                      style: TextStyle(
+                        color: GlassPalette.inkMuted(ctx),
+                        fontSize: 11.5,
+                      ),
+                    ),
+                    onChanged: (v) => setDlgState(() => enableSaturday = v),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    locked
+                        ? 'Please wait ${secondsLeft}s before confirming...'
+                        : 'Ready to confirm.',
+                    style: TextStyle(
+                      color: locked
+                          ? GlassPalette.accentInk(ctx, GlassPalette.amber)
+                          : GlassPalette.accentInk(ctx, GlassPalette.emerald),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () {
+                  countdown?.cancel();
+                  Navigator.of(ctx).pop(false);
+                },
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: GlassPalette.amber,
+                  foregroundColor: Colors.black,
+                ),
+                onPressed: locked
+                    ? null
+                    : () {
+                        countdown?.cancel();
+                        Navigator.of(ctx).pop(true);
+                      },
+                icon: const Icon(Icons.check_rounded, size: 17),
+                label: Text(
+                  locked ? 'Confirm (${secondsLeft}s)' : 'Confirm',
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    countdown?.cancel();
+    if (confirmed != true || !context.mounted) return;
+
+    setState(() => _bulkBusy = true);
+    var updatedCount = 0;
+    try {
+      for (final staff in chosen) {
+        final updated = staff.copyWith(isSaturdayTeacher: enableSaturday);
+        await widget.store.saveStaffMember(updated, isNew: false);
+        updatedCount++;
+      }
+      if (mounted) {
+        setState(() {
+          _selectedIds.clear();
+          _selectionMode = false;
+        });
+      }
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              enableSaturday
+                  ? 'Updated $updatedCount teacher(s): included in Saturday Class.'
+                  : 'Updated $updatedCount teacher(s): removed from Saturday Class.',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: GlassPalette.rose,
+            content: Text('Saturday Class update failed: $e'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _bulkBusy = false);
+    }
+  }
+
   Future<void> _confirmBulkDelete(
     BuildContext context,
     List<StaffMember> selectedStaff,
@@ -1226,6 +1419,9 @@ Future<StaffMember?> _openStaffEditorDialog(
   var selectedSchoolLevel = existing != null
       ? existing.schoolLevelEnum
       : TeacherSchoolLevel.seniorSecondary;
+  var selectedAllocationLevel = existing != null
+      ? existing.allocationLevelEnum
+      : TeacherAllocationLevel.seniorSecondary;
   var selectedNightDay = AdminTeachersScreen.normalizeNightClassDayValue(
     existing?.nightClassDay,
   );
@@ -1319,6 +1515,42 @@ Future<StaffMember?> _openStaffEditorDialog(
                     onChanged: (v) {
                       if (v != null) {
                         setDlgState(() => selectedSchoolLevel = v);
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<TeacherAllocationLevel>(
+                    initialValue: selectedAllocationLevel,
+                    isExpanded: true,
+                    dropdownColor: GlassPalette.surfaceDialog(ctx),
+                    style: TextStyle(
+                      color: GlassPalette.inkPrimary(ctx),
+                      fontSize: 13.5,
+                    ),
+                    decoration: InputDecoration(
+                      labelText: 'Allocation Level',
+                      helperText:
+                          'Used for allocations only (does not affect Compliance or Excel analysis).',
+                      helperMaxLines: 2,
+                      prefixIcon: Icon(
+                        Icons.grid_view_rounded,
+                        color: GlassPalette.accentInk(
+                          ctx,
+                          GlassPalette.cyan,
+                        ),
+                      ),
+                    ),
+                    items: TeacherAllocationLevel.values
+                        .map(
+                          (lvl) => DropdownMenuItem<TeacherAllocationLevel>(
+                            value: lvl,
+                            child: Text(lvl.label),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) {
+                        setDlgState(() => selectedAllocationLevel = v);
                       }
                     },
                   ),
@@ -1693,6 +1925,7 @@ Future<StaffMember?> _openStaffEditorDialog(
                           department: selectedDivision,
                           staffGroup: selectedDept,
                           schoolSection: nextSection,
+                          allocationLevel: selectedAllocationLevel.dbValue,
                           leadershipRole: selectedLeadership,
                           isHeadStaff: selectedLeadership.isHeadStaff,
                           role: selectedLeadership == TeacherLeadershipRole.none

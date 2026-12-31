@@ -5,6 +5,7 @@ import '../models/compliance_models.dart';
 import '../models/phase2_models.dart';
 import '../services/daily_sheet_service.dart';
 import '../services/date_guardrail.dart';
+import '../services/device_notification_bridge.dart';
 import '../services/scoring_engine.dart';
 import '../state/appraisal_store.dart';
 import '../theme/glass_theme.dart';
@@ -105,6 +106,9 @@ class _AssessScreenState extends State<AssessScreen>
   @override
   void initState() {
     super.initState();
+    unawaited(DeviceNotificationBridge.cancelScheduledNotification(9105));
+    unawaited(DeviceNotificationBridge.cancelScheduledNotification(9130));
+    unawaited(DeviceNotificationBridge.cancelScheduledNotification(9160));
     WidgetsBinding.instance.addObserver(this);
     final today = DateGuardrail.todayLagos(now: widget.nowOverride);
     _onlyToday = widget.initialOnlyToday ??
@@ -141,11 +145,19 @@ class _AssessScreenState extends State<AssessScreen>
     final startedStr = snap['startedAt'] as String?;
     final started = startedStr != null ? DateTime.tryParse(startedStr) : null;
     if (started == null) return;
+    final snapOfficerId = (snap['actingOfficerId'] as String?) ?? '';
+    final actingId = _actingOfficer?.id ?? '';
+    if (snapOfficerId.isNotEmpty && actingId.isNotEmpty && snapOfficerId != actingId) {
+      return;
+    }
     final snapDate = DateTime.tryParse((snap['date'] as String?) ?? '');
     if (snapDate == null ||
         DateGuardrail.isFutureDate(snapDate, now: widget.nowOverride) ||
-        DateGuardrail.isPastDate(snapDate, now: widget.nowOverride)) {
+        DateGuardrail.isPastSixAmNextDayCutoff(snapDate, now: widget.nowOverride)) {
       await widget.store.saveActiveAssessmentSession(null);
+      await DeviceNotificationBridge.cancelScheduledNotification(9105);
+      await DeviceNotificationBridge.cancelScheduledNotification(9130);
+      await DeviceNotificationBridge.cancelScheduledNotification(9160);
       return;
     }
 
@@ -427,11 +439,25 @@ class _AssessScreenState extends State<AssessScreen>
 
   Future<void> _persistActiveSnapshot() async {
     if (!_sessionStarted || _startedAt == null) return;
+    final actingOfficer = _actingOfficer;
+    final slotLocUpper = (_activeSlot?.positionLabel ?? '').toUpperCase();
+    final isCtrlRoom = _activeSlot?.dutyMode == DutyMode.controlRoom ||
+        slotLocUpper.contains('CONTROL');
+    final teacherName = _selectedStaff?.name.isNotEmpty == true
+        ? _selectedStaff!.name
+        : (_staffCodeCtrl.text.trim().isNotEmpty
+            ? 'Code ${_staffCodeCtrl.text.trim().toUpperCase()}'
+            : 'Teacher');
     await widget.store.saveActiveAssessmentSession({
       'draftId': _resumedDraftId,
+      'actingOfficerId': actingOfficer?.id,
+      'actingOfficerName': actingOfficer?.fullName ?? '',
       'allocationId': _activeSlot?.id,
       'staffCode': _staffCodeCtrl.text.trim(),
       'staffId': _selectedStaff?.id,
+      'teacherName': teacherName,
+      'isControlRoom': isCtrlRoom,
+      'inAssessScreen': true,
       'classId': _selectedClass?.id,
       'subjectId': _selectedSubject?.id,
       'accumulatedSeconds': _accumulatedSeconds,
@@ -536,6 +562,56 @@ class _AssessScreenState extends State<AssessScreen>
 
   @override
   void dispose() {
+    if (_sessionStarted && _startedAt != null && !_saving) {
+      final draft = _buildSubmission(finalizing: false);
+      _resumedDraftId = draft.id;
+      unawaited(widget.store.saveOfflineDraft(draft));
+      unawaited(_persistActiveSnapshot());
+      final slotLocUpper = (_activeSlot?.positionLabel ?? '').toUpperCase();
+      final isCtrlRoom = _activeSlot?.dutyMode == DutyMode.controlRoom ||
+          slotLocUpper.contains('CONTROL');
+      if (isCtrlRoom) {
+        final tName = _selectedStaff?.name.isNotEmpty == true
+            ? _selectedStaff!.name
+            : (_staffCodeCtrl.text.trim().isNotEmpty
+                ? 'Code ${_staffCodeCtrl.text.trim().toUpperCase()}'
+                : 'Teacher');
+        final codeStr = _staffCodeCtrl.text.trim().toUpperCase();
+        final label = codeStr.isNotEmpty ? '$tName ($codeStr)' : tName;
+        final route = widget.targetOfficer != null
+            ? 'jc://admin/assess'
+            : 'jc://officer/assess';
+        final now = DateTime.now();
+        unawaited(DeviceNotificationBridge.scheduleNotification(
+          id: 9105,
+          title: 'Continue Control Room Assessment',
+          body: 'You left an ongoing Control Room assessment for $label. Tap to continue.',
+          route: route,
+          triggerAt: now.add(const Duration(minutes: 5)),
+          tag: 'ctrl_rem_5m',
+        ));
+        unawaited(DeviceNotificationBridge.scheduleNotification(
+          id: 9130,
+          title: 'Reminder: Ongoing Assessment',
+          body: 'Your Control Room assessment for $label is still unfinished.',
+          route: route,
+          triggerAt: now.add(const Duration(minutes: 30)),
+          tag: 'ctrl_rem_30m',
+        ));
+        unawaited(DeviceNotificationBridge.scheduleNotification(
+          id: 9160,
+          title: 'Final Reminder: Ongoing Assessment',
+          body: 'Please return and complete your Control Room assessment for $label.',
+          route: route,
+          triggerAt: now.add(const Duration(hours: 1)),
+          tag: 'ctrl_rem_60m',
+        ));
+      }
+    } else if (!_sessionStarted || _saving) {
+      unawaited(DeviceNotificationBridge.cancelScheduledNotification(9105));
+      unawaited(DeviceNotificationBridge.cancelScheduledNotification(9130));
+      unawaited(DeviceNotificationBridge.cancelScheduledNotification(9160));
+    }
     WidgetsBinding.instance.removeObserver(this);
     _ticker?.cancel();
     _staffCodeCtrl.dispose();
@@ -2132,7 +2208,7 @@ class _AssessScreenState extends State<AssessScreen>
                   padding:
                       const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                   onTap: () async {
-                    final staged = await ExceptionReportSheet.open(
+                    final stagedList = await ExceptionReportSheet.open(
                       context,
                       store: store,
                       weekNumber: _weekNumber,
@@ -2142,14 +2218,15 @@ class _AssessScreenState extends State<AssessScreen>
                       selectedClass: _selectedClass,
                       selectedSubject: _selectedSubject,
                       category: _category,
+                      alreadyStagedCount: _stagedExceptions.length,
                     );
-                    if (staged == null || !mounted) return;
-                    setState(() => _stagedExceptions.add(staged));
+                    if (stagedList.isEmpty || !mounted) return;
+                    setState(() => _stagedExceptions.addAll(stagedList));
                     _persistActiveSnapshot();
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
                         content: Text(
-                          'Saved on device: ${staged.reportNumber}. It will send automatically when you submit this assessment.',
+                          'Saved ${stagedList.length} exception${stagedList.length == 1 ? '' : 's'} on device (${_stagedExceptions.length} total). All will send automatically when you submit this assessment.',
                         ),
                       ),
                     );
@@ -2179,7 +2256,7 @@ class _AssessScreenState extends State<AssessScreen>
                             Text(
                               _stagedExceptions.isEmpty
                                   ? 'Report Compliance Exception & Evidence'
-                                  : 'Compliance Exceptions (${_stagedExceptions.length} Staged on Device)',
+                                  : 'Compliance Exceptions (${_stagedExceptions.length} Staged)',
                               style: TextStyle(
                                 fontSize: 13.5,
                                 fontWeight: FontWeight.w800,
@@ -2188,8 +2265,8 @@ class _AssessScreenState extends State<AssessScreen>
                             ),
                             Text(
                               _stagedExceptions.isEmpty
-                                  ? 'Built-in photo/video camera • Sends when assessment is submitted'
-                                  : 'Tap to add another • Will send to Compliance Division on Submit',
+                                  ? 'Add 1 or multiple exceptions • Auto-Fill + Camera'
+                                  : 'Tap to add another exception • All send on Submit',
                               style: TextStyle(
                                 fontSize: 11,
                                 color: GlassPalette.inkSecondary(context),
@@ -2199,7 +2276,9 @@ class _AssessScreenState extends State<AssessScreen>
                         ),
                       ),
                       Icon(
-                        Icons.chevron_right_rounded,
+                        _stagedExceptions.isEmpty
+                            ? Icons.chevron_right_rounded
+                            : Icons.add_circle_outline_rounded,
                         color: GlassPalette.accentInk(
                           context,
                           GlassPalette.rose,
@@ -2208,6 +2287,103 @@ class _AssessScreenState extends State<AssessScreen>
                     ],
                   ),
                 ),
+                if (_stagedExceptions.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  ...List.generate(_stagedExceptions.length, (idx) {
+                    final ex = _stagedExceptions[idx];
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: GlassCard(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 9,
+                        ),
+                        borderRadius: 16,
+                        tintColor: GlassPalette.rose,
+                        tintAlpha: 0.06,
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 24,
+                              height: 24,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color:
+                                    GlassPalette.rose.withValues(alpha: 0.16),
+                              ),
+                              child: Text(
+                                '${idx + 1}',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w900,
+                                  color: GlassPalette.accentInk(
+                                    context,
+                                    GlassPalette.rose,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    ex.category,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12.2,
+                                      fontWeight: FontWeight.w800,
+                                      color: GlassPalette.inkPrimary(context),
+                                    ),
+                                  ),
+                                  Text(
+                                    ex.exceptionText.isNotEmpty
+                                        ? ex.exceptionText
+                                        : ex.exception,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: GlassPalette.inkSecondary(context),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (ex.pendingMedia.isNotEmpty) ...[
+                              const SizedBox(width: 6),
+                              GlassPill(
+                                label: '${ex.pendingMedia.length} media',
+                                color: GlassPalette.cyan,
+                                fontSize: 9.8,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 3,
+                                ),
+                              ),
+                            ],
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: 'Remove exception',
+                              onPressed: () {
+                                setState(() => _stagedExceptions.removeAt(idx));
+                                _persistActiveSnapshot();
+                              },
+                              icon: const Icon(
+                                Icons.close_rounded,
+                                size: 17,
+                                color: GlassPalette.rose,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+                ],
               ],
             ],
           ),

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'jc-appraisal-pwa-v11';
+const CACHE_NAME = 'jc-appraisal-pwa-v12';
 const CORE_SHELL = [
   './',
   './index.html',
@@ -6,10 +6,12 @@ const CORE_SHELL = [
   './flutter_bootstrap.js',
   './flutter.js',
   './main.dart.js',
-  './AssetManifest.json',
-  './FontManifest.json',
+  './assets/AssetManifest.json',
+  './assets/FontManifest.json',
+  './assets/fonts/MaterialIcons-Regular.otf',
   './icons/favicon.ico',
-  './icons/logo.webp'
+  './icons/logo.webp',
+  './assets/web/icons/logo.webp'
 ];
 
 self.addEventListener('message', (event) => {

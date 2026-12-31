@@ -1,5 +1,6 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import '../services/web_url_router.dart';
 import '../state/appraisal_store.dart';
 import '../theme/glass_theme.dart';
 import '../widgets/glass_widgets.dart';
@@ -11,6 +12,7 @@ import 'admin_officers_screen.dart';
 import 'admin_overview_screen.dart';
 import 'admin_review_screen.dart';
 import 'admin_teachers_screen.dart';
+import 'android_app_download_screen.dart';
 
 /// Dedicated Admin Panel with 4 focused screens:
 /// 1. Overview (system numbers)
@@ -42,10 +44,28 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
   late int _tabIndex;
   int? _handledMissedNonce;
 
+  static const List<String> _adminTabPaths = [
+    '/admin/dashboard',
+    '/admin/teachers',
+    '/admin/officers',
+    '/admin/allocations',
+    '/admin/unlocks',
+    '/admin/review',
+    '/admin/config',
+    '/admin/android-app',
+  ];
+
+  void _syncAdminUrl(int idx) {
+    if (idx >= 0 && idx < _adminTabPaths.length) {
+      syncWebPath(_adminTabPaths[idx]);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
-    _tabIndex = widget.initialTabIndex.clamp(0, 6);
+    _tabIndex = widget.initialTabIndex.clamp(0, 7);
+    _syncAdminUrl(_tabIndex);
     _scheduleMissedDetailIfRequested();
   }
 
@@ -53,7 +73,8 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
   void didUpdateWidget(covariant AdminPanelScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.initialTabIndex != oldWidget.initialTabIndex) {
-      _tabIndex = widget.initialTabIndex.clamp(0, 6);
+      _tabIndex = widget.initialTabIndex.clamp(0, 7);
+      _syncAdminUrl(_tabIndex);
     }
     if (widget.missedDetailRequest?.nonce !=
         oldWidget.missedDetailRequest?.nonce) {
@@ -80,18 +101,20 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
   @override
   Widget build(BuildContext context) {
     final store = widget.store;
-    const tabs = [
-      (Icons.dashboard_rounded, 'Overview'),
-      (Icons.badge_rounded, 'Teachers'),
-      (Icons.groups_rounded, 'Officers'),
-      (Icons.calendar_month_rounded, 'Allocations'),
-      (Icons.lock_open_rounded, 'Unlocks'),
-      (Icons.fact_check_rounded, 'Review'),
-      (Icons.tune_rounded, 'Config'),
+    final isOwner = store.currentUser?.isOwner == true;
+    final tabs = <(IconData, String)>[
+      const (Icons.dashboard_rounded, 'Overview'),
+      const (Icons.badge_rounded, 'Teachers'),
+      const (Icons.groups_rounded, 'Officers'),
+      const (Icons.calendar_month_rounded, 'Allocations'),
+      const (Icons.lock_open_rounded, 'Unlocks'),
+      const (Icons.fact_check_rounded, 'Review'),
+      const (Icons.tune_rounded, 'Config'),
+      if (isOwner) const (Icons.android_rounded, 'Android App'),
     ];
     final reviewCount = store.pendingReviewCount;
 
-    final pages = [
+    final pages = <Widget>[
       AdminOverviewScreen(store: store),
       AdminTeachersScreen(store: store),
       AdminOfficersScreen(store: store),
@@ -102,7 +125,12 @@ class _AdminPanelScreenState extends State<AdminPanelScreen> {
       AdminExcelUnlocksScreen(store: store),
       AdminReviewScreen(store: store),
       AdminConfigScreen(store: store),
+      if (isOwner) AdminAndroidAppConfigScreen(store: store),
     ];
+    if (_tabIndex >= pages.length) {
+      _tabIndex = 0;
+    }
+    _syncAdminUrl(_tabIndex);
 
     final isDesktop = MediaQuery.sizeOf(context).width >= 1024;
     final user = store.currentUser;

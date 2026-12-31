@@ -662,7 +662,7 @@ void main() {
       }
     });
 
-    test('weekdayEffortBalanceTest: SNR weighted ~1.4x SEC classroom while JNR matches SEC classroom', () {
+    test('weekdayEffortBalanceTest: SNR and JNR control rooms both weighted ~1.4x SEC classroom', () {
       final officers = _buildOfficers(11, residentCount: 5);
       final teachers = <TeacherProfile>[
         for (var i = 1; i <= 3; i++)
@@ -712,11 +712,10 @@ void main() {
       final minSecCls = secClsCounts.reduce((a, b) => a < b ? a : b);
       final maxSecCls = secClsCounts.reduce((a, b) => a > b ? a : b);
 
-      // SNR baseCapacity 7 vs CLASSROOM (SEC) 5 -> ~1.4x more codes than SEC classroom
+      // Both SNR & JNR control rooms have baseCapacity 7 vs CLASSROOM (SEC) 5
       expect(snrCount, greaterThan(maxSecCls));
-      // JNR baseCapacity 5 matches CLASSROOM (SEC) baseCapacity 5 -> balanced count
-      expect(jnrCount, greaterThanOrEqualTo(minSecCls));
-      expect(jnrCount, lessThanOrEqualTo(maxSecCls));
+      expect(jnrCount, greaterThan(maxSecCls));
+      expect((snrCount - jnrCount).abs(), lessThanOrEqualTo(1));
     });
 
     test('nightZeroSameWeekDoubleShiftTest: 4 residents across 3 weekly slots over 8 weeks => exact 6 shifts each & 0 same-week repeats', () {
@@ -1037,7 +1036,7 @@ void main() {
       expect(_validationErrorStyleOnCell(nightDoc, 3, 6), equals('stop'));
     });
 
-    test('jnrSecControlRoomAlignedWithClassroomTest: 16 officers + kSeedTeachers => JNR carries 6-7 vs SNR 8-9', () {
+    test('jnrSecControlRoomAlignedWithSnrControlRoomTest: 16 officers + kSeedTeachers => JNR & SNR both above CLASSROOM (SEC)', () {
       final officers = _buildOfficers(16, residentCount: 8);
       final result = AllocationEngine.generateTermPlan(
         profiles: officers,
@@ -1065,13 +1064,14 @@ void main() {
       final minCls = clsCounts.reduce((a, b) => a < b ? a : b);
       final maxCls = clsCounts.reduce((a, b) => a > b ? a : b);
       for (final j in jnrCounts) {
-        expect(j, inInclusiveRange(minCls, maxCls));
-        expect(j, inInclusiveRange(6, 7));
+        expect(j, inInclusiveRange(8, 10));
+        expect(j, greaterThan(maxCls));
       }
       for (final s in snrCounts) {
         expect(s, inInclusiveRange(8, 10));
         expect(s, greaterThan(maxCls));
       }
+      expect(minCls, greaterThanOrEqualTo(1));
     });
   });
 }

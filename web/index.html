@@ -118,6 +118,339 @@
   </div>
 
   <script>
+    window.__jcCompressVideoBytes = async function (rawBytes, mimeType) {
+      try {
+        if (typeof window === 'undefined' || !window.MediaRecorder || !rawBytes || rawBytes.length < 350 * 1024) {
+          return null;
+        }
+        var candidateMimes = [
+          'video/webm;codecs=vp8,opus',
+          'video/webm;codecs=vp9,opus',
+          'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+          'video/mp4',
+          'video/webm'
+        ];
+        var supportedMimes = candidateMimes.filter(function (m) {
+          try { return MediaRecorder.isTypeSupported(m); } catch (_) { return false; }
+        });
+        if (!supportedMimes.length) return null;
+
+        var srcBlob = new Blob([rawBytes], { type: mimeType || 'video/mp4' });
+        var rawSize = srcBlob.size;
+
+        return await new Promise(function (resolve) {
+          var settled = false;
+          var finish = function (val) {
+            if (settled) return;
+            settled = true;
+            resolve(val);
+          };
+
+          var vid = document.createElement('video');
+          vid.preload = 'auto';
+          vid.muted = true;
+          vid.volume = 1.0;
+          vid.playsInline = true;
+          vid.setAttribute('playsinline', '');
+          vid.setAttribute('webkit-playsinline', '');
+          vid.setAttribute('muted', '');
+          vid.style.position = 'fixed';
+          vid.style.bottom = '0px';
+          vid.style.right = '0px';
+          vid.style.width = '16px';
+          vid.style.height = '16px';
+          vid.style.opacity = '0.001';
+          vid.style.pointerEvents = 'none';
+          vid.style.zIndex = '-1';
+          if (document.body) document.body.appendChild(vid);
+
+          var objectUrl = URL.createObjectURL(srcBlob);
+          var recording = false;
+          var completedNaturally = false;
+          var startedSetup = false;
+          var animFrameId = null;
+          var vfcId = null;
+          var fallbackIntervalId = null;
+          var stallCheckId = null;
+          var loadTimer = null;
+          var maxTimer = null;
+          var mediaRecorder = null;
+          var chosenMime = supportedMimes[0];
+          var audioCtx = null;
+          var canvasStream = null;
+          var chunks = [];
+
+          var cleanup = function () {
+            if (animFrameId) cancelAnimationFrame(animFrameId);
+            if (vfcId != null && typeof vid.cancelVideoFrameCallback === 'function') {
+              try { vid.cancelVideoFrameCallback(vfcId); } catch (_) {}
+            }
+            if (fallbackIntervalId) clearInterval(fallbackIntervalId);
+            if (stallCheckId) clearInterval(stallCheckId);
+            if (loadTimer) clearTimeout(loadTimer);
+            if (maxTimer) clearTimeout(maxTimer);
+            animFrameId = null;
+            vfcId = null;
+            fallbackIntervalId = null;
+            stallCheckId = null;
+            loadTimer = null;
+            maxTimer = null;
+            if (canvasStream) {
+              try { canvasStream.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {}
+              canvasStream = null;
+            }
+            URL.revokeObjectURL(objectUrl);
+            if (audioCtx && audioCtx.state !== 'closed') {
+              audioCtx.close().catch(function () {});
+            }
+            try {
+              vid.pause();
+              vid.removeAttribute('src');
+              vid.load();
+            } catch (_) {}
+            vid.remove();
+          };
+
+          loadTimer = setTimeout(function () {
+            if (!recording) {
+              cleanup();
+              finish(null);
+            }
+          }, 15000);
+
+          var beginTranscode = async function () {
+            if (startedSetup || settled) return;
+            startedSetup = true;
+            if (loadTimer) { clearTimeout(loadTimer); loadTimer = null; }
+            try {
+              var origW = vid.videoWidth || 1280;
+              var origH = vid.videoHeight || 720;
+              var validDuration = (vid.duration && isFinite(vid.duration) && !isNaN(vid.duration)) ? vid.duration : 0;
+              var maxDim = (validDuration > 75 || rawSize > 30 * 1024 * 1024) ? 540 : ((validDuration > 30 || rawSize > 10 * 1024 * 1024) ? 640 : 720);
+              var targetW = origW;
+              var targetH = origH;
+              if (targetW > maxDim || targetH > maxDim) {
+                if (targetW >= targetH) {
+                  targetH = Math.round((targetH * maxDim) / targetW);
+                  targetW = maxDim;
+                } else {
+                  targetW = Math.round((targetW * maxDim) / targetH);
+                  targetH = maxDim;
+                }
+              }
+              targetW = Math.max(2, targetW % 2 === 0 ? targetW : targetW - 1);
+              targetH = Math.max(2, targetH % 2 === 0 ? targetH : targetH - 1);
+
+              var targetCeilingBytes = Math.min(Math.round(rawSize * 0.45), Math.round(3.2 * 1024 * 1024));
+              var audioBitsPerSecond = validDuration > 60 ? 32000 : 48000;
+              var videoBitsPerSecond = validDuration > 0
+                ? Math.max(180000, Math.min(720000, Math.floor((targetCeilingBytes * 8 * 0.85) / validDuration) - audioBitsPerSecond))
+                : (rawSize > 20 * 1024 * 1024 ? 380000 : 540000);
+              var fps = validDuration > 60 ? 20 : 24;
+              var timeoutMs = validDuration > 0
+                ? Math.max(60000, Math.min(240000, Math.ceil(validDuration * 2200) + 20000))
+                : 90000;
+
+              var canvas = document.createElement('canvas');
+              canvas.width = targetW;
+              canvas.height = targetH;
+              var ctx = canvas.getContext('2d', { alpha: false });
+              if (!ctx) { cleanup(); finish(null); return; }
+
+              var drawFrame = function () {
+                if (settled) return;
+                try {
+                  if (vid.readyState >= 2) ctx.drawImage(vid, 0, 0, targetW, targetH);
+                } catch (_) {}
+              };
+              drawFrame();
+
+              canvasStream = canvas.captureStream(fps);
+              var finalStream = canvasStream;
+              var audioRoutedSilently = false;
+
+              try {
+                var AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (AudioCtx) {
+                  var aCtx = new AudioCtx();
+                  if (aCtx.state === 'suspended') {
+                    await Promise.race([
+                      aCtx.resume(),
+                      new Promise(function (r) { setTimeout(r, 600); })
+                    ]).catch(function () {});
+                  }
+                  if (aCtx.state === 'running') {
+                    var source = aCtx.createMediaElementSource(vid);
+                    var dest = aCtx.createMediaStreamDestination();
+                    source.connect(dest);
+                    var aTracks = dest.stream.getAudioTracks();
+                    if (aTracks && aTracks.length > 0) {
+                      audioCtx = aCtx;
+                      finalStream = new MediaStream(canvasStream.getVideoTracks().concat(aTracks));
+                      audioRoutedSilently = true;
+                    } else {
+                      aCtx.close().catch(function () {});
+                    }
+                  } else {
+                    aCtx.close().catch(function () {});
+                  }
+                }
+              } catch (_) {
+                finalStream = canvasStream;
+                audioRoutedSilently = false;
+              }
+
+              var streamsToTry = finalStream !== canvasStream ? [finalStream, canvasStream] : [canvasStream];
+              for (var sIdx = 0; sIdx < streamsToTry.length && !mediaRecorder; sIdx++) {
+                var st = streamsToTry[sIdx];
+                var hasAud = st.getAudioTracks().length > 0;
+                for (var mIdx = 0; mIdx < supportedMimes.length && !mediaRecorder; mIdx++) {
+                  try {
+                    var opts = hasAud
+                      ? { mimeType: supportedMimes[mIdx], videoBitsPerSecond: videoBitsPerSecond, audioBitsPerSecond: audioBitsPerSecond }
+                      : { mimeType: supportedMimes[mIdx], videoBitsPerSecond: videoBitsPerSecond };
+                    mediaRecorder = new MediaRecorder(st, opts);
+                    chosenMime = supportedMimes[mIdx];
+                  } catch (_) {}
+                }
+              }
+              if (!mediaRecorder) {
+                try {
+                  mediaRecorder = new MediaRecorder(canvasStream, { videoBitsPerSecond: videoBitsPerSecond });
+                  chosenMime = mediaRecorder.mimeType || 'video/webm';
+                } catch (_) {
+                  try {
+                    mediaRecorder = new MediaRecorder(canvasStream);
+                    chosenMime = mediaRecorder.mimeType || 'video/webm';
+                  } catch (_) {
+                    cleanup(); finish(null); return;
+                  }
+                }
+              }
+
+              mediaRecorder.ondataavailable = function (e) {
+                if (e.data && e.data.size > 0) chunks.push(e.data);
+              };
+              mediaRecorder.onerror = function () { cleanup(); finish(null); };
+              mediaRecorder.onstop = async function () {
+                var wasNaturalEnd = completedNaturally || (validDuration > 0 && vid.currentTime >= Math.max(0, validDuration - 0.65));
+                cleanup();
+                if (!wasNaturalEnd || !chunks.length) { finish(null); return; }
+                var outMime = String(chosenMime || 'video/webm').split(';')[0].trim() || 'video/webm';
+                var ext = outMime.indexOf('mp4') !== -1 ? 'mp4' : 'webm';
+                var compressedBlob = new Blob(chunks, { type: outMime });
+                if (compressedBlob.size > 0 && compressedBlob.size < rawSize * 0.98) {
+                  var arrBuf = await compressedBlob.arrayBuffer();
+                  finish({
+                    bytes: new Uint8Array(arrBuf),
+                    contentType: outMime,
+                    extension: ext
+                  });
+                } else {
+                  finish(null);
+                }
+              };
+
+              var renderLoop = function () {
+                if (settled || vid.paused || vid.ended) return;
+                drawFrame();
+                animFrameId = requestAnimationFrame(renderLoop);
+              };
+              var scheduleVfc = function () {
+                if (settled || vid.paused || vid.ended) return;
+                if (typeof vid.requestVideoFrameCallback === 'function') {
+                  vfcId = vid.requestVideoFrameCallback(function () {
+                    drawFrame();
+                    scheduleVfc();
+                  });
+                }
+              };
+
+              var lastTimeMarker = -1;
+              var lastChunkCount = 0;
+              var lastAdvanceAt = Date.now();
+
+              var startRecordingLoop = function () {
+                if (recording || settled) return;
+                recording = true;
+                lastAdvanceAt = Date.now();
+                try {
+                  drawFrame();
+                  mediaRecorder.start(250);
+                  scheduleVfc();
+                  renderLoop();
+                  fallbackIntervalId = setInterval(function () {
+                    if (!vid.paused && !vid.ended) drawFrame();
+                  }, Math.max(30, Math.round(1000 / fps)));
+                  stallCheckId = setInterval(function () {
+                    if (settled) return;
+                    var now = Date.now();
+                    if (vid.currentTime > lastTimeMarker + 0.04 || chunks.length > lastChunkCount) {
+                      lastTimeMarker = vid.currentTime;
+                      lastChunkCount = chunks.length;
+                      lastAdvanceAt = now;
+                    } else if (now - lastAdvanceAt > 12000) {
+                      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+                        mediaRecorder.stop();
+                      } else {
+                        cleanup(); finish(null);
+                      }
+                    }
+                  }, 2500);
+                } catch (_) {
+                  cleanup(); finish(null);
+                }
+              };
+
+              vid.onplay = startRecordingLoop;
+              vid.onended = function () {
+                completedNaturally = true;
+                drawFrame();
+                if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+                  try { mediaRecorder.requestData(); } catch (_) {}
+                  setTimeout(function () {
+                    if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop();
+                  }, 120);
+                }
+              };
+              vid.playbackRate = 1.0;
+
+              maxTimer = setTimeout(function () {
+                if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+                  mediaRecorder.stop();
+                } else {
+                  cleanup(); finish(null);
+                }
+              }, timeoutMs);
+
+              try {
+                await vid.play();
+                if (audioRoutedSilently) {
+                  vid.muted = false;
+                  vid.volume = 1.0;
+                }
+                startRecordingLoop();
+              } catch (_) {
+                cleanup(); finish(null);
+              }
+            } catch (_) {
+              cleanup(); finish(null);
+            }
+          };
+
+          vid.onloadeddata = beginTranscode;
+          vid.onloadedmetadata = function () {
+            if (vid.readyState >= 2) beginTranscode();
+          };
+          vid.onerror = function () { cleanup(); finish(null); };
+          vid.src = objectUrl;
+          vid.load();
+        });
+      } catch (_) {
+        return null;
+      }
+    };
+
     window.jcSyncThemeColor = function (hex, isLight) {
       try {
         document.documentElement.style.setProperty('--jc-bg', hex);
