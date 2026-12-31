@@ -53,7 +53,9 @@ jobs:
         run: flutter pub get
 
       - name: Build release APK
-        run: flutter build apk --release
+        run: |
+          flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/appraisal.apk
 
       - name: Resolve release tag
         id: tag
@@ -69,8 +71,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.name }}
-          name: JC-BEST Appraisal ${{ steps.tag.outputs.name }}
+          name: Appraisal ${{ steps.tag.outputs.name }}
           generate_release_notes: true
-          files: build/app/outputs/flutter-apk/app-release.apk
+          files: build/app/outputs/flutter-apk/appraisal.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
