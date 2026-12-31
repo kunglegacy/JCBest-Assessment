@@ -351,7 +351,10 @@ class _AdminAndroidAppConfigScreenState
   final SupabaseService _supabase = SupabaseService();
   late TextEditingController _urlCtrl;
   late TextEditingController _versionCtrl;
+  late TextEditingController _versionCodeCtrl;
   late TextEditingController _notesCtrl;
+  bool _allowDownload = false;
+  bool _forceUpdate = false;
   bool _saving = false;
 
   @override
@@ -359,23 +362,55 @@ class _AdminAndroidAppConfigScreenState
     super.initState();
     final cfg = widget.store.config;
     _urlCtrl = TextEditingController(text: cfg.androidAppUrl);
-    _versionCtrl = TextEditingController(text: cfg.androidAppVersion);
+    _versionCtrl = TextEditingController(
+      text: cfg.androidAppVersion.isNotEmpty ? cfg.androidAppVersion : '2.0.1',
+    );
+    _versionCodeCtrl = TextEditingController(text: '5');
     _notesCtrl = TextEditingController(text: cfg.androidAppNotes);
     _loadExisting();
   }
 
   Future<void> _loadExisting() async {
-    final row = await _supabase.fetchAndroidAppRelease();
-    if (!mounted || row.isEmpty) return;
+    final results = await Future.wait([
+      _supabase.fetchAndroidAppRelease(),
+      _supabase.fetchAppUpdaterConfig(),
+    ]);
+    if (!mounted) return;
+    final rel = results[0] as Map<String, String>;
+    final upd = results[1] as Map<String, dynamic>;
     setState(() {
-      if ((row['download_url'] ?? '').isNotEmpty) {
-        _urlCtrl.text = row['download_url']!;
+      final updUrl = (upd['apk_url'] ?? '').toString().trim();
+      final relUrl = (rel['download_url'] ?? '').trim();
+      if (updUrl.isNotEmpty) {
+        _urlCtrl.text = updUrl;
+      } else if (relUrl.isNotEmpty) {
+        _urlCtrl.text = relUrl;
       }
-      if ((row['version'] ?? '').isNotEmpty) {
-        _versionCtrl.text = row['version']!;
+
+      final updVer = (upd['latest_version'] ?? '').toString().trim();
+      final relVer = (rel['version'] ?? '').trim();
+      if (updVer.isNotEmpty) {
+        _versionCtrl.text = updVer;
+      } else if (relVer.isNotEmpty) {
+        _versionCtrl.text = relVer;
       }
-      if ((row['release_notes'] ?? '').isNotEmpty) {
-        _notesCtrl.text = row['release_notes']!;
+
+      final rawCode = upd['version_code'];
+      if (rawCode != null) {
+        _versionCodeCtrl.text = rawCode.toString();
+      }
+
+      final updNotes = (upd['release_notes'] ?? '').toString().trim();
+      final relNotes = (rel['release_notes'] ?? '').trim();
+      if (updNotes.isNotEmpty) {
+        _notesCtrl.text = updNotes;
+      } else if (relNotes.isNotEmpty) {
+        _notesCtrl.text = relNotes;
+      }
+
+      if (upd.isNotEmpty) {
+        _allowDownload = upd['allow_download'] == true;
+        _forceUpdate = upd['force_update'] == true;
       }
     });
   }
@@ -384,12 +419,19 @@ class _AdminAndroidAppConfigScreenState
   void dispose() {
     _urlCtrl.dispose();
     _versionCtrl.dispose();
+    _versionCodeCtrl.dispose();
     _notesCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _save() async {
     final url = _urlCtrl.text.trim();
+    final version = _versionCtrl.text.trim().isEmpty
+        ? '2.0.1'
+        : _versionCtrl.text.trim();
+    final versionCode = int.tryParse(_versionCodeCtrl.text.trim()) ?? 0;
+    final notes = _notesCtrl.text.trim();
+
     if (url.isNotEmpty &&
         !url.startsWith('http://') &&
         !url.startsWith('https://')) {
@@ -401,23 +443,60 @@ class _AdminAndroidAppConfigScreenState
       );
       return;
     }
+    if (versionCode < 1) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: GlassPalette.rose,
+          content: Text('Version Code must be a whole number of 1 or greater.'),
+        ),
+      );
+      return;
+    }
+    if (_allowDownload && url.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: GlassPalette.rose,
+          content: Text(
+            'Add a valid APK Download URL before enabling update prompts.',
+          ),
+        ),
+      );
+      return;
+    }
+
     setState(() => _saving = true);
     try {
-      await _supabase.saveAndroidAppRelease(
-        downloadUrl: url,
-        version: _versionCtrl.text.trim(),
-        releaseNotes: _notesCtrl.text.trim(),
-      );
+      await Future.wait([
+        _supabase.saveAndroidAppRelease(
+          downloadUrl: url,
+          version: version,
+          releaseNotes: notes,
+        ),
+        _supabase.saveAppUpdaterConfig(
+          latestVersion: version,
+          versionCode: versionCode,
+          allowDownload: _allowDownload,
+          forceUpdate: _forceUpdate,
+          apkUrl: url,
+          releaseNotes: notes,
+        ),
+      ]);
       await widget.store.updateConfig(
         widget.store.config.copyWith(
           androidAppUrl: url,
-          androidAppVersion: _versionCtrl.text.trim(),
-          androidAppNotes: _notesCtrl.text.trim(),
+          androidAppVersion: version,
+          androidAppNotes: notes,
         ),
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Android app download link saved.')),
+        SnackBar(
+          content: Text(
+            _allowDownload
+                ? 'Saved! Devices below build $versionCode will be prompted to update to v$version.'
+                : 'Saved! Download link updated and in-app update prompt is OFF.',
+          ),
+        ),
       );
     } catch (e) {
       if (!mounted) return;
@@ -455,7 +534,7 @@ class _AdminAndroidAppConfigScreenState
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      'Android App Link (Owner Only)',
+                      'Android App & Auto-Updater (Owner Only)',
                       style: TextStyle(
                         fontSize: 16.5,
                         fontWeight: FontWeight.w800,
@@ -467,15 +546,105 @@ class _AdminAndroidAppConfigScreenState
               ),
               const SizedBox(height: 6),
               Text(
-                'Update the APK download link shown on the web app. Only you (the Appraisal Owner) can see this screen.',
+                'Controls both the web download page and the in-app Android update popup. Only you (the Appraisal Owner) can see this screen.',
                 style: TextStyle(
                   fontSize: 12.5,
                   color: GlassPalette.inkSecondary(context),
                 ),
               ),
               const SizedBox(height: 16),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _allowDownload,
+                onChanged: (v) => setState(() => _allowDownload = v),
+                title: Text(
+                  'Allow Update Prompt',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: GlassPalette.inkPrimary(context),
+                  ),
+                ),
+                subtitle: Text(
+                  'Show in-app update card when device build is older',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: GlassPalette.inkSecondary(context),
+                  ),
+                ),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _forceUpdate,
+                onChanged: (v) => setState(() => _forceUpdate = v),
+                title: Text(
+                  'Force Update',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: GlassPalette.inkPrimary(context),
+                  ),
+                ),
+                subtitle: Text(
+                  'Hide the "Later" button until updated',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: GlassPalette.inkSecondary(context),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Latest Version',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: GlassPalette.inkSecondary(context),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        GlassTextField(
+                          controller: _versionCtrl,
+                          hint: 'e.g. 2.0.1',
+                          prefixIcon: Icons.tag_rounded,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Version Code (Build #)',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: GlassPalette.inkSecondary(context),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        GlassTextField(
+                          controller: _versionCodeCtrl,
+                          hint: 'e.g. 5',
+                          prefixIcon: Icons.numbers_rounded,
+                          keyboardType: TextInputType.number,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
               Text(
-                'APK Download URL',
+                'APK Download URL (GitHub Release)',
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
@@ -485,27 +654,13 @@ class _AdminAndroidAppConfigScreenState
               const SizedBox(height: 6),
               GlassTextField(
                 controller: _urlCtrl,
-                hint: 'https://github.com/.../releases/download/.../app.apk',
+                hint:
+                    'https://github.com/kunglegacy/JCBest-Assessment/releases/download/v2.0.1/app-release.apk',
                 prefixIcon: Icons.link_rounded,
               ),
               const SizedBox(height: 12),
               Text(
-                'Version (optional)',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  color: GlassPalette.inkSecondary(context),
-                ),
-              ),
-              const SizedBox(height: 6),
-              GlassTextField(
-                controller: _versionCtrl,
-                hint: 'e.g. v1.0.0',
-                prefixIcon: Icons.tag_rounded,
-              ),
-              const SizedBox(height: 12),
-              Text(
-                'Short Release Note (optional)',
+                'Release Notes (one bullet per line)',
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
@@ -515,8 +670,9 @@ class _AdminAndroidAppConfigScreenState
               const SizedBox(height: 6),
               GlassTextField(
                 controller: _notesCtrl,
-                hint: 'e.g. Latest fixes and faster offline sync.',
+                hint: '- Faster offline sync\n- Bug fixes and improvements',
                 prefixIcon: Icons.notes_rounded,
+                maxLines: 4,
               ),
               const SizedBox(height: 18),
               Wrap(
@@ -544,7 +700,7 @@ class _AdminAndroidAppConfigScreenState
                           )
                         : const Icon(Icons.save_rounded, size: 18),
                     label: Text(
-                      _saving ? 'Saving...' : 'Save Link',
+                      _saving ? 'Saving...' : 'Save Settings',
                       style: const TextStyle(fontWeight: FontWeight.w800),
                     ),
                   ),

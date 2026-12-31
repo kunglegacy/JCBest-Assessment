@@ -422,6 +422,49 @@ class SupabaseService {
     });
   }
 
+  /// Reads the Appraisal Android in-app auto-updater config from `public.app_config`.
+  Future<Map<String, dynamic>> fetchAppUpdaterConfig({
+    String appId = 'appraisal_android',
+  }) async {
+    try {
+      final row = await _client
+          .from('app_config')
+          .select(
+            'id, latest_version, version_code, allow_download, force_update, apk_url, release_notes',
+          )
+          .eq('id', appId)
+          .maybeSingle();
+      if (row == null) return const {};
+      return Map<String, dynamic>.from(row);
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// Upserts the Appraisal Android in-app auto-updater config in `public.app_config`.
+  Future<void> saveAppUpdaterConfig({
+    required String latestVersion,
+    required int versionCode,
+    required bool allowDownload,
+    required bool forceUpdate,
+    required String apkUrl,
+    required String releaseNotes,
+    String appId = 'appraisal_android',
+  }) async {
+    final uid = _client.auth.currentUser?.id;
+    await _client.from('app_config').upsert({
+      'id': appId,
+      'latest_version': latestVersion.trim().isEmpty ? '2.0.1' : latestVersion.trim(),
+      'version_code': versionCode < 1 ? 1 : versionCode,
+      'allow_download': allowDownload,
+      'force_update': forceUpdate,
+      'apk_url': apkUrl.trim(),
+      'release_notes': releaseNotes.trim(),
+      if (uid != null) 'updated_by': uid,
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
+    });
+  }
+
   /// Reads Compliance's canonical `public.system_settings` (`current_term`, `current_session`, `current_week`).
   Future<Map<String, String>> fetchComplianceSystemSettings() async {
     try {
