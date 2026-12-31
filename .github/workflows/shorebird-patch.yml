@@ -41,7 +41,19 @@ jobs:
           EOF
           fi
 
-      - name: Push Shorebird Android patch
+      - name: Release or Patch on Shorebird (Android)
         env:
           SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
-        run: shorebird patch android --track=stable --no-confirm
+        run: |
+          VER=$(grep '^version:' pubspec.yaml | awk '{print $2}' | tr -d '\r')
+          echo "Detected app version: ${VER}"
+          APP_ID=$(grep '^app_id:' shorebird.yaml | awk '{print $2}' | tr -d '\r')
+          echo "Detected Shorebird app_id: ${APP_ID}"
+
+          if shorebird releases list --app-id "${APP_ID}" 2>/dev/null | grep -Fq "${VER}"; then
+            echo "Base release ${VER} exists — pushing OTA patch..."
+            shorebird patch android --release-version="${VER}" --track=stable --no-confirm
+          else
+            echo "No Shorebird base release found for ${VER} — creating base release now..."
+            shorebird release android --no-confirm
+          fi
