@@ -19,6 +19,16 @@ subprojects {
     project.evaluationDependsOn(":app")
 }
 
+// Disable Android Lint vital tasks on third-party plugin subprojects to prevent
+// AGP 9.x JavaDocParser.parseDataItem / List.removeLast() crashes in CI.
+subprojects {
+    tasks.configureEach {
+        if (name.contains("lintVital", ignoreCase = true)) {
+            enabled = false
+        }
+    }
+}
+
 // Ensure older Android library plugins (e.g. file_picker 8.x compiled against API 34)
 // compile against API 36 to satisfy flutter_plugin_android_lifecycle AAR metadata.
 fun Project.forceLibraryCompileSdk(minSdkLevel: Int) {
