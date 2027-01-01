@@ -28,12 +28,11 @@ class WebFrontendDownloadBanner extends StatefulWidget {
 
 class _WebFrontendDownloadBannerState extends State<WebFrontendDownloadBanner> {
   bool _downloading = false;
-  bool _updating = false;
   int _done = 0;
   int _total = 0;
 
   Future<void> _startDownload() async {
-    if (_downloading || _updating) return;
+    if (_downloading) return;
     setState(() {
       _downloading = true;
       _done = 0;
@@ -66,28 +65,6 @@ class _WebFrontendDownloadBannerState extends State<WebFrontendDownloadBanner> {
     );
   }
 
-  Future<void> _startUpdateApp() async {
-    if (_downloading || _updating) return;
-    setState(() {
-      _updating = true;
-      _done = 0;
-      _total = 0;
-    });
-
-    try {
-      // Clear old frontend cache, fetch fresh files, and reload into latest Vercel deploy
-      await AppUpdateService.instance.applyUpdate();
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _updating = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Could not update right now. Check your internet connection and try again.'),
-        ),
-      );
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     if (!kIsWeb) return const SizedBox.shrink();
@@ -95,94 +72,15 @@ class _WebFrontendDownloadBannerState extends State<WebFrontendDownloadBanner> {
     return ValueListenableBuilder<bool>(
       valueListenable: WebFrontendCache.cachedNotifier,
       builder: (context, isCached, _) {
-        final busy = _downloading || _updating;
+        final busy = _downloading;
         final progress =
             (_total > 0) ? (_done / _total).clamp(0.0, 1.0) : null;
 
-        // When frontend files ARE already downloaded on device (installed PWA or browser),
-        // show the clean "Update App" button so users can clear old cache & pull the latest deploy.
+        // Once frontend files are downloaded, hide this banner completely.
+        // Actual new deploys are surfaced by AppUpdateBanner only when a
+        // newer version or waiting service worker is genuinely detected.
         if (isCached && !_downloading) {
-          return Padding(
-            padding: widget.margin,
-            child: GlassCard(
-              tintColor: GlassPalette.emerald,
-              tintAlpha: 0.10,
-              borderColor: GlassPalette.emerald.withValues(alpha: 0.36),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.system_update_alt_rounded,
-                        color: GlassPalette.accentInk(context, GlassPalette.emerald),
-                        size: 20,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          _updating
-                              ? 'Clearing old files & updating app...'
-                              : 'Offline files saved • Tap to get latest version',
-                          style: TextStyle(
-                            fontSize: 12.2,
-                            fontWeight: FontWeight.w700,
-                            color: GlassPalette.inkPrimary(context),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: GlassPalette.emerald,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 8,
-                          ),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        onPressed: busy ? null : _startUpdateApp,
-                        icon: _updating
-                            ? const SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Colors.white,
-                                ),
-                              )
-                            : const Icon(Icons.refresh_rounded, size: 17),
-                        label: Text(
-                          _updating ? 'Updating...' : 'Update App',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (_updating) ...[
-                    const SizedBox(height: 8),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
-                      child: LinearProgressIndicator(
-                        minHeight: 4,
-                        backgroundColor: GlassPalette.dividerColor(context),
-                        valueColor: AlwaysStoppedAnimation<Color>(
-                          GlassPalette.accentInk(context, GlassPalette.emerald),
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          );
+          return const SizedBox.shrink();
         }
 
         return Padding(
