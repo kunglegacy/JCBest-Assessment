@@ -53,8 +53,18 @@ jobs:
         run: flutter pub get
 
       - name: Build release APK
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
         run: |
-          flutter build apk --release
+          DART_DEFINES=""
+          if [ -n "$SUPABASE_URL" ]; then
+            DART_DEFINES="$DART_DEFINES --dart-define=SUPABASE_URL=$SUPABASE_URL"
+          fi
+          if [ -n "$SUPABASE_PUBLISHABLE_KEY" ]; then
+            DART_DEFINES="$DART_DEFINES --dart-define=SUPABASE_PUBLISHABLE_KEY=$SUPABASE_PUBLISHABLE_KEY"
+          fi
+          flutter build apk --release $DART_DEFINES
           cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/appraisal.apk
 
       - name: Resolve release tag
