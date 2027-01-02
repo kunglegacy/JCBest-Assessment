@@ -587,9 +587,8 @@ class SupabaseService {
   }
 
   Future<void> sendSecretResetEmailOtp(String email) async {
-    await _client.auth.signInWithOtp(
-      email: email.trim().toLowerCase(),
-      shouldCreateUser: false,
+    await _client.auth.resetPasswordForEmail(
+      email.trim().toLowerCase(),
     );
   }
 
@@ -609,13 +608,13 @@ class SupabaseService {
       await _client.auth.verifyOTP(
         email: cleanEmail,
         token: cleanCode,
-        type: OtpType.email,
+        type: OtpType.recovery,
       );
     } on AuthException {
       await _client.auth.verifyOTP(
         email: cleanEmail,
         token: cleanCode,
-        type: OtpType.recovery,
+        type: OtpType.email,
       );
     }
     return updateSecretQuestion(
