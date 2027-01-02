@@ -310,6 +310,10 @@ class SupabaseService {
         if (m != null && m.group(1) != null) {
           return Uri.decodeComponent(m.group(1)!).replaceFirst(RegExp(r'^/+'), '');
         }
+        // Cloudflare Worker proxy URLs (no /file/<bucket>/ prefix)
+        if (uri.host.toLowerCase().contains('workers.dev')) {
+          return Uri.decodeComponent(uri.path).replaceFirst(RegExp(r'^/+'), '');
+        }
       }
       return '';
     }
@@ -513,6 +517,112 @@ class SupabaseService {
       },
     );
     _unwrapFunctionData(res);
+  }
+
+  /// Checks & logs OTP send against shared `ac_otp_rate_limits` RPC
+  /// (max 3 codes per 24 hours per email and per browser/device session).
+  Future<({bool allowed, int retryHours, String reason, int remaining})>
+      checkAndLogOtpSend({
+    required String email,
+    required String deviceId,
+    required String purpose,
+  }) async {
+    final res = await _client.rpc(
+      'ac_check_and_log_otp_send',
+      params: {
+        'p_email': email.trim().toLowerCase(),
+        'p_device_id': deviceId.trim(),
+        'p_purpose': purpose.trim(),
+      },
+    );
+    final data = res is Map
+        ? Map<String, dynamic>.from(res)
+        : <String, dynamic>{};
+    final allowed = data['allowed'] != false;
+    final retryHours = (data['retry_hours'] as num?)?.toInt() ?? 24;
+    final remaining = (data['remaining'] as num?)?.toInt() ?? 0;
+    final reason = (data['reason'] ?? 'ok').toString();
+    return (
+      allowed: allowed,
+      retryHours: retryHours < 1 ? 1 : retryHours,
+      reason: reason,
+      remaining: remaining,
+    );
+  }
+
+  Future<void> sendPasswordResetOtp(
+    String email, {
+    String? redirectTo,
+  }) async {
+    await _client.auth.resetPasswordForEmail(
+      email.trim().toLowerCase(),
+      redirectTo: redirectTo,
+    );
+  }
+
+  Future<void> verifyRecoveryCodeAndResetPassword({
+    required String email,
+    required String code,
+    required String newPassword,
+  }) async {
+    final cleanEmail = email.trim().toLowerCase();
+    final cleanCode = code.replaceAll(RegExp(r'\D'), '');
+    if (cleanCode.length < 6) {
+      throw Exception('Enter the 8-digit verification code from your email.');
+    }
+    try {
+      await _client.auth.verifyOTP(
+        email: cleanEmail,
+        token: cleanCode,
+        type: OtpType.recovery,
+      );
+    } on AuthException {
+      await _client.auth.verifyOTP(
+        email: cleanEmail,
+        token: cleanCode,
+        type: OtpType.email,
+      );
+    }
+    await _client.auth.updateUser(UserAttributes(password: newPassword));
+  }
+
+  Future<void> sendSecretResetEmailOtp(String email) async {
+    await _client.auth.signInWithOtp(
+      email: email.trim().toLowerCase(),
+      shouldCreateUser: false,
+    );
+  }
+
+  Future<UserProfile> verifyOtpAndResetSecretQuestion({
+    required String userId,
+    required String email,
+    required String code,
+    required String question,
+    required String answer,
+  }) async {
+    final cleanEmail = email.trim().toLowerCase();
+    final cleanCode = code.replaceAll(RegExp(r'\D'), '');
+    if (cleanCode.length < 6) {
+      throw Exception('Enter the 8-digit verification code from your email.');
+    }
+    try {
+      await _client.auth.verifyOTP(
+        email: cleanEmail,
+        token: cleanCode,
+        type: OtpType.email,
+      );
+    } on AuthException {
+      await _client.auth.verifyOTP(
+        email: cleanEmail,
+        token: cleanCode,
+        type: OtpType.recovery,
+      );
+    }
+    return updateSecretQuestion(
+      userId: userId,
+      question: question,
+      answer: answer,
+    );
   }
 
   /// Calls the `admin-manage-user` Edge Function (server holds secret key).

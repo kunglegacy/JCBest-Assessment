@@ -12,6 +12,7 @@ import '../theme/glass_theme.dart';
 import '../widgets/auth_security_widgets.dart';
 import '../widgets/glass_widgets.dart';
 import '../widgets/user_avatar.dart';
+import 'password_reset_screen.dart';
 import 'device_security_setup_screen.dart';
 
 /// Prompts the user to configure per-device biometrics & lock policy
@@ -1399,28 +1400,49 @@ class _AccountSettingsSubpageState extends State<AccountSettingsSubpage> {
                                 icon: Icons.lock_reset_rounded,
                               ),
                               const SizedBox(height: 12),
-                              Align(
-                                alignment: Alignment.centerRight,
-                                child: ElevatedButton.icon(
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: GlassPalette.violet,
-                                    foregroundColor: Colors.white,
-                                  ),
-                                  onPressed:
-                                      _savingPass ? null : _changePassword,
-                                  icon: const Icon(
-                                    Icons.password_rounded,
-                                    size: 18,
-                                  ),
-                                  label: Text(
-                                    _savingPass
-                                        ? 'Updating...'
-                                        : 'Update Password',
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w800,
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                alignment: WrapAlignment.end,
+                                children: [
+                                  OutlinedButton.icon(
+                                    onPressed: () => PasswordResetScreen.open(
+                                      context,
+                                      store,
+                                      prefillEmail: user?.email ?? '',
+                                    ),
+                                    icon: const Icon(
+                                      Icons.mark_email_read_rounded,
+                                      size: 16,
+                                    ),
+                                    label: const Text(
+                                      'Reset via Secret / Email Code',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                      ),
                                     ),
                                   ),
-                                ),
+                                  ElevatedButton.icon(
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: GlassPalette.violet,
+                                      foregroundColor: Colors.white,
+                                    ),
+                                    onPressed:
+                                        _savingPass ? null : _changePassword,
+                                    icon: const Icon(
+                                      Icons.password_rounded,
+                                      size: 18,
+                                    ),
+                                    label: Text(
+                                      _savingPass
+                                          ? 'Updating...'
+                                          : 'Update Password',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ],
                           ),

@@ -3,9 +3,9 @@ import 'package:flutter/material.dart';
 import '../services/pwa_display_helper.dart';
 import '../state/appraisal_store.dart';
 import '../theme/glass_theme.dart';
-import '../widgets/auth_security_widgets.dart';
 import '../widgets/glass_widgets.dart';
 import '../widgets/web_frontend_download_banner.dart';
+import 'password_reset_screen.dart';
 import 'android_app_download_screen.dart';
 
 /// Sign-In Only screen (zero public sign-up or registration routes).
@@ -340,10 +340,10 @@ class _SignInScreenState extends State<SignInScreen> {
                   child: TextButton.icon(
                     onPressed: store.isLoading
                         ? null
-                        : () => showForgotPasswordSecretDialog(
+                        : () => PasswordResetScreen.open(
                               context,
                               store,
-                              initialEmail: _emailCtrl.text,
+                              prefillEmail: _emailCtrl.text,
                             ),
                     icon: Icon(
                       Icons.lock_reset_rounded,

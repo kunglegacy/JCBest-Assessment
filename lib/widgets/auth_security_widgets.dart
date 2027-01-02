@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../state/appraisal_store.dart';
 import '../theme/glass_theme.dart';
+import 'eight_digit_otp_input.dart';
 import 'glass_widgets.dart';
 
 const List<String> _kSuggestedSecretQuestions = [
@@ -196,238 +198,364 @@ Future<void> showSecretQuestionSetupDialog(
   aCtrl.dispose();
 }
 
-/// Settings dialog allowing authenticated Officers or Admins to update their
-/// DB Secret Question & Answer after confirming their current password.
+/// Settings dialog allowing authenticated Officers or Admins to set their
+/// Secret Question & Answer (first time) or **reset an existing one strictly
+/// via 8-digit Email OTP** (2:00 resend countdown, 3/24h limit) or Admin reset.
 Future<void> showChangeSecretQuestionDialog(
   BuildContext context,
   AppraisalStore store,
 ) async {
   final current = store.currentUser;
-  final passCtrl = TextEditingController();
+  final hasExisting = current?.hasSecretQuestion ?? false;
+  final lockedEmail = current?.email ?? '';
+  final otpCtrl = TextEditingController();
   final qCtrl = TextEditingController(text: current?.secretQuestion ?? '');
   final aCtrl = TextEditingController();
-  var obscure = true;
+  var otpSent = false;
+  var sendingOtp = false;
   var saving = false;
+  var resendLeft = 0;
+  Timer? resendTimer;
   String? errorMsg;
+  String? infoMsg;
+
+  String fmt(int s) {
+    final m = s ~/ 60;
+    final rem = (s % 60).toString().padLeft(2, '0');
+    return '$m:$rem';
+  }
 
   await showDialog<void>(
     context: context,
     builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setDlgState) => Dialog(
-        backgroundColor: Colors.transparent,
-        child: GlassCard(
-          tintColor: GlassPalette.indigo,
-          tintAlpha: 0.12,
-          borderRadius: 24,
-          padding: const EdgeInsets.all(22),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 440),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.security_rounded,
-                        color: GlassPalette.accentInk(ctx, GlassPalette.cyan),
-                        size: 22,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Secret Question',
-                          style: TextStyle(
-                            fontSize: 16.5,
-                            fontWeight: FontWeight.w800,
-                            color: GlassPalette.inkPrimary(ctx),
+      builder: (ctx, setDlgState) {
+        void startCooldown() {
+          resendTimer?.cancel();
+          setDlgState(() => resendLeft = 120);
+          resendTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+            if (!ctx.mounted) {
+              t.cancel();
+              return;
+            }
+            if (resendLeft <= 1) {
+              t.cancel();
+              setDlgState(() => resendLeft = 0);
+            } else {
+              setDlgState(() => resendLeft--);
+            }
+          });
+        }
+
+        return Dialog(
+          backgroundColor: Colors.transparent,
+          child: GlassCard(
+            tintColor: GlassPalette.indigo,
+            tintAlpha: 0.12,
+            borderRadius: 24,
+            padding: const EdgeInsets.all(22),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 448),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.security_rounded,
+                          color: GlassPalette.accentInk(ctx, GlassPalette.cyan),
+                          size: 22,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            hasExisting
+                                ? 'Reset Secret Question & Code'
+                                : 'Set Secret Question & Code',
+                            style: TextStyle(
+                              fontSize: 16.5,
+                              fontWeight: FontWeight.w800,
+                              color: GlassPalette.inkPrimary(ctx),
+                            ),
                           ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      hasExisting
+                          ? 'Changing an existing Secret Key requires an 8-digit Email Code or an Administrator reset.'
+                          : 'Set your personal Secret Question & Answer for password recovery.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: GlassPalette.inkSecondary(ctx),
+                      ),
+                    ),
+                    if (hasExisting) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(14),
+                          color: GlassPalette.subtleTileBg(ctx),
+                          border: Border.all(
+                            color: GlassPalette.subtleTileBorder(ctx),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.lock_rounded,
+                                  size: 14,
+                                  color: GlassPalette.inkMuted(ctx),
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    lockedEmail,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: GlassPalette.inkPrimary(ctx),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                TextButton(
+                                  onPressed: (sendingOtp || resendLeft > 0)
+                                      ? null
+                                      : () async {
+                                          setDlgState(() {
+                                            sendingOtp = true;
+                                            errorMsg = null;
+                                            infoMsg = null;
+                                          });
+                                          try {
+                                            await store
+                                                .sendSecretResetEmailOtp();
+                                            if (ctx.mounted) {
+                                              setDlgState(() {
+                                                otpSent = true;
+                                                infoMsg =
+                                                    '8-digit code sent to $lockedEmail.';
+                                              });
+                                              startCooldown();
+                                            }
+                                          } catch (e) {
+                                            if (ctx.mounted) {
+                                              setDlgState(() {
+                                                errorMsg = e
+                                                    .toString()
+                                                    .replaceFirst(
+                                                      'Exception: ',
+                                                      '',
+                                                    );
+                                              });
+                                            }
+                                          } finally {
+                                            if (ctx.mounted) {
+                                              setDlgState(
+                                                () => sendingOtp = false,
+                                              );
+                                            }
+                                          }
+                                        },
+                                  child: Text(
+                                    sendingOtp
+                                        ? 'Sending...'
+                                        : (resendLeft > 0
+                                            ? fmt(resendLeft)
+                                            : (otpSent
+                                                ? 'Resend'
+                                                : 'Send Code')),
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (otpSent) ...[
+                              const SizedBox(height: 8),
+                              EightDigitOtpInput(
+                                controller: otpCtrl,
+                                accentColor: GlassPalette.violet,
+                                onChanged: (_) => setDlgState(() {}),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
                     ],
-                  ),
-                  const SizedBox(height: 12),
-                  Container(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(14),
-                      color: GlassPalette.subtleTileBg(ctx),
-                      border: Border.all(
-                        color: GlassPalette.subtleTileBorder(ctx),
-                      ),
-                    ),
-                    child: TextField(
-                      controller: passCtrl,
-                      obscureText: obscure,
-                      enabled: !saving,
+                    const SizedBox(height: 12),
+                    Text(
+                      hasExisting ? 'New Secret Question' : 'Secret Question',
                       style: TextStyle(
-                        color: GlassPalette.inkPrimary(ctx),
-                        fontSize: 14,
-                      ),
-                      decoration: InputDecoration(
-                        labelText: 'Current Password',
-                        labelStyle: TextStyle(
-                          color: GlassPalette.inkSecondary(ctx),
-                          fontSize: 12.5,
-                        ),
-                        hintText: 'Enter current password',
-                        hintStyle: TextStyle(
-                          color: GlassPalette.inkMuted(ctx),
-                          fontSize: 13,
-                        ),
-                        prefixIcon: Icon(
-                          Icons.lock_outline_rounded,
-                          color: GlassPalette.inkMuted(ctx),
-                          size: 19,
-                        ),
-                        suffixIcon: IconButton(
-                          icon: Icon(
-                            obscure
-                                ? Icons.visibility_rounded
-                                : Icons.visibility_off_rounded,
-                            color: GlassPalette.inkMuted(ctx),
-                            size: 19,
-                          ),
-                          onPressed: () =>
-                              setDlgState(() => obscure = !obscure),
-                        ),
-                        border: InputBorder.none,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 12,
-                        ),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: GlassPalette.inkSecondary(ctx),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    'Secret Question',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: GlassPalette.inkSecondary(ctx),
+                    const SizedBox(height: 6),
+                    GlassTextField(
+                      controller: qCtrl,
+                      hint: 'Enter your recovery question',
+                      prefixIcon: Icons.help_outline_rounded,
                     ),
-                  ),
-                  const SizedBox(height: 6),
-                  GlassTextField(
-                    controller: qCtrl,
-                    hint: 'Enter your recovery question',
-                    prefixIcon: Icons.help_outline_rounded,
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    'Secret Answer',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: GlassPalette.inkSecondary(ctx),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  GlassTextField(
-                    controller: aCtrl,
-                    hint: 'Secret answer',
-                    prefixIcon: Icons.key_rounded,
-                  ),
-                  if (errorMsg != null) ...[
                     const SizedBox(height: 10),
                     Text(
-                      errorMsg!,
-                      style: const TextStyle(
-                        color: GlassPalette.rose,
+                      hasExisting ? 'New Secret Answer' : 'Secret Answer',
+                      style: TextStyle(
                         fontSize: 12,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w700,
+                        color: GlassPalette.inkSecondary(ctx),
                       ),
                     ),
-                  ],
-                  const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      TextButton(
-                        onPressed: saving ? null : () => Navigator.pop(ctx),
-                        child: const Text('Cancel'),
-                      ),
-                      const SizedBox(width: 8),
-                      ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: GlassPalette.cyan,
-                          foregroundColor: GlassPalette.bgDeep,
-                        ),
-                        onPressed: saving
-                            ? null
-                            : () async {
-                                final p = passCtrl.text;
-                                final q = qCtrl.text.trim();
-                                final a = aCtrl.text.trim();
-                                if (p.isEmpty) {
-                                  setDlgState(() => errorMsg =
-                                      'Enter your current password to confirm.');
-                                  return;
-                                }
-                                if (q.isEmpty || a.isEmpty) {
-                                  setDlgState(() => errorMsg =
-                                      'Both question and answer are required.');
-                                  return;
-                                }
-                                setDlgState(() {
-                                  saving = true;
-                                  errorMsg = null;
-                                });
-                                try {
-                                  await store.verifyCurrentPassword(p);
-                                  await store.saveSecretQuestion(
-                                    question: q,
-                                    answer: a,
-                                  );
-                                  if (ctx.mounted) Navigator.pop(ctx);
-                                  if (context.mounted) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
-                                        content: Text(
-                                          'Successful: Security question updated.',
-                                        ),
-                                      ),
-                                    );
-                                  }
-                                } catch (e) {
-                                  if (ctx.mounted) {
-                                    setDlgState(() {
-                                      saving = false;
-                                      errorMsg = e.toString().replaceFirst(
-                                            'Exception: ',
-                                            '',
-                                          );
-                                    });
-                                  }
-                                }
-                              },
-                        icon: saving
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: GlassPalette.bgDeep,
-                                ),
-                              )
-                            : const Icon(Icons.save_rounded, size: 18),
-                        label: Text(
-                          saving ? 'Verifying...' : 'Update Security Question',
-                          style: const TextStyle(fontWeight: FontWeight.w800),
+                    const SizedBox(height: 6),
+                    GlassTextField(
+                      controller: aCtrl,
+                      hint: 'Secret answer',
+                      prefixIcon: Icons.key_rounded,
+                    ),
+                    if (errorMsg != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        errorMsg!,
+                        style: const TextStyle(
+                          color: GlassPalette.rose,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
                     ],
-                  ),
-                ],
+                    if (infoMsg != null && errorMsg == null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        infoMsg!,
+                        style: TextStyle(
+                          color: GlassPalette.accentInk(
+                            ctx,
+                            GlassPalette.emerald,
+                          ),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        TextButton(
+                          onPressed: saving ? null : () => Navigator.pop(ctx),
+                          child: const Text('Cancel'),
+                        ),
+                        const SizedBox(width: 8),
+                        ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: hasExisting
+                                ? GlassPalette.violet
+                                : GlassPalette.cyan,
+                            foregroundColor:
+                                hasExisting ? Colors.white : GlassPalette.bgDeep,
+                          ),
+                          onPressed: (saving ||
+                                  (hasExisting &&
+                                      (!otpSent ||
+                                          otpCtrl.text
+                                                  .replaceAll(RegExp(r'\D'), '')
+                                                  .length <
+                                              6)))
+                              ? null
+                              : () async {
+                                  final q = qCtrl.text.trim();
+                                  final a = aCtrl.text.trim();
+                                  if (q.length < 5 || a.length < 2) {
+                                    setDlgState(() => errorMsg =
+                                        'Enter a valid question and answer.');
+                                    return;
+                                  }
+                                  setDlgState(() {
+                                    saving = true;
+                                    errorMsg = null;
+                                  });
+                                  try {
+                                    if (hasExisting) {
+                                      await store
+                                          .verifyOtpAndResetSecretQuestion(
+                                        code: otpCtrl.text,
+                                        question: q,
+                                        answer: a,
+                                      );
+                                    } else {
+                                      await store.saveSecretQuestion(
+                                        question: q,
+                                        answer: a,
+                                      );
+                                    }
+                                    if (ctx.mounted) Navigator.pop(ctx);
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            hasExisting
+                                                ? 'Successful: Secret Question & Code reset via Email OTP.'
+                                                : 'Successful: Secret Question saved.',
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                  } catch (e) {
+                                    if (ctx.mounted) {
+                                      setDlgState(() {
+                                        saving = false;
+                                        errorMsg = e.toString().replaceFirst(
+                                              'Exception: ',
+                                              '',
+                                            );
+                                      });
+                                    }
+                                  }
+                                },
+                          icon: saving
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Icon(Icons.save_rounded, size: 18),
+                          label: Text(
+                            saving
+                                ? 'Verifying...'
+                                : (hasExisting
+                                    ? 'Verify & Reset'
+                                    : 'Save Question'),
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     ),
   );
-  passCtrl.dispose();
+  resendTimer?.cancel();
+  otpCtrl.dispose();
   qCtrl.dispose();
   aCtrl.dispose();
 }

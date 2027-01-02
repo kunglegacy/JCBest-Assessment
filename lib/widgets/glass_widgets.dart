@@ -1234,17 +1234,23 @@ class GlassTextField extends StatefulWidget {
     required this.controller,
     required this.hint,
     this.prefixIcon,
+    this.suffixIcon,
     this.onChanged,
     this.keyboardType,
     this.maxLines = 1,
+    this.readOnly = false,
+    this.obscureText = false,
   });
 
   final TextEditingController controller;
   final String hint;
   final IconData? prefixIcon;
+  final Widget? suffixIcon;
   final ValueChanged<String>? onChanged;
   final TextInputType? keyboardType;
   final int maxLines;
+  final bool readOnly;
+  final bool obscureText;
 
   @override
   State<GlassTextField> createState() => _GlassTextFieldState();
@@ -1363,7 +1369,9 @@ class _GlassTextFieldState extends State<GlassTextField> {
             controller: widget.controller,
             onChanged: widget.onChanged,
             keyboardType: widget.keyboardType,
-            maxLines: widget.maxLines,
+            maxLines: widget.obscureText ? 1 : widget.maxLines,
+            readOnly: widget.readOnly,
+            obscureText: widget.obscureText,
             style: TextStyle(
               color: GlassPalette.inkPrimary(context),
               fontSize: 14,
@@ -1375,6 +1383,7 @@ class _GlassTextFieldState extends State<GlassTextField> {
                 color: GlassPalette.inkMuted(context),
                 fontSize: 13.5,
               ),
+              suffixIcon: widget.suffixIcon,
               prefixIcon: widget.prefixIcon != null
                   ? Icon(
                       widget.prefixIcon,

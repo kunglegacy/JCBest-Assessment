@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show ThemeMode;
 import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../models/assessment_models.dart';
@@ -1485,6 +1486,168 @@ class AppraisalStore extends ChangeNotifier {
       return {'found': false, 'has_question': false, 'secret_question': ''};
     }
     return _supabase.getSecretQuestionByEmail(email);
+  }
+
+  static const String _prefOtpDeviceIdKey = 'jc_otp_device_session_id_v1';
+  static const String _prefOtpHistoryKey = 'jc_otp_send_history_v1';
+
+  Future<String> _getOrCreateOtpDeviceId() async {
+    final prefs = await SharedPreferences.getInstance();
+    var id = prefs.getString(_prefOtpDeviceIdKey) ?? '';
+    if (id.trim().isEmpty) {
+      id = const Uuid().v4();
+      await prefs.setString(_prefOtpDeviceIdKey, id);
+    }
+    return id;
+  }
+
+  Future<void> _enforceOtpRateLimit({
+    required String email,
+    required String purpose,
+  }) async {
+    final cleanEmail = email.trim().toLowerCase();
+    if (cleanEmail.isEmpty || !cleanEmail.contains('@')) {
+      throw Exception('Enter a valid email address.');
+    }
+    final deviceId = await _getOrCreateOtpDeviceId();
+    const maxSends = 3;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    const windowMs = 24 * 60 * 60 * 1000;
+
+    if (!offlineTestMode) {
+      try {
+        final dbRes = await _supabase.checkAndLogOtpSend(
+          email: cleanEmail,
+          deviceId: deviceId,
+          purpose: purpose,
+        );
+        if (!dbRes.allowed) {
+          final hrs = dbRes.retryHours;
+          final hrLabel = hrs == 1 ? '1 hour' : '$hrs hours';
+          if (dbRes.reason == 'device') {
+            throw Exception(
+              'You have reached the daily code limit (3 per 24 hours) on this browser/device. Please try again in $hrLabel.',
+            );
+          }
+          throw Exception(
+            'You have reached the daily code limit (3 per 24 hours) for $cleanEmail. Please try again in $hrLabel.',
+          );
+        }
+      } catch (e) {
+        if (e.toString().contains('daily code limit')) rethrow;
+      }
+    }
+
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_prefOtpHistoryKey);
+    Map<String, dynamic> hist = {};
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        hist = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+      } catch (_) {}
+    }
+
+    List<int> prune(dynamic list) {
+      if (list is! List) return <int>[];
+      return list
+          .map((e) => (e as num).toInt())
+          .where((ts) => nowMs - ts < windowMs)
+          .toList()
+        ..sort();
+    }
+
+    final emailKey = 'email:$cleanEmail';
+    final deviceKey = 'device:$deviceId';
+    final emailTimes = prune(hist[emailKey]);
+    final deviceTimes = prune(hist[deviceKey]);
+
+    if (emailTimes.length >= maxSends) {
+      final remainingMs = windowMs - (nowMs - emailTimes.first);
+      final hrs = (remainingMs / 3600000.0).ceil().clamp(1, 24);
+      final hrLabel = hrs == 1 ? '1 hour' : '$hrs hours';
+      throw Exception(
+        'You have reached the daily code limit (3 per 24 hours) for $cleanEmail. Please try again in $hrLabel.',
+      );
+    }
+    if (deviceTimes.length >= maxSends) {
+      final remainingMs = windowMs - (nowMs - deviceTimes.first);
+      final hrs = (remainingMs / 3600000.0).ceil().clamp(1, 24);
+      final hrLabel = hrs == 1 ? '1 hour' : '$hrs hours';
+      throw Exception(
+        'You have reached the daily code limit (3 per 24 hours) on this browser/device. Please try again in $hrLabel.',
+      );
+    }
+
+    emailTimes.add(nowMs);
+    deviceTimes.add(nowMs);
+    hist[emailKey] = emailTimes;
+    hist[deviceKey] = deviceTimes;
+    await prefs.setString(_prefOtpHistoryKey, jsonEncode(hist));
+  }
+
+  Future<void> sendPasswordResetOtp(
+    String email, {
+    String? redirectTo,
+  }) async {
+    await _enforceOtpRateLimit(email: email, purpose: 'password_reset');
+    if (offlineTestMode) return;
+    await _supabase.sendPasswordResetOtp(email, redirectTo: redirectTo);
+  }
+
+  Future<void> verifyRecoveryCodeAndResetPassword({
+    required String email,
+    required String code,
+    required String newPassword,
+  }) async {
+    if (offlineTestMode) return;
+    await _supabase.verifyRecoveryCodeAndResetPassword(
+      email: email,
+      code: code,
+      newPassword: newPassword,
+    );
+  }
+
+  Future<void> sendSecretResetEmailOtp() async {
+    final user = _currentUser;
+    if (user == null) throw Exception('Sign in required.');
+    await _enforceOtpRateLimit(
+      email: user.email,
+      purpose: 'secret_code_reset',
+    );
+    if (offlineTestMode) return;
+    await _supabase.sendSecretResetEmailOtp(user.email);
+  }
+
+  Future<void> verifyOtpAndResetSecretQuestion({
+    required String code,
+    required String question,
+    required String answer,
+  }) async {
+    final user = _currentUser;
+    if (user == null) throw Exception('Sign in required.');
+    final cleanQ = question.trim();
+    final cleanA = answer.trim();
+    if (cleanQ.length < 5 || cleanA.length < 2) {
+      throw Exception(
+        'Enter a secret question (min 5 chars) and answer (min 2 chars).',
+      );
+    }
+    if (offlineTestMode) {
+      _currentUser = user.copyWith(secretQuestion: cleanQ, secretAnswer: cleanA);
+      _safeNotify();
+      return;
+    }
+    final updated = await _supabase.verifyOtpAndResetSecretQuestion(
+      userId: user.id,
+      email: user.email,
+      code: code,
+      question: cleanQ,
+      answer: cleanA,
+    );
+    _currentUser = updated;
+    _secretKeyStatusMap[updated.id] = true;
+    await _storage.saveCachedProfile(updated);
+    _safeNotify();
   }
 
   Future<void> resetPasswordWithSecret({
