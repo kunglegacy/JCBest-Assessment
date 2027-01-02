@@ -6,7 +6,7 @@
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
   <meta name="description" content="JC-BEST Schools International Teacher Appraisal & Automated Allocation System">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" id="jc-theme-color" content="#050814">
 
   <!-- iOS & Desktop PWA meta tags (notch & Dynamic Island seamless color fill) -->
@@ -22,6 +22,31 @@
   <link rel="manifest" href="manifest.json">
   <link rel="preload" href="flutter_bootstrap.js" as="script">
   <link rel="preload" href="main.dart.js" as="script">
+
+  <script>
+    window.jcSyncThemeColor = function (hex, isLight) {
+      try {
+        document.documentElement.style.setProperty('--jc-bg', hex);
+        document.documentElement.style.backgroundColor = hex;
+        document.documentElement.style.colorScheme = isLight ? 'light' : 'dark';
+        if (document.body) document.body.style.backgroundColor = hex;
+        var meta = document.getElementById('jc-theme-color') || document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', hex);
+        var iosMeta = document.getElementById('jc-ios-status-bar') || document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+        if (iosMeta) iosMeta.setAttribute('content', isLight ? 'default' : 'black-translucent');
+      } catch (_) {}
+    };
+    (function () {
+      try {
+        var raw = localStorage.getItem('flutter.jc_appraisal_theme_mode') ||
+                  localStorage.getItem('flutter.theme_mode') ||
+                  localStorage.getItem('jc_appraisal_theme_mode') || '';
+        var mode = raw.replace(/"/g, '').trim().toLowerCase();
+        var isLight = mode === 'light' || (mode === 'system' && window.matchMedia && !window.matchMedia('(prefers-color-scheme: dark)').matches);
+        window.jcSyncThemeColor(isLight ? '#E4EAF3' : '#050814', isLight);
+      } catch (_) {}
+    })();
+  </script>
 
   <style>
     :root {
@@ -460,6 +485,7 @@
         if (meta) meta.setAttribute('content', hex);
         var iosMeta = document.getElementById('jc-ios-status-bar') || document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
         if (iosMeta) iosMeta.setAttribute('content', isLight ? 'default' : 'black-translucent');
+        document.documentElement.style.colorScheme = isLight ? 'light' : 'dark';
       } catch (_) {}
     };
 
